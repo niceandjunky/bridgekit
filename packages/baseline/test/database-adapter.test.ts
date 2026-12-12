@@ -216,6 +216,57 @@ describe('Database Adapters', () => {
     },
   );
 
+  it('retries parameterless MySQL DDL without a prepared statement', async () => {
+    const unsupportedPreparedStatement = Object.assign(
+      new Error('This command is not supported in the prepared statement protocol'),
+      { code: 'ER_UNSUPPORTED_PS' },
+    );
+    const execute = vi.fn()
+      .mockResolvedValueOnce([{
+        affectedRows: 0,
+      }, []])
+      .mockRejectedValueOnce(unsupportedPreparedStatement);
+    const query = vi.fn().mockResolvedValue([{
+      affectedRows: 0,
+    }, []]);
+    const end = vi.fn().mockResolvedValue(undefined);
+    mysqlDriver.createPool.mockReturnValue({
+      getConnection: vi.fn().mockResolvedValue({
+        execute,
+        query,
+        release: vi.fn(),
+      }),
+      end,
+    });
+    const session = await createDatabaseAdapter({
+      type: 'mysql',
+      connectionString:
+        'mysql://test-user:test-password@database.example.test/bridgekit',
+      tls: {
+        enabled: false,
+        rejectUnauthorized: true,
+      },
+      pool: {
+        maxConnections: 1,
+        acquisitionTimeoutMs: 250,
+        idleTimeoutMs: 500,
+      },
+    });
+    sessions.push(session);
+
+    const sql = `
+      CREATE TRIGGER records_before_insert
+      BEFORE INSERT ON records
+      FOR EACH ROW SIGNAL SQLSTATE '45000'
+    `;
+    await expect(session.execute(sql)).resolves.toEqual({
+      rows: [],
+      affectedRows: 0,
+    });
+
+    expect(query).toHaveBeenCalledWith(sql);
+  });
+
   it('normalizes PostgreSQL rows through its bounded pool', async () => {
     const query = vi.fn().mockResolvedValue({
       rows: [{

@@ -23,6 +23,7 @@ export interface DatabaseMatrixPlan {
 
 export const databaseMatrixContractTests = [
   'packages/engine/test/persistence/app-persistence-contract.test.ts',
+  'packages/engine/test/persistence/identity-persistence-contract.test.ts',
   'packages/engine/test/persistence/tar-persistence-contract.test.ts',
   'packages/engine/test/persistence/remaining-persistence-contract.test.ts',
   'packages/engine/test/persistence/' +

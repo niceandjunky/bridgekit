@@ -1,0 +1,794 @@
+// SPDX-License-Identifier: Apache-2.0
+import { randomUUID } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import {
+  createAsyncEntityPersistenceContribution,
+} from '../../src/contracts/entity-persistence.js';
+import {
+  getAsyncEngineIdentityState,
+  type AsyncEngineIdentityState,
+} from '../../src/persistence/engine-identity-state.js';
+import type {
+  AsyncAppPersistence,
+} from '../../src/persistence/app-persistence-contract.js';
+import {
+  allAppDatabaseCases,
+  openTestAppPersistence,
+  type TestAppDatabaseCase,
+} from '../support/live-app-database.js';
+
+interface IdentityFixture {
+  readonly entityId: string;
+  readonly sourceSystemId: string;
+  readonly targetSystemId: string;
+  readonly persistence: AsyncAppPersistence;
+  readonly identity: AsyncEngineIdentityState;
+  close(): Promise<void>;
+}
+
+type MappingFailureStage = 'insert' | 'reactivate';
+
+async function installMappingFailureTrigger(
+  testCase: TestAppDatabaseCase,
+  persistence: AsyncAppPersistence,
+  stage: MappingFailureStage,
+  externalId: string,
+): Promise<() => Promise<void>> {
+  const suffix = randomUUID().replaceAll('-', '');
+  const triggerName = `identity_fail_${stage}_${suffix}`;
+  const functionName = `identity_fail_${stage}_fn_${suffix}`;
+
+  if (testCase.driver === 'postgres') {
+    await persistence.execute(`
+      CREATE FUNCTION ${functionName}() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.external_id = '${externalId}'
+          ${stage === 'insert'
+            ? ''
+            : "AND OLD.state <> 'MAPPED' AND NEW.state = 'MAPPED'"}
+        THEN
+          RAISE EXCEPTION 'injected identity mapping failure';
+        END IF;
+        RETURN NEW;
+      END
+      $$
+    `);
+    await persistence.execute(`
+      CREATE TRIGGER ${triggerName}
+      BEFORE ${stage === 'insert' ? 'INSERT' : 'UPDATE'} ON mappings
+      FOR EACH ROW EXECUTE FUNCTION ${functionName}()
+    `);
+    return async () => {
+      await persistence.execute(
+        `DROP TRIGGER IF EXISTS ${triggerName} ON mappings`,
+      );
+      await persistence.execute(
+        `DROP FUNCTION IF EXISTS ${functionName}()`,
+      );
+    };
+  }
+
+  if (testCase.driver === 'mysql') {
+    const constraintName = `${triggerName}_check`;
+    await persistence.execute(`
+      ALTER TABLE mappings
+      ADD CONSTRAINT ${constraintName}
+      CHECK (
+        external_id <> '${externalId}'
+        ${stage === 'insert' ? '' : "OR state <> 'MAPPED'"}
+      )
+    `);
+    return async () => {
+      await persistence.execute(
+        `ALTER TABLE mappings DROP CHECK ${constraintName}`,
+      );
+    };
+  }
+
+  if (testCase.driver === 'mariadb') {
+    await persistence.execute(`
+      CREATE TRIGGER ${triggerName}
+      BEFORE ${stage === 'insert' ? 'INSERT' : 'UPDATE'} ON mappings
+      FOR EACH ROW
+      BEGIN
+        IF NEW.external_id = '${externalId}'
+          ${stage === 'insert'
+            ? ''
+            : "AND OLD.state <> 'MAPPED' AND NEW.state = 'MAPPED'"}
+        THEN
+          SIGNAL SQLSTATE '45000' SET
+            MESSAGE_TEXT = 'injected identity mapping failure';
+        END IF;
+      END
+    `);
+    return async () => {
+      await persistence.execute(`DROP TRIGGER IF EXISTS ${triggerName}`);
+    };
+  }
+
+  await persistence.execute(`
+    CREATE TRIGGER ${triggerName}
+    BEFORE ${stage === 'insert' ? 'INSERT' : 'UPDATE'} ON mappings
+    WHEN NEW.external_id = '${externalId}'
+      ${stage === 'insert'
+        ? ''
+        : "AND OLD.state <> 'MAPPED' AND NEW.state = 'MAPPED'"}
+    BEGIN
+      SELECT RAISE(ABORT, 'injected identity mapping failure');
+    END
+  `);
+  return async () => {
+    await persistence.execute(`DROP TRIGGER IF EXISTS ${triggerName}`);
+  };
+}
+
+async function openIdentityFixture(
+  testCase: TestAppDatabaseCase,
+): Promise<IdentityFixture> {
+  const suffix = randomUUID();
+  const entityId = `identity-entity-${suffix}`;
+  const sourceSystemId = `identity-source-${suffix}`;
+  const targetSystemId = `identity-target-${suffix}`;
+  const migrationName = `identity-projections-${suffix}`;
+  const persistence = await openTestAppPersistence(testCase, {
+    entityPersistence: createAsyncEntityPersistenceContribution({
+      migrations: [{
+        name: migrationName,
+        apply: (database) => database.execute(`
+          CREATE TABLE desired_projections (
+            entity_id VARCHAR(64) NOT NULL,
+            internal_id VARCHAR(64) NOT NULL,
+            source_system_id VARCHAR(64) NOT NULL,
+            source_external_id VARCHAR(64) NOT NULL,
+            target_system_id VARCHAR(64) NOT NULL,
+            projection JSON NOT NULL,
+            source_present BOOLEAN NOT NULL,
+            delivered_projection JSON,
+            delivered_at TIMESTAMP,
+            updated_at TIMESTAMP,
+            polling_run_id VARCHAR(128),
+            source_version_kind VARCHAR(32),
+            source_version VARCHAR(128),
+            desire_generation INTEGER,
+            PRIMARY KEY (
+              entity_id,
+              source_system_id,
+              internal_id,
+              target_system_id
+            )
+          )
+        `),
+      }],
+    }),
+  });
+
+  try {
+    await persistence.execute(
+      'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+      [entityId, entityId, '{}'],
+    );
+    await persistence.execute(
+      `INSERT INTO systems (id, name, type)
+       VALUES (?, ?, ?), (?, ?, ?)`,
+      [
+        sourceSystemId,
+        sourceSystemId,
+        'contract',
+        targetSystemId,
+        targetSystemId,
+        'contract',
+      ],
+    );
+
+    return {
+      entityId,
+      sourceSystemId,
+      targetSystemId,
+      persistence,
+      identity: getAsyncEngineIdentityState(persistence),
+      close: async () => {
+        try {
+          await persistence.execute(
+            'DROP TABLE IF EXISTS desired_projections',
+          );
+          await persistence.execute(
+            'DELETE FROM _entity_schema_version WHERE name = ?',
+            [migrationName],
+          );
+        } finally {
+          await persistence.close();
+        }
+      },
+    };
+  } catch (error) {
+    await persistence.close();
+    throw error;
+  }
+}
+
+function parseProjection(
+  value: string | Record<string, unknown>,
+): Record<string, unknown> {
+  return typeof value === 'string'
+    ? JSON.parse(value) as Record<string, unknown>
+    : value;
+}
+
+function timestampValue(value: string | Date): number {
+  return new Date(value).getTime();
+}
+
+describe('Engine Identity State persistence contract', () => {
+  it.each(allAppDatabaseCases())(
+    'resolves canonical identity through active mappings on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-1',
+          systemId: fixture.sourceSystemId,
+          externalId: 'source-old',
+        });
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-1',
+          systemId: fixture.sourceSystemId,
+          externalId: 'source-current',
+        });
+
+        await expect(fixture.identity.resolveCanonicalIdentity({
+          entityId: fixture.entityId,
+          systemId: fixture.sourceSystemId,
+          externalId: 'source-old',
+        })).resolves.toBeUndefined();
+        await expect(fixture.identity.resolveCanonicalIdentity({
+          entityId: fixture.entityId,
+          systemId: fixture.sourceSystemId,
+          externalId: 'source-current',
+        })).resolves.toBe('canonical-1');
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'resolves the active target mapping on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-1',
+          systemId: fixture.targetSystemId,
+          externalId: 'target-1',
+        });
+
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-1',
+          targetSystemId: fixture.targetSystemId,
+        })).resolves.toBe('target-1');
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'returns mapped target state with its Delivered Projection on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-state',
+          systemId: fixture.targetSystemId,
+          externalId: 'target-state',
+        });
+        await fixture.identity.updateDesiredProjection({
+          entityId: fixture.entityId,
+          internalId: 'canonical-state',
+          sourceSystemId: fixture.sourceSystemId,
+          sourceExternalId: 'source-state',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 1 },
+          sourcePresent: true,
+          pollingRunId: 'state-poll',
+          desireGeneration: 1,
+        });
+        await fixture.identity.recordDeliveredProjection({
+          entityId: fixture.entityId,
+          internalId: 'canonical-state',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 1, delivered: true },
+        });
+
+        await expect(fixture.identity.loadMappedTargetState({
+          entityId: fixture.entityId,
+          internalId: 'canonical-state',
+          targetSystemId: fixture.targetSystemId,
+        })).resolves.toEqual({
+          externalId: 'target-state',
+          deliveredProjection: { version: 1, delivered: true },
+        });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'keeps an exact active replacement unchanged on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-no-op',
+          systemId: fixture.sourceSystemId,
+          externalId: 'source-exact',
+        });
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-no-op',
+          systemId: fixture.sourceSystemId,
+          externalId: 'source-exact',
+        });
+
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-no-op',
+          targetSystemId: fixture.sourceSystemId,
+        })).resolves.toBe('source-exact');
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'replaces both sides of a conflicting active mapping on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-2',
+          systemId: fixture.sourceSystemId,
+          externalId: 'conflicting-source',
+        });
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-1',
+          systemId: fixture.sourceSystemId,
+          externalId: 'conflicting-source',
+        });
+
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-1',
+          targetSystemId: fixture.sourceSystemId,
+        })).resolves.toBe('conflicting-source');
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-2',
+          targetSystemId: fixture.sourceSystemId,
+        })).resolves.toBeUndefined();
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'archives and reactivates mapping by canonical identity on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-1',
+          systemId: fixture.sourceSystemId,
+          externalId: 'source-reactivation',
+        });
+        await fixture.identity.archiveMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-1',
+          systemId: fixture.sourceSystemId,
+        });
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-1',
+          targetSystemId: fixture.sourceSystemId,
+        })).resolves.toBeUndefined();
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-1',
+          systemId: fixture.sourceSystemId,
+          externalId: 'source-reactivation',
+        });
+
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-1',
+          targetSystemId: fixture.sourceSystemId,
+        })).resolves.toBe('source-reactivation');
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'archives mapping by external identity on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-external-archive',
+          systemId: fixture.sourceSystemId,
+          externalId: 'source-external-archive',
+        });
+        await fixture.identity.archiveMappingByExternalId({
+          entityId: fixture.entityId,
+          systemId: fixture.sourceSystemId,
+          externalId: 'source-external-archive',
+        });
+
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-external-archive',
+          targetSystemId: fixture.sourceSystemId,
+        })).resolves.toBeUndefined();
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'rolls back replacement when new mapping insertion fails on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      let removeFailure: (() => Promise<void>) | undefined;
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-rollback',
+          systemId: fixture.targetSystemId,
+          externalId: 'before-failure',
+        });
+        removeFailure = await installMappingFailureTrigger(
+          testCase,
+          fixture.persistence,
+          'insert',
+          'replacement-failure',
+        );
+
+        await expect(fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-rollback',
+          systemId: fixture.targetSystemId,
+          externalId: 'replacement-failure',
+        })).rejects.toThrow();
+
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-rollback',
+          targetSystemId: fixture.targetSystemId,
+        })).resolves.toBe('before-failure');
+        await expect(fixture.identity.resolveCanonicalIdentity({
+          entityId: fixture.entityId,
+          systemId: fixture.targetSystemId,
+          externalId: 'replacement-failure',
+        })).resolves.toBeUndefined();
+      } finally {
+        try {
+          await removeFailure?.();
+        } finally {
+          await fixture.close();
+        }
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'rolls back replacement when inactive reactivation fails on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      let removeFailure: (() => Promise<void>) | undefined;
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-reactivation',
+          systemId: fixture.targetSystemId,
+          externalId: 'reactivation-target',
+        });
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-reactivation',
+          systemId: fixture.targetSystemId,
+          externalId: 'intermediate-target',
+        });
+        removeFailure = await installMappingFailureTrigger(
+          testCase,
+          fixture.persistence,
+          'reactivate',
+          'reactivation-target',
+        );
+
+        await expect(fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-reactivation',
+          systemId: fixture.targetSystemId,
+          externalId: 'reactivation-target',
+        })).rejects.toThrow();
+
+        await expect(fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-reactivation',
+          targetSystemId: fixture.targetSystemId,
+        })).resolves.toBe('intermediate-target');
+        await expect(fixture.identity.resolveCanonicalIdentity({
+          entityId: fixture.entityId,
+          systemId: fixture.targetSystemId,
+          externalId: 'reactivation-target',
+        })).resolves.toBeUndefined();
+      } finally {
+        try {
+          await removeFailure?.();
+        } finally {
+          await fixture.close();
+        }
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'keeps one active mapping after concurrent replacement on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        const replacements = await Promise.allSettled([
+          fixture.identity.replaceMapping({
+            entityId: fixture.entityId,
+            internalId: 'canonical-concurrent',
+            systemId: fixture.targetSystemId,
+            externalId: 'concurrent-target-a',
+          }),
+          fixture.identity.replaceMapping({
+            entityId: fixture.entityId,
+            internalId: 'canonical-concurrent',
+            systemId: fixture.targetSystemId,
+            externalId: 'concurrent-target-b',
+          }),
+        ]);
+        expect(replacements.some(({ status }) =>
+          status === 'fulfilled'
+        )).toBe(true);
+
+        const target = await fixture.identity.resolveTargetMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-concurrent',
+          targetSystemId: fixture.targetSystemId,
+        });
+        expect([
+          'concurrent-target-a',
+          'concurrent-target-b',
+        ]).toContain(target);
+        await expect(fixture.identity.resolveCanonicalIdentity({
+          entityId: fixture.entityId,
+          systemId: fixture.targetSystemId,
+          externalId: target === 'concurrent-target-a'
+            ? 'concurrent-target-b'
+            : 'concurrent-target-a',
+        })).resolves.toBeUndefined();
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'preserves Delivered Projection state for desired-only updates on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-projection',
+          systemId: fixture.targetSystemId,
+          externalId: 'projection-target',
+        });
+        await fixture.identity.updateDesiredProjection({
+          entityId: fixture.entityId,
+          internalId: 'canonical-projection',
+          sourceSystemId: fixture.sourceSystemId,
+          sourceExternalId: 'projection-source',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 1, state: 'desired' },
+          sourcePresent: true,
+          pollingRunId: 'projection-poll-1',
+          desireGeneration: 1,
+        });
+        await fixture.identity.recordDeliveredProjection({
+          entityId: fixture.entityId,
+          internalId: 'canonical-projection',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 1, state: 'delivered' },
+        });
+        const before = (await fixture.persistence.execute<{
+          delivered_projection: string | Record<string, unknown> | null;
+          delivered_at: string | Date | null;
+        }>(`
+          SELECT delivered_projection, delivered_at
+          FROM desired_projections
+          WHERE entity_id = ?
+            AND internal_id = ?
+            AND target_system_id = ?
+        `, [
+          fixture.entityId,
+          'canonical-projection',
+          fixture.targetSystemId,
+        ])).rows[0];
+        expect(before).toBeDefined();
+        expect(before!.delivered_projection).not.toBeNull();
+        expect(before!.delivered_at).not.toBeNull();
+
+        await fixture.identity.updateDesiredProjection({
+          entityId: fixture.entityId,
+          internalId: 'canonical-projection',
+          sourceSystemId: fixture.sourceSystemId,
+          sourceExternalId: 'projection-source',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 2, state: 'desired-only' },
+          sourcePresent: true,
+          pollingRunId: 'projection-poll-2',
+          desireGeneration: 2,
+        });
+        const preserved = (await fixture.persistence.execute<{
+          projection: string | Record<string, unknown>;
+          delivered_projection: string | Record<string, unknown> | null;
+          delivered_at: string | Date | null;
+        }>(`
+          SELECT projection, delivered_projection, delivered_at
+          FROM desired_projections
+          WHERE entity_id = ?
+            AND internal_id = ?
+            AND target_system_id = ?
+        `, [
+          fixture.entityId,
+          'canonical-projection',
+          fixture.targetSystemId,
+        ])).rows[0];
+        expect(preserved).toBeDefined();
+        expect(parseProjection(preserved!.projection)).toEqual({
+          version: 2,
+          state: 'desired-only',
+        });
+        expect(parseProjection(preserved!.delivered_projection!)).toEqual({
+          version: 1,
+          state: 'delivered',
+        });
+        expect(preserved!.delivered_at).not.toBeNull();
+        expect(timestampValue(preserved!.delivered_at!)).toBe(
+          timestampValue(before!.delivered_at!),
+        );
+        await expect(fixture.identity.loadMappedTargetState({
+          entityId: fixture.entityId,
+          internalId: 'canonical-projection',
+          targetSystemId: fixture.targetSystemId,
+        })).resolves.toEqual({
+          externalId: 'projection-target',
+          deliveredProjection: { version: 1, state: 'delivered' },
+        });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'refreshes Delivered Projection state for supplied delivery on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      try {
+        await fixture.identity.replaceMapping({
+          entityId: fixture.entityId,
+          internalId: 'canonical-delivery-refresh',
+          systemId: fixture.targetSystemId,
+          externalId: 'projection-refresh-target',
+        });
+        await fixture.identity.updateDesiredProjection({
+          entityId: fixture.entityId,
+          internalId: 'canonical-delivery-refresh',
+          sourceSystemId: fixture.sourceSystemId,
+          sourceExternalId: 'projection-source',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 2, state: 'previous-desired' },
+          sourcePresent: true,
+          pollingRunId: 'projection-poll-previous',
+          desireGeneration: 2,
+        });
+        await fixture.identity.recordDeliveredProjection({
+          entityId: fixture.entityId,
+          internalId: 'canonical-delivery-refresh',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 2, state: 'previous-delivered' },
+        });
+        await fixture.persistence.execute(`
+          UPDATE desired_projections
+          SET delivered_at = ?
+          WHERE entity_id = ?
+            AND internal_id = ?
+            AND target_system_id = ?
+        `, [
+          '2000-01-01 00:00:00',
+          fixture.entityId,
+          'canonical-delivery-refresh',
+          fixture.targetSystemId,
+        ]);
+
+        await fixture.identity.updateDesiredProjection({
+          entityId: fixture.entityId,
+          internalId: 'canonical-delivery-refresh',
+          sourceSystemId: fixture.sourceSystemId,
+          sourceExternalId: 'projection-source',
+          targetSystemId: fixture.targetSystemId,
+          projection: { version: 3, state: 'desired-delivered' },
+          sourcePresent: true,
+          pollingRunId: 'projection-poll-3',
+          desireGeneration: 3,
+          deliveredProjection: {
+            version: 3,
+            state: 'delivered-refresh',
+          },
+        });
+        const refreshed = (await fixture.persistence.execute<{
+          projection: string | Record<string, unknown>;
+          delivered_projection: string | Record<string, unknown> | null;
+          delivered_at: string | Date | null;
+        }>(`
+          SELECT projection, delivered_projection, delivered_at
+          FROM desired_projections
+          WHERE entity_id = ?
+            AND internal_id = ?
+            AND target_system_id = ?
+        `, [
+          fixture.entityId,
+          'canonical-delivery-refresh',
+          fixture.targetSystemId,
+        ])).rows[0];
+        expect(refreshed).toBeDefined();
+        expect(parseProjection(refreshed!.projection)).toEqual({
+          version: 3,
+          state: 'desired-delivered',
+        });
+        expect(parseProjection(refreshed!.delivered_projection!)).toEqual({
+          version: 3,
+          state: 'delivered-refresh',
+        });
+        expect(timestampValue(refreshed!.delivered_at!)).toBeGreaterThan(
+          new Date('2000-01-01T00:00:00.000Z').getTime(),
+        );
+        await expect(fixture.identity.loadMappedTargetState({
+          entityId: fixture.entityId,
+          internalId: 'canonical-delivery-refresh',
+          targetSystemId: fixture.targetSystemId,
+        })).resolves.toEqual({
+          externalId: 'projection-refresh-target',
+          deliveredProjection: {
+            version: 3,
+            state: 'delivered-refresh',
+          },
+        });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+});
