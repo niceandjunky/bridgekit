@@ -26,6 +26,7 @@ import {
   stringifyRemoteJson,
 } from './remote-values.js';
 import {
+  createRemoteSyncRetentionPersistenceEffects,
   deleteExpiredRemoteSyncRecords,
 } from './remote-sync-cleanup.js';
 import {
@@ -43,7 +44,8 @@ import {
   engineSyncHistoryFact,
 } from './engine-sync-lifecycle.js';
 import {
-  selectEngineTarRetentionIds,
+  executeAsyncEngineRetentionTarCleanup,
+  type AsyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
 
 export function createPostgresAppPersistenceExecution(
@@ -90,6 +92,10 @@ export function createPostgresAppPersistenceExecution(
     syncLifecycle: createRemoteSyncLifecycleEffects(
       executePostgresSyncStatementEffect,
     ),
+
+    retentionEffects(host) {
+      return createPostgresEngineRetentionPersistenceEffects(host);
+    },
 
     deleteExpiredSyncRecords(host, selection) {
       return deleteExpiredRemoteSyncRecords(
@@ -572,7 +578,23 @@ export function createPostgresAppPersistenceExecution(
     },
 
     async deleteExpiredRecords(host, selection) {
-      return host.transaction(async (database) => {
+      return executeAsyncEngineRetentionTarCleanup(
+        createPostgresEngineRetentionPersistenceEffects(host),
+        selection,
+      );
+    },
+  };
+}
+
+function createPostgresEngineRetentionPersistenceEffects(
+  host: RemoteAppPersistenceExecutionHost,
+): AsyncEngineRetentionPersistenceEffects {
+  return {
+    mode: 'async',
+    tar: {
+      transaction: (operation) => host.transaction(async (database) =>
+        operation({
+          loadCandidates: async (selection) => {
         const candidateRows = (await database.execute<{
           id: string;
           expired: boolean | number | string | null;
@@ -660,27 +682,69 @@ export function createPostgresAppPersistenceExecution(
           ),
           syncHistory: classifyEngineTarSyncHistory(candidate),
         }));
-        const triggerIds = selectEngineTarRetentionIds(candidates);
-        let deleted = 0;
-        for (let offset = 0; offset < triggerIds.length; offset += 500) {
-          const batch = triggerIds.slice(offset, offset + 500);
-          const placeholders = batch.map(
-            (_id, index) => `$${index + 1}`,
-          ).join(', ');
-          await database.execute(`
+            return candidates;
+          },
+          deleteResults: async () => 0,
+          deleteDeliveryAttempts: async () => 0,
+          deleteActions: async () => 0,
+          deleteCompletedSyncRuns: async (triggerIds) =>
+            deletePostgresRetentionIds(
+              triggerIds,
+              database,
+              `sync_runs`,
+            ),
+          deleteTriggers: async (triggerIds) =>
+            deletePostgresRetentionIds(
+              triggerIds,
+              database,
+              `triggers`,
+            ),
+        })),
+    },
+    sync: createRemoteSyncRetentionPersistenceEffects(
+      host,
+      'candidate.completed_at <= ?::timestamptz',
+      'candidate.completed_at < ?::timestamptz',
+      `SELECT EXISTS (
+        SELECT 1
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_name = 'desired_projections'
+      ) AS table_exists`,
+      (database, sql, parameters = []) => postgresSyncExecute(
+        { database, transaction: (operation) => operation(database) },
+        sql,
+        parameters,
+      ),
+    ),
+  };
+}
+
+async function deletePostgresRetentionIds(
+  ids: readonly string[],
+  database: AsyncEntityPersistenceDatabase,
+  table: 'sync_runs' | 'triggers',
+): Promise<number> {
+  let deleted = 0;
+  for (let offset = 0; offset < ids.length; offset += 500) {
+    const batch = ids.slice(offset, offset + 500);
+    const placeholders = batch.map(
+      (_id, index) => `$${index + 1}`,
+    ).join(', ');
+    if (table === 'sync_runs') {
+      await database.execute(`
             DELETE FROM sync_runs
             WHERE trigger_id IN (${placeholders})
               AND completed_at IS NOT NULL
           `, batch);
-          deleted += (await database.execute(`
+    } else {
+      deleted += (await database.execute(`
             DELETE FROM triggers
             WHERE id IN (${placeholders})
           `, batch)).affectedRows;
-        }
-        return deleted;
-      });
-    },
-  };
+    }
+  }
+  return deleted;
 }
 
 const postgresEntityPersistenceMigrationOperations =

@@ -26,6 +26,7 @@ import {
   stringifyRemoteJson,
 } from './remote-values.js';
 import {
+  createRemoteSyncRetentionPersistenceEffects,
   deleteExpiredRemoteSyncRecords,
 } from './remote-sync-cleanup.js';
 import {
@@ -43,7 +44,8 @@ import {
   engineSyncHistoryFact,
 } from './engine-sync-lifecycle.js';
 import {
-  selectEngineTarRetentionIds,
+  executeAsyncEngineRetentionTarCleanup,
+  type AsyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
 
 const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
@@ -117,6 +119,10 @@ export function createMysqlAppPersistenceExecution(
     syncLifecycle: createRemoteSyncLifecycleEffects(
       executeMysqlSyncStatementEffect,
     ),
+
+    retentionEffects(host) {
+      return createMysqlEngineRetentionPersistenceEffects(dialect, host);
+    },
 
     deleteExpiredSyncRecords(host, selection) {
       return deleteExpiredRemoteSyncRecords(
@@ -658,7 +664,24 @@ export function createMysqlAppPersistenceExecution(
     },
 
     async deleteExpiredRecords(host, selection) {
-      return host.transaction(async (database) => {
+      return executeAsyncEngineRetentionTarCleanup(
+        createMysqlEngineRetentionPersistenceEffects(dialect, host),
+        selection,
+      );
+    },
+  };
+}
+
+function createMysqlEngineRetentionPersistenceEffects(
+  _dialect: Exclude<RemoteAppPersistenceDialect, 'postgres'>,
+  host: RemoteAppPersistenceExecutionHost,
+): AsyncEngineRetentionPersistenceEffects {
+  return {
+    mode: 'async',
+    tar: {
+      transaction: (operation) => host.transaction(async (database) =>
+        operation({
+          loadCandidates: async (selection) => {
         const candidateRows = (await mysqlExecute<{
           id: string;
           expired: boolean | number | string | null;
@@ -748,25 +771,64 @@ export function createMysqlAppPersistenceExecution(
           ),
           syncHistory: classifyEngineTarSyncHistory(candidate),
         }));
-        const triggerIds = selectEngineTarRetentionIds(candidates);
-        let deleted = 0;
-        for (let offset = 0; offset < triggerIds.length; offset += 500) {
-          const batch = triggerIds.slice(offset, offset + 500);
-          const placeholders = batch.map(() => '?').join(', ');
-          await mysqlExecute(database, `
-            DELETE FROM sync_runs
-            WHERE trigger_id IN (${placeholders})
-              AND completed_at IS NOT NULL
-          `, batch);
-          deleted += (await mysqlExecute(database, `
-            DELETE FROM triggers
-            WHERE id IN (${placeholders})
-          `, batch)).affectedRows;
-        }
-        return deleted;
-      });
+            return candidates;
+          },
+          deleteResults: async () => 0,
+          deleteDeliveryAttempts: async () => 0,
+          deleteActions: async () => 0,
+          deleteCompletedSyncRuns: async (triggerIds) =>
+            deleteMysqlRetentionIds(
+              triggerIds,
+              database,
+              'sync_runs',
+            ),
+          deleteTriggers: async (triggerIds) =>
+            deleteMysqlRetentionIds(
+              triggerIds,
+              database,
+              'triggers',
+            ),
+        })),
     },
+    sync: createRemoteSyncRetentionPersistenceEffects(
+      host,
+      'candidate.completed_at <= CAST(? AS DATETIME(6))',
+      'candidate.completed_at < CAST(? AS DATETIME(6))',
+      `SELECT EXISTS (
+        SELECT 1
+        FROM information_schema.tables
+        WHERE table_schema = DATABASE()
+          AND table_name = 'desired_projections'
+      ) AS table_exists`,
+      (database, sql, parameters = []) =>
+        mysqlExecute(database, sql, parameters),
+    ),
   };
+}
+
+async function deleteMysqlRetentionIds(
+  ids: readonly string[],
+  database: AsyncEntityPersistenceDatabase,
+  table: 'sync_runs' | 'triggers',
+): Promise<number> {
+  let deleted = 0;
+  for (let offset = 0; offset < ids.length; offset += 500) {
+    const batch = ids.slice(offset, offset + 500);
+    const placeholders = batch.map(() => '?').join(', ');
+    if (table === 'sync_runs') {
+      await mysqlExecute(database, `
+        DELETE FROM sync_runs
+        WHERE trigger_id IN (${placeholders})
+          AND completed_at IS NOT NULL
+      `, batch);
+    } else {
+      deleted += (await mysqlExecute(database, `
+        DELETE FROM triggers
+        WHERE id IN (${placeholders})
+      `, batch)).affectedRows;
+    }
+  }
+  return deleted;
 }
 
 function executeMysqlSyncStatementEffect<

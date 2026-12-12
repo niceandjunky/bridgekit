@@ -97,10 +97,8 @@ abstract class RemotePersistenceOperations {
         createAsyncEngineSyncLifecyclePersistenceEffects(this.sync),
     });
     registerAsyncEngineRetention(this, {
-      deleteExpiredRecords: (selection) =>
-        this.deleteExpiredRecordsAtSelection(selection),
-      deleteExpiredSyncRecords: (selection) =>
-        this.deleteExpiredSyncRecordsAtSelection(selection),
+      effects: () =>
+        this.execution.retentionEffects(this.executionHost),
     });
     registerAsyncEngineTar(this, {
       transaction: (operation) => this.atomic(async (transaction) => {

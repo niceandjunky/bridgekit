@@ -204,6 +204,10 @@ batching, and Database Session behavior. HTTP, workers, and Client Projects use
 the established public or registered Engine seams; they do not reproduce these
 policies or coordinate storage primitives. The shared semantic suite runs with
 SQLite and in the live PostgreSQL, MySQL, and MariaDB release gate.
+Retention executes TAR and Sync cleanup through separate Adapter-owned family
+transactions. The registered effects surface exposes only normalized candidates
+and semantic deletion operations; it does not expose SQL, Dialect identities,
+or Driver values to Engine retention policy.
 
 If a Database Session is acquired and later setup fails, Composition always
 attempts to close it. A cleanup failure does not replace the original setup
