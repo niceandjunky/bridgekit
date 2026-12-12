@@ -12,12 +12,13 @@ import {
   runAsyncEntityPersistenceMigrations,
 } from '../contracts/entity-persistence.js';
 import type {
-  RemoteAppPersistenceSyncLifecycleEffects,
   RemoteAppPersistenceExecution,
   RemoteAppPersistenceExecutionHost,
   RemoteAppPersistenceLogAction,
-  RemoteSyncRunLeaseState,
 } from './remote-app-persistence-execution-contract.js';
+import {
+  createRemoteSyncLifecycleEffects,
+} from './remote-sync-lifecycle-effects.js';
 import {
   normalizeRemotePendingAction,
   parseRemoteJsonObject,
@@ -83,7 +84,9 @@ export function createPostgresAppPersistenceExecution(
       write: executePostgresSyncStatementEffect,
     },
 
-    syncLifecycle: createPostgresSyncLifecycleEffects(),
+    syncLifecycle: createRemoteSyncLifecycleEffects(
+      executePostgresSyncStatementEffect,
+    ),
 
     deleteExpiredSyncRecords(host, selection) {
       return deleteExpiredRemoteSyncRecords(
@@ -730,32 +733,6 @@ function executePostgresSyncStatementEffect<
     resolveRemoteSyncStatement(operation, parameters),
     parameters,
   );
-}
-
-function createPostgresSyncLifecycleEffects(
-): RemoteAppPersistenceSyncLifecycleEffects {
-  return {
-    async loadRunForUpdate(host, syncRunId) {
-      return (await executePostgresSyncStatementEffect<RemoteSyncRunLeaseState>(
-        host,
-        'selectSyncRunsByIdForUpdate',
-        [syncRunId],
-      )).rows[0];
-    },
-    async updateRunPhase(host, input) {
-      return (await executePostgresSyncStatementEffect(
-        host,
-        'updateSyncRunsSetPhaseByIdAndLeaseOwner',
-        [
-          input.phase,
-          input.syncRunId,
-          input.leaseOwner,
-          input.leaseFenceAt ?? null,
-          input.leaseFenceAt ?? null,
-        ],
-      )).affectedRows;
-    },
-  };
 }
 
 function assertReadOnlyPostgresSql(sql: string): void {
