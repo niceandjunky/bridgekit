@@ -13,8 +13,15 @@ import type {
   StoredResult,
 } from './app-persistence-contract.js';
 import type {
+  ArchiveMappingByExternalIdInput,
+  ArchiveMappingInput,
   EngineDesiredProjectionState,
+  LoadMappedTargetStateInput,
   PersistDesiredProjectionInput,
+  RecordDeliveredProjectionInput,
+  ReplaceMappingInput,
+  ResolveCanonicalIdentityInput,
+  ResolveTargetMappingInput,
 } from './engine-identity-state.js';
 import type {
   EngineRetentionSelection,
@@ -150,8 +157,48 @@ export interface RemoteAppPersistenceTarPersistenceEffects {
   ): Promise<void>;
 }
 
+export interface RemoteAppPersistenceIdentityPersistenceEffects {
+  resolveCanonicalIdentity(
+    host: RemoteAppPersistenceExecutionHost,
+    input: ResolveCanonicalIdentityInput,
+  ): Promise<string | undefined>;
+  resolveTargetMapping(
+    host: RemoteAppPersistenceExecutionHost,
+    input: ResolveTargetMappingInput,
+  ): Promise<string | undefined>;
+  loadMappedTargetState(
+    host: RemoteAppPersistenceExecutionHost,
+    input: LoadMappedTargetStateInput,
+  ): Promise<RemoteAppPersistenceMappedTargetState | undefined>;
+  replaceMapping(
+    host: RemoteAppPersistenceExecutionHost,
+    input: ReplaceMappingInput,
+  ): Promise<void>;
+  archiveMapping(
+    host: RemoteAppPersistenceExecutionHost,
+    input: ArchiveMappingInput,
+  ): Promise<void>;
+  archiveMappingByExternalId(
+    host: RemoteAppPersistenceExecutionHost,
+    input: ArchiveMappingByExternalIdInput,
+  ): Promise<void>;
+  recordDeliveredProjection(
+    host: RemoteAppPersistenceExecutionHost,
+    input: RecordDeliveredProjectionInput,
+  ): Promise<void>;
+  loadDesiredProjectionState(
+    host: RemoteAppPersistenceExecutionHost,
+    input: LoadMappedTargetStateInput,
+  ): Promise<EngineDesiredProjectionState | undefined>;
+  persistDesiredProjection(
+    host: RemoteAppPersistenceExecutionHost,
+    input: PersistDesiredProjectionInput,
+  ): Promise<void>;
+}
+
 export interface RemoteAppPersistenceExecution
-  extends RemoteAppPersistenceTarPersistenceEffects {
+  extends RemoteAppPersistenceTarPersistenceEffects,
+    RemoteAppPersistenceIdentityPersistenceEffects {
   readonly dialect: RemoteAppPersistenceDialect;
   execute<Row extends Record<string, unknown> = Record<string, unknown>>(
     database: AsyncEntityPersistenceDatabase,
@@ -192,60 +239,6 @@ export interface RemoteAppPersistenceExecution
     host: RemoteAppPersistenceExecutionHost,
     selection: EngineRetentionSelection,
   ): Promise<number>;
-  resolveCanonicalIdentity(
-    host: RemoteAppPersistenceExecutionHost,
-    entityId: string,
-    systemId: string,
-    externalId: string,
-  ): Promise<string | undefined>;
-  resolveMapping(
-    host: RemoteAppPersistenceExecutionHost,
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): Promise<string | undefined>;
-  getMappedTargetState(
-    host: RemoteAppPersistenceExecutionHost,
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): Promise<RemoteAppPersistenceMappedTargetState | undefined>;
-  replaceMapping(
-    host: RemoteAppPersistenceExecutionHost,
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-    externalId: string,
-  ): Promise<void>;
-  updateDeliveredProjection(
-    host: RemoteAppPersistenceExecutionHost,
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-    projection: Readonly<Record<string, unknown>>,
-  ): Promise<void>;
-  loadDesiredProjectionState(
-    host: RemoteAppPersistenceExecutionHost,
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): Promise<EngineDesiredProjectionState | undefined>;
-  persistDesiredProjection(
-    host: RemoteAppPersistenceExecutionHost,
-    input: PersistDesiredProjectionInput,
-  ): Promise<void>;
-  archiveMapping(
-    host: RemoteAppPersistenceExecutionHost,
-    entityId: string,
-    internalId: string,
-    targetSystem: string,
-  ): Promise<void>;
-  archiveMappingByExternalId(
-    host: RemoteAppPersistenceExecutionHost,
-    entityId: string,
-    targetSystem: string,
-    externalId: string,
-  ): Promise<void>;
   deleteExpiredRecords(
     host: RemoteAppPersistenceExecutionHost,
     selection: EngineRetentionSelection,

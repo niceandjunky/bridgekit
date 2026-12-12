@@ -360,10 +360,9 @@ export function createPostgresAppPersistenceExecution(
 
     async resolveCanonicalIdentity(
       host,
-      entityId,
-      systemId,
-      externalId,
+      input,
     ) {
+      const { entityId, systemId, externalId } = input;
       return (await host.database.execute<{ internal_id: string }>(`
         SELECT internal_id
         FROM mappings
@@ -376,12 +375,15 @@ export function createPostgresAppPersistenceExecution(
         .rows[0]?.internal_id;
     },
 
-    async resolveMapping(
+    async resolveTargetMapping(
       host,
-      entityId,
-      internalId,
-      targetSystem,
+      input,
     ) {
+      const {
+        entityId,
+        internalId,
+        targetSystemId,
+      } = input;
       return (await host.database.execute<{ external_id: string }>(`
         SELECT target.external_id
         FROM mappings AS source
@@ -394,16 +396,19 @@ export function createPostgresAppPersistenceExecution(
           AND (source.internal_id = $3 OR source.external_id = $4)
           AND source.state = 'MAPPED'
         LIMIT 1
-      `, [targetSystem, entityId, internalId, internalId]))
+      `, [targetSystemId, entityId, internalId, internalId]))
         .rows[0]?.external_id;
     },
 
-    async getMappedTargetState(
+    async loadMappedTargetState(
       host,
-      entityId,
-      internalId,
-      targetSystem,
+      input,
     ) {
+      const {
+        entityId,
+        internalId,
+        targetSystemId,
+      } = input;
       const row = (await host.database.execute<{
         external_id: string;
         delivered_projection: string | Record<string, unknown> | null;
@@ -420,7 +425,7 @@ export function createPostgresAppPersistenceExecution(
           AND mappings.system_id = $3
           AND mappings.state = 'MAPPED'
         LIMIT 1
-      `, [entityId, internalId, targetSystem])).rows[0];
+      `, [entityId, internalId, targetSystemId])).rows[0];
       if (row === undefined) return undefined;
       return {
         externalId: row.external_id,
@@ -432,11 +437,14 @@ export function createPostgresAppPersistenceExecution(
 
     async replaceMapping(
       host,
-      entityId,
-      internalId,
-      targetSystem,
-      externalId,
+      input,
     ) {
+      const {
+        entityId,
+        internalId,
+        systemId,
+        externalId,
+      } = input;
       await host.transaction(async (database) => {
         const active = (await database.execute<{
           id: string;
@@ -450,11 +458,11 @@ export function createPostgresAppPersistenceExecution(
             AND (internal_id = $3 OR external_id = $4)
             AND state = 'MAPPED'
           FOR UPDATE
-        `, [entityId, targetSystem, internalId, externalId])).rows;
+        `, [entityId, systemId, internalId, externalId])).rows;
         const replacement = planEngineMappingReplacement({
           entityId,
           internalId,
-          systemId: targetSystem,
+          systemId,
           externalId,
         }, active);
         if (replacement === undefined) {
@@ -481,7 +489,7 @@ export function createPostgresAppPersistenceExecution(
             AND state <> 'MAPPED'
           LIMIT 1
           FOR UPDATE
-        `, [entityId, targetSystem, internalId, externalId])).rows[0];
+        `, [entityId, systemId, internalId, externalId])).rows[0];
         if (inactive !== undefined) {
           await database.execute(`
             UPDATE mappings
@@ -496,17 +504,20 @@ export function createPostgresAppPersistenceExecution(
           INSERT INTO mappings (
             id, entity_id, system_id, internal_id, external_id, state
           ) VALUES ($1, $2, $3, $4, $5, 'MAPPED')
-        `, [randomUUID(), entityId, targetSystem, internalId, externalId]);
+        `, [randomUUID(), entityId, systemId, internalId, externalId]);
       });
     },
 
-    async updateDeliveredProjection(
+    async recordDeliveredProjection(
       host,
-      entityId,
-      internalId,
-      targetSystem,
-      projection,
+      input,
     ) {
+      const {
+        entityId,
+        internalId,
+        targetSystemId,
+        projection,
+      } = input;
       await host.database.execute(`
         UPDATE desired_projections
         SET
@@ -516,10 +527,15 @@ export function createPostgresAppPersistenceExecution(
         WHERE entity_id = $2
           AND internal_id = $3
           AND target_system_id = $4
-      `, [JSON.stringify(projection), entityId, internalId, targetSystem]);
+      `, [JSON.stringify(projection), entityId, internalId, targetSystemId]);
     },
 
-    async loadDesiredProjectionState(host, entityId, internalId, targetSystem) {
+    async loadDesiredProjectionState(host, input) {
+      const {
+        entityId,
+        internalId,
+        targetSystemId,
+      } = input;
       const row = (await host.database.execute<{
         delivered_projection: string | Record<string, unknown> | null;
         delivered_at: string | Date | null;
@@ -530,7 +546,7 @@ export function createPostgresAppPersistenceExecution(
           AND internal_id = $2
           AND target_system_id = $3
         LIMIT 1
-      `, [entityId, internalId, targetSystem])).rows[0];
+      `, [entityId, internalId, targetSystemId])).rows[0];
       if (row === undefined) return undefined;
       return {
         deliveredProjection: row.delivered_projection === null
@@ -586,10 +602,9 @@ export function createPostgresAppPersistenceExecution(
 
     async archiveMapping(
       host,
-      entityId,
-      internalId,
-      targetSystem,
+      input,
     ) {
+      const { entityId, internalId, systemId } = input;
       await host.database.execute(`
         UPDATE mappings
         SET
@@ -600,15 +615,14 @@ export function createPostgresAppPersistenceExecution(
           AND system_id = $2
           AND internal_id = $3
           AND state = 'MAPPED'
-      `, [entityId, targetSystem, internalId]);
+      `, [entityId, systemId, internalId]);
     },
 
     async archiveMappingByExternalId(
       host,
-      entityId,
-      targetSystem,
-      externalId,
+      input,
     ) {
+      const { entityId, systemId, externalId } = input;
       await host.database.execute(`
         UPDATE mappings
         SET
@@ -619,7 +633,7 @@ export function createPostgresAppPersistenceExecution(
           AND system_id = $2
           AND external_id = $3
           AND state = 'MAPPED'
-      `, [entityId, targetSystem, externalId]);
+      `, [entityId, systemId, externalId]);
     },
 
     async deleteExpiredRecords(host, selection) {

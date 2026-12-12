@@ -433,10 +433,9 @@ export function createMysqlAppPersistenceExecution(
 
     async resolveCanonicalIdentity(
       host,
-      entityId,
-      systemId,
-      externalId,
+      input,
     ) {
+      const { entityId, systemId, externalId } = input;
       return (await mysqlExecute<{ internal_id: string }>(host.database, `
         SELECT internal_id
         FROM mappings
@@ -449,12 +448,15 @@ export function createMysqlAppPersistenceExecution(
         .rows[0]?.internal_id;
     },
 
-    async resolveMapping(
+    async resolveTargetMapping(
       host,
-      entityId,
-      internalId,
-      targetSystem,
+      input,
     ) {
+      const {
+        entityId,
+        internalId,
+        targetSystemId,
+      } = input;
       return (await mysqlExecute<{ external_id: string }>(host.database, `
         SELECT target.external_id
         FROM mappings AS source
@@ -467,16 +469,19 @@ export function createMysqlAppPersistenceExecution(
           AND (source.internal_id = ? OR source.external_id = ?)
           AND source.state = 'MAPPED'
         LIMIT 1
-      `, [targetSystem, entityId, internalId, internalId]))
+      `, [targetSystemId, entityId, internalId, internalId]))
         .rows[0]?.external_id;
     },
 
-    async getMappedTargetState(
+    async loadMappedTargetState(
       host,
-      entityId,
-      internalId,
-      targetSystem,
+      input,
     ) {
+      const {
+        entityId,
+        internalId,
+        targetSystemId,
+      } = input;
       const row = (await mysqlExecute<{
         external_id: string;
         delivered_projection: string | Record<string, unknown> | null;
@@ -493,7 +498,7 @@ export function createMysqlAppPersistenceExecution(
           AND mappings.system_id = ?
           AND mappings.state = 'MAPPED'
         LIMIT 1
-      `, [entityId, internalId, targetSystem])).rows[0];
+      `, [entityId, internalId, targetSystemId])).rows[0];
       if (row === undefined) return undefined;
       return {
         externalId: row.external_id,
@@ -505,11 +510,14 @@ export function createMysqlAppPersistenceExecution(
 
     async replaceMapping(
       host,
-      entityId,
-      internalId,
-      targetSystem,
-      externalId,
+      input,
     ) {
+      const {
+        entityId,
+        internalId,
+        systemId,
+        externalId,
+      } = input;
       await host.transaction(async (database) => {
         const active = (await mysqlExecute<{
           id: string;
@@ -523,11 +531,11 @@ export function createMysqlAppPersistenceExecution(
             AND (internal_id = ? OR external_id = ?)
             AND state = 'MAPPED'
           FOR UPDATE
-        `, [entityId, targetSystem, internalId, externalId])).rows;
+        `, [entityId, systemId, internalId, externalId])).rows;
         const replacement = planEngineMappingReplacement({
           entityId,
           internalId,
-          systemId: targetSystem,
+          systemId,
           externalId,
         }, active);
         if (replacement === undefined) {
@@ -554,7 +562,7 @@ export function createMysqlAppPersistenceExecution(
             AND state <> 'MAPPED'
           LIMIT 1
           FOR UPDATE
-        `, [entityId, targetSystem, internalId, externalId])).rows[0];
+        `, [entityId, systemId, internalId, externalId])).rows[0];
         if (inactive !== undefined) {
           await mysqlExecute(database, `
             UPDATE mappings
@@ -569,17 +577,20 @@ export function createMysqlAppPersistenceExecution(
           INSERT INTO mappings (
             id, entity_id, system_id, internal_id, external_id, state
           ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
-        `, [randomUUID(), entityId, targetSystem, internalId, externalId]);
+        `, [randomUUID(), entityId, systemId, internalId, externalId]);
       });
     },
 
-    async updateDeliveredProjection(
+    async recordDeliveredProjection(
       host,
-      entityId,
-      internalId,
-      targetSystem,
-      projection,
+      input,
     ) {
+      const {
+        entityId,
+        internalId,
+        targetSystemId,
+        projection,
+      } = input;
       await mysqlExecute(host.database, `
         UPDATE desired_projections
         SET
@@ -589,10 +600,15 @@ export function createMysqlAppPersistenceExecution(
         WHERE entity_id = ?
           AND internal_id = ?
           AND target_system_id = ?
-      `, [JSON.stringify(projection), entityId, internalId, targetSystem]);
+      `, [JSON.stringify(projection), entityId, internalId, targetSystemId]);
     },
 
-    async loadDesiredProjectionState(host, entityId, internalId, targetSystem) {
+    async loadDesiredProjectionState(host, input) {
+      const {
+        entityId,
+        internalId,
+        targetSystemId,
+      } = input;
       const row = (await mysqlExecute<{
         delivered_projection: string | Record<string, unknown> | null;
         delivered_at: string | Date | null;
@@ -603,7 +619,7 @@ export function createMysqlAppPersistenceExecution(
           AND internal_id = ?
           AND target_system_id = ?
         LIMIT 1
-      `, [entityId, internalId, targetSystem])).rows[0];
+      `, [entityId, internalId, targetSystemId])).rows[0];
       if (row === undefined) return undefined;
       return {
         deliveredProjection: row.delivered_projection === null
@@ -657,10 +673,9 @@ export function createMysqlAppPersistenceExecution(
 
     async archiveMapping(
       host,
-      entityId,
-      internalId,
-      targetSystem,
+      input,
     ) {
+      const { entityId, internalId, systemId } = input;
       await mysqlExecute(host.database, `
         UPDATE mappings
         SET
@@ -671,15 +686,14 @@ export function createMysqlAppPersistenceExecution(
           AND system_id = ?
           AND internal_id = ?
           AND state = 'MAPPED'
-      `, [entityId, targetSystem, internalId]);
+      `, [entityId, systemId, internalId]);
     },
 
     async archiveMappingByExternalId(
       host,
-      entityId,
-      targetSystem,
-      externalId,
+      input,
     ) {
+      const { entityId, systemId, externalId } = input;
       await mysqlExecute(host.database, `
         UPDATE mappings
         SET
@@ -690,7 +704,7 @@ export function createMysqlAppPersistenceExecution(
           AND system_id = ?
           AND external_id = ?
           AND state = 'MAPPED'
-      `, [entityId, targetSystem, externalId]);
+      `, [entityId, systemId, externalId]);
     },
 
     async deleteExpiredRecords(host, selection) {

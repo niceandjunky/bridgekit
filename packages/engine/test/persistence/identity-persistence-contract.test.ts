@@ -6,6 +6,7 @@ import {
 } from '../../src/contracts/entity-persistence.js';
 import {
   getAsyncEngineIdentityState,
+  registerSyncEngineIdentityState,
   type AsyncEngineIdentityState,
 } from '../../src/persistence/engine-identity-state.js';
 import type {
@@ -220,6 +221,75 @@ function timestampValue(value: string | Date): number {
 }
 
 describe('Engine Identity State persistence contract', () => {
+  it('delegates synchronous identity state to semantic effects', () => {
+    const persistedMappings: Array<{
+      readonly entityId: string;
+      readonly internalId: string;
+      readonly systemId: string;
+      readonly externalId: string;
+    }> = [];
+    const desiredWrites: unknown[] = [];
+    const identity = registerSyncEngineIdentityState({}, {
+      effects: {
+        resolveCanonicalIdentity: () => undefined,
+        resolveTargetMapping: () => undefined,
+        loadMappedTargetState: () => undefined,
+        replaceMapping: (input) => {
+          persistedMappings.push(input);
+        },
+        archiveMapping: () => undefined,
+        archiveMappingByExternalId: () => undefined,
+        recordDeliveredProjection: () => undefined,
+        loadDesiredProjectionState: () => ({
+          deliveredProjection: { version: 1 },
+          deliveredAt: '2026-01-01T00:00:00.000Z',
+        }),
+        persistDesiredProjection: (input) => {
+          desiredWrites.push(input);
+        },
+      },
+    });
+
+    identity.replaceMapping({
+      entityId: 'entity-1',
+      internalId: 'canonical-1',
+      systemId: 'system-1',
+      externalId: 'external-1',
+    });
+    identity.updateDesiredProjection({
+      entityId: 'entity-1',
+      internalId: 'canonical-1',
+      sourceSystemId: 'source-1',
+      sourceExternalId: 'source-external-1',
+      targetSystemId: 'target-1',
+      projection: { version: 2 },
+      sourcePresent: true,
+      pollingRunId: 'poll-1',
+      desireGeneration: 2,
+    });
+
+    expect(persistedMappings).toEqual([{
+      entityId: 'entity-1',
+      internalId: 'canonical-1',
+      systemId: 'system-1',
+      externalId: 'external-1',
+    }]);
+    expect(desiredWrites).toEqual([{
+      entityId: 'entity-1',
+      internalId: 'canonical-1',
+      sourceSystemId: 'source-1',
+      sourceExternalId: 'source-external-1',
+      targetSystemId: 'target-1',
+      projection: { version: 2 },
+      sourcePresent: true,
+      pollingRunId: 'poll-1',
+      desireGeneration: 2,
+      deliveredProjection: { version: 1 },
+      deliveredAt: '2026-01-01T00:00:00.000Z',
+    }]);
+    expect(identity).not.toHaveProperty('effects');
+  });
+
   it.each(allAppDatabaseCases())(
     'resolves canonical identity through active mappings on $driver',
     async (testCase) => {

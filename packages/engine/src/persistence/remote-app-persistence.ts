@@ -29,6 +29,7 @@ import {
   registerAsyncEngineIdentityState,
 } from './engine-identity-state.js';
 import type {
+  AsyncEngineIdentityPersistenceEffects,
   EngineDesiredProjectionState,
   PersistDesiredProjectionInput,
 } from './engine-identity-state.js';
@@ -83,58 +84,7 @@ abstract class RemotePersistenceOperations {
 
   protected constructor() {
     registerAsyncEngineIdentityState(this, {
-      resolveCanonicalIdentity: (input) =>
-        this.resolveCanonicalIdentity(
-          input.entityId,
-          input.systemId,
-          input.externalId,
-        ),
-      resolveTargetMapping: (input) =>
-        this.resolveMapping(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-        ),
-      loadMappedTargetState: (input) =>
-        this.getMappedTargetState(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-        ),
-      replaceMapping: (input) =>
-        this.replaceMapping(
-          input.entityId,
-          input.internalId,
-          input.systemId,
-          input.externalId,
-        ),
-      archiveMapping: (input) =>
-        this.archiveMapping(
-          input.entityId,
-          input.internalId,
-          input.systemId,
-        ),
-      archiveMappingByExternalId: (input) =>
-        this.archiveMappingByExternalId(
-          input.entityId,
-          input.systemId,
-          input.externalId,
-        ),
-      recordDeliveredProjection: (input) =>
-        this.updateDeliveredProjection(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-          input.projection,
-        ),
-      loadDesiredProjectionState: (input) =>
-        this.loadDesiredProjectionState(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-        ),
-      persistDesiredProjection: (input) =>
-        this.persistDesiredProjection(input),
+      effects: this.engineIdentityPersistenceEffects(),
     });
     registerAsyncEngineSyncLifecycle(this, {
       module: () => this.sync,
@@ -173,6 +123,36 @@ abstract class RemotePersistenceOperations {
     });
   }
 
+  private engineIdentityPersistenceEffects(
+  ): AsyncEngineIdentityPersistenceEffects {
+    return {
+      resolveCanonicalIdentity: (input) =>
+        this.execution.resolveCanonicalIdentity(
+          this.executionHost,
+          input,
+        ),
+      resolveTargetMapping: (input) =>
+        this.execution.resolveTargetMapping(this.executionHost, input),
+      loadMappedTargetState: (input) =>
+        this.execution.loadMappedTargetState(this.executionHost, input),
+      replaceMapping: (input) =>
+        this.execution.replaceMapping(this.executionHost, input),
+      archiveMapping: (input) =>
+        this.execution.archiveMapping(this.executionHost, input),
+      archiveMappingByExternalId: (input) =>
+        this.execution.archiveMappingByExternalId(this.executionHost, input),
+      recordDeliveredProjection: (input) =>
+        this.execution.recordDeliveredProjection(
+          this.executionHost,
+          input,
+        ),
+      loadDesiredProjectionState: (input) =>
+        this.execution.loadDesiredProjectionState(this.executionHost, input),
+      persistDesiredProjection: (input) =>
+        this.execution.persistDesiredProjection(this.executionHost, input),
+    };
+  }
+
   public async resolveCanonicalIdentity(
     entityId: string,
     systemId: string,
@@ -180,9 +160,7 @@ abstract class RemotePersistenceOperations {
   ): Promise<string | undefined> {
     return this.execution.resolveCanonicalIdentity(
       this.executionHost,
-      entityId,
-      systemId,
-      externalId,
+      { entityId, systemId, externalId },
     );
   }
 
@@ -191,11 +169,9 @@ abstract class RemotePersistenceOperations {
     internalId: string,
     targetSystem: string,
   ): Promise<string | undefined> {
-    return this.execution.resolveMapping(
+    return this.execution.resolveTargetMapping(
       this.executionHost,
-      entityId,
-      internalId,
-      targetSystem,
+      { entityId, internalId, targetSystemId: targetSystem },
     );
   }
 
@@ -207,11 +183,9 @@ abstract class RemotePersistenceOperations {
     externalId: string;
     deliveredProjection: Record<string, unknown> | undefined;
   } | undefined> {
-    return this.execution.getMappedTargetState(
+    return this.execution.loadMappedTargetState(
       this.executionHost,
-      entityId,
-      internalId,
-      targetSystem,
+      { entityId, internalId, targetSystemId: targetSystem },
     );
   }
 
@@ -223,10 +197,12 @@ abstract class RemotePersistenceOperations {
   ): Promise<void> {
     return this.execution.replaceMapping(
       this.executionHost,
-      entityId,
-      internalId,
-      targetSystem,
-      externalId,
+      {
+        entityId,
+        internalId,
+        systemId: targetSystem,
+        externalId,
+      },
     );
   }
 
@@ -236,12 +212,14 @@ abstract class RemotePersistenceOperations {
     targetSystem: string,
     projection: Readonly<Record<string, unknown>>,
   ): Promise<void> {
-    return this.execution.updateDeliveredProjection(
+    return this.execution.recordDeliveredProjection(
       this.executionHost,
-      entityId,
-      internalId,
-      targetSystem,
-      projection,
+      {
+        entityId,
+        internalId,
+        targetSystemId: targetSystem,
+        projection,
+      },
     );
   }
 
@@ -252,9 +230,7 @@ abstract class RemotePersistenceOperations {
   ): Promise<EngineDesiredProjectionState | undefined> {
     return this.execution.loadDesiredProjectionState(
       this.executionHost,
-      entityId,
-      internalId,
-      targetSystem,
+      { entityId, internalId, targetSystemId: targetSystem },
     );
   }
 
@@ -274,9 +250,7 @@ abstract class RemotePersistenceOperations {
   ): Promise<void> {
     return this.execution.archiveMapping(
       this.executionHost,
-      entityId,
-      internalId,
-      targetSystem,
+      { entityId, internalId, systemId: targetSystem },
     );
   }
 
@@ -287,9 +261,7 @@ abstract class RemotePersistenceOperations {
   ): Promise<void> {
     return this.execution.archiveMappingByExternalId(
       this.executionHost,
-      entityId,
-      targetSystem,
-      externalId,
+      { entityId, systemId: targetSystem, externalId },
     );
   }
 

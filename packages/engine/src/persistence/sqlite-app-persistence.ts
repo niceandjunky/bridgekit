@@ -172,6 +172,8 @@ import type {
   EngineTarStorage,
 } from './engine-tar.js';
 import {
+  createAsyncEngineIdentityPersistenceEffects,
+  createSyncEngineIdentityPersistenceEffects,
   getSyncEngineIdentityState,
   planEngineMappingReplacement,
   registerAsyncEngineIdentityState,
@@ -3311,58 +3313,7 @@ implements AsyncAppPersistenceTransaction {
     this.tar = asAsyncPersistenceModule(persistence.tar);
     this.sync = asAsyncPersistenceModule(persistence.sync);
     registerAsyncEngineIdentityState(this, {
-      resolveCanonicalIdentity: (input) =>
-        this.resolveCanonicalIdentity(
-          input.entityId,
-          input.systemId,
-          input.externalId,
-        ),
-      resolveTargetMapping: (input) =>
-        this.resolveMapping(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-        ),
-      loadMappedTargetState: (input) =>
-        this.getMappedTargetState(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-        ),
-      replaceMapping: (input) =>
-        this.replaceMapping(
-          input.entityId,
-          input.internalId,
-          input.systemId,
-          input.externalId,
-        ),
-      archiveMapping: (input) =>
-        this.archiveMapping(
-          input.entityId,
-          input.internalId,
-          input.systemId,
-        ),
-      archiveMappingByExternalId: (input) =>
-        this.archiveMappingByExternalId(
-          input.entityId,
-          input.systemId,
-          input.externalId,
-        ),
-      recordDeliveredProjection: (input) =>
-        this.updateDeliveredProjection(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-          input.projection,
-        ),
-      loadDesiredProjectionState: (input) =>
-        this.loadDesiredProjectionState(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-        ),
-      persistDesiredProjection: (input) =>
-        this.persistDesiredProjection(input),
+      effects: createAsyncEngineIdentityPersistenceEffects(this),
     });
     registerAsyncEngineSyncLifecycle(this, {
       module: () => this.sync,
@@ -3944,58 +3895,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         })))(),
     });
     registerSyncEngineIdentityState(this, {
-      resolveCanonicalIdentity: (input) =>
-        this.resolveCanonicalIdentity(
-          input.entityId,
-          input.systemId,
-          input.externalId,
-        ),
-      resolveTargetMapping: (input) =>
-        this.resolveMapping(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-        ),
-      loadMappedTargetState: (input) =>
-        this.getMappedTargetState(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-        ),
-      replaceMapping: (input) =>
-        this.replaceMapping(
-          input.entityId,
-          input.internalId,
-          input.systemId,
-          input.externalId,
-        ),
-      archiveMapping: (input) =>
-        this.archiveMapping(
-          input.entityId,
-          input.internalId,
-          input.systemId,
-        ),
-      archiveMappingByExternalId: (input) =>
-        this.archiveMappingByExternalId(
-          input.entityId,
-          input.systemId,
-          input.externalId,
-        ),
-      recordDeliveredProjection: (input) =>
-        this.updateDeliveredProjection(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-          input.projection,
-        ),
-      loadDesiredProjectionState: (input) =>
-        this.loadDesiredProjectionState(
-          input.entityId,
-          input.internalId,
-          input.targetSystemId,
-        ),
-      persistDesiredProjection: (input) =>
-        this.persistDesiredProjection(input),
+      effects: createSyncEngineIdentityPersistenceEffects(this),
     });
     this.sync = new SqliteSyncPersistenceModule(
       database,
