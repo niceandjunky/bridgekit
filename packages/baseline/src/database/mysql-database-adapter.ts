@@ -211,25 +211,36 @@ async function executeMysql<Row extends DatabaseRow>(
   sql: string,
   parameters: readonly unknown[],
 ): Promise<DatabaseResult<Row>> {
+  let result: unknown;
+  let fields: readonly FieldPacket[] = [];
   try {
-    const [result, fields] = await connection.execute(
-      sql,
-      parameters.map(normalizeMysqlParameter),
+    [result, fields] = await connection.execute(
+      sql, parameters.map(normalizeMysqlParameter),
     );
-    if (Array.isArray(result)) {
-      return {
-        rows: (result as RowDataPacket[]).map((row) =>
-          normalizeMysqlRow(row as DatabaseRow, fields)) as Row[],
-        affectedRows: 0,
-      };
-    }
-    return {
-      rows: [],
-      affectedRows: (result as ResultSetHeader).affectedRows,
-    };
   } catch (error) {
-    throw classifyMysqlError(error, sql);
+    if (
+      parameters.length !== 0
+      || databaseErrorCode(error) !== 'ER_UNSUPPORTED_PS'
+    ) {
+      throw classifyMysqlError(error, sql);
+    }
+    try {
+      [result, fields] = await connection.query(sql);
+    } catch (queryError) {
+      throw classifyMysqlError(queryError, sql);
+    }
   }
+  if (Array.isArray(result)) {
+    return {
+      rows: (result as RowDataPacket[]).map((row) =>
+        normalizeMysqlRow(row as DatabaseRow, fields)) as Row[],
+      affectedRows: 0,
+    };
+  }
+  return {
+    rows: [],
+    affectedRows: (result as ResultSetHeader).affectedRows,
+  };
 }
 
 function normalizeMysqlParameter(value: unknown): unknown {
