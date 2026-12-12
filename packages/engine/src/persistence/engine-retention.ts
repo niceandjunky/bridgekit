@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { z } from 'zod';
 import type {
   AppPersistence,
   AsyncAppPersistence,
@@ -242,6 +243,18 @@ type EngineRetentionRegistration =
 type EngineRetentionRegisteredHost = {
   [key: symbol]: EngineRetentionRegistration | undefined;
 };
+
+const engineRetentionFactSchema = z.union([
+  z.boolean(),
+  z.literal(0),
+  z.literal(1),
+  z.literal('0'),
+  z.literal('1'),
+  z.literal('true'),
+  z.literal('false'),
+]).transform((value) =>
+  value === true || value === 1 || value === '1' || value === 'true'
+);
 
 export function registerSyncEngineRetention(
   host: object,
@@ -748,27 +761,18 @@ function normalizeRetentionFacts(
     const value = retentionCandidateFact(candidate, fact);
     if (value === undefined) {
       issues.push({ fact, reason: 'MISSING' });
-    } else if (
-      value === true
-      || value === 1
-      || value === '1'
-      || value === 'true'
-    ) {
-      facts[fact] = true;
-    } else if (
-      value === false
-      || value === 0
-      || value === '0'
-      || value === 'false'
-    ) {
-      facts[fact] = false;
     } else {
-      issues.push({
-        fact,
-        reason: typeof value === 'object' || value === null
-          ? 'MALFORMED'
-          : 'UNSUPPORTED',
-      });
+      const parsed = engineRetentionFactSchema.safeParse(value);
+      if (parsed.success) {
+        facts[fact] = parsed.data;
+      } else {
+        issues.push({
+          fact,
+          reason: typeof value === 'object' || value === null
+            ? 'MALFORMED'
+            : 'UNSUPPORTED',
+        });
+      }
     }
   }
   return { facts, issues };

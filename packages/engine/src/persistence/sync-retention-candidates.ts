@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { z } from 'zod';
 import type {
   EngineTarRetentionCandidate,
   EngineSyncRunRetentionCandidate,
@@ -9,9 +10,14 @@ type RetentionCandidateRow =
   & { readonly id: string }
   & Record<string, unknown>;
 
+const retentionCandidateRowSchema = z.object({
+  id: z.string(),
+}).passthrough();
+
 export function normalizeTarRetentionCandidate(
   candidate: RetentionCandidateRow,
 ): EngineTarRetentionCandidate {
+  candidate = retentionCandidateRowSchema.parse(candidate);
   return {
     id: candidate.id,
     expired: retentionCandidateFact(candidate, 'expired'),
@@ -43,6 +49,7 @@ export function normalizeTarRetentionCandidate(
 export function normalizeSyncSnapshotRetentionCandidate(
   candidate: RetentionCandidateRow,
 ): EngineSyncSnapshotRetentionCandidate {
+  candidate = retentionCandidateRowSchema.parse(candidate);
   return {
     id: candidate.id,
     expired: retentionCandidateFact(candidate, 'expired'),
@@ -91,6 +98,7 @@ export function normalizeSyncSnapshotRetentionCandidate(
 export function normalizeSyncRunRetentionCandidate(
   candidate: RetentionCandidateRow,
 ): EngineSyncRunRetentionCandidate {
+  candidate = retentionCandidateRowSchema.parse(candidate);
   return {
     id: candidate.id,
     expired: retentionCandidateFact(candidate, 'expired'),
