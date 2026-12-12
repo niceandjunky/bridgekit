@@ -581,7 +581,7 @@ function assertFunctionsDelegateEngineRetention(
     true,
     ts.ScriptKind.TS,
   );
-  const retentionImports = new Set<string>();
+  const registeredRetentionLookups = new Set<string>();
   for (const statement of source.statements) {
     if (
       !ts.isImportDeclaration(statement)
@@ -593,12 +593,15 @@ function assertFunctionsDelegateEngineRetention(
       continue;
     }
     for (const binding of statement.importClause.namedBindings.elements) {
-      retentionImports.add(binding.name.text);
+      const importedName = binding.propertyName?.text ?? binding.name.text;
+      if (/^get(?:Sync|Async)EngineRetention$/u.test(importedName)) {
+        registeredRetentionLookups.add(binding.name.text);
+      }
     }
   }
   expect(
-    retentionImports.size,
-    `${relativePath} must import Engine Retention`,
+    registeredRetentionLookups.size,
+    `${relativePath} must import registered Engine Retention access`,
   ).toBeGreaterThan(0);
   for (const [functionName, operationName] of expectations) {
     const matches: Array<ts.FunctionDeclaration | ts.MethodDeclaration> = [];
@@ -635,7 +638,7 @@ function assertFunctionsDelegateEngineRetention(
           && ts.isIdentifier(
             statements[0].expression.expression.expression.expression,
           )
-          && retentionImports.has(
+          && registeredRetentionLookups.has(
             statements[0].expression.expression.expression.expression.text,
           ),
         `${relativePath} ${functionName} must delegate to ${operationName}`,
