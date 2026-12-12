@@ -31,6 +31,9 @@ import {
   normalizeTarRetentionCandidate,
 } from '../../src/persistence/sync-retention-candidates.js';
 import {
+  initializeDatabase,
+} from '../../src/persistence/sqlite-app-persistence.js';
+import {
   allAppDatabaseCases,
   openTestAppPersistence,
 } from '../support/live-app-database.js';
@@ -317,6 +320,161 @@ describe('registered Engine Retention persistence contract', () => {
         await persistence.close();
       }
     });
+
+  it('retains SQLite snapshots referenced by awaiting Bootstrap', async () => {
+    const persistence = await openTestAppPersistence({
+      driver: 'sqlite',
+      connection: ':memory:',
+    });
+    const retention = getAsyncEngineRetention(persistence);
+
+    try {
+      await persistence.execute(
+        'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+        ['awaiting-system', 'awaiting-system', 'contract'],
+      );
+      await persistence.execute(
+        'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+        ['awaiting-entity', 'awaiting-entity', '{}'],
+      );
+      await persistence.execute(`
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload, created_at
+        ) VALUES (?, ?, ?, ?, '{}', ?)
+      `, [
+        'awaiting-trigger',
+        'contract-source',
+        'contract.awaiting',
+        'awaiting-source',
+        '2001-01-01T00:00:00.000Z',
+      ]);
+      await persistence.execute(`
+        INSERT INTO sync_schedules (
+          process_name, source_system, event_type, recurrence, time_zone,
+          next_due_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `, [
+        'awaiting-process',
+        'contract-source',
+        'contract.awaiting',
+        '{"type":"hourly","minute":0}',
+        'UTC',
+        '2099-01-01T00:00:00.000Z',
+      ]);
+      await persistence.execute(`
+        INSERT INTO sync_runs (
+          id, process_name, scheduled_occurrence_at, trigger_id, completed_at
+        ) VALUES (?, ?, ?, ?, ?)
+      `, [
+        'awaiting-run',
+        'awaiting-process',
+        '2001-01-01T00:00:00.000Z',
+        'awaiting-trigger',
+        '2001-01-01T00:01:00.000Z',
+      ]);
+      await persistence.execute(`
+        INSERT INTO polling_runs (
+          id, system_id, entity_id, sync_run_id,
+          started_at, completed_at, status
+        ) VALUES
+          (?, ?, ?, ?, ?, ?, 'SUCCESS'),
+          (?, ?, ?, NULL, ?, ?, 'SUCCESS')
+      `, [
+        'awaiting-snapshot',
+        'awaiting-system',
+        'awaiting-entity',
+        'awaiting-run',
+        '2001-01-01T00:00:00.000Z',
+        '2001-01-01T00:01:00.000Z',
+        'newer-snapshot',
+        'awaiting-system',
+        'awaiting-entity',
+        '2001-01-02T00:00:00.000Z',
+        '2001-01-02T00:01:00.000Z',
+      ]);
+      await persistence.execute(`
+        INSERT INTO sync_bootstrap_runs (
+          id, process_name, source_system_id, target_system_id, entity_id,
+          sync_run_id, source_polling_run_id, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'AWAITING_START')
+      `, [
+        'awaiting-bootstrap',
+        'awaiting-process',
+        'awaiting-system',
+        'awaiting-system',
+        'awaiting-entity',
+        'awaiting-run',
+        'awaiting-snapshot',
+      ]);
+
+      await expect(retention.cleanupSync({
+        tarRetentionDays: 30,
+        syncRetentionDays: 7,
+        referenceTime: '2001-01-31T00:00:00.000Z',
+      })).resolves.toBe(0);
+      await expect(persistence.execute<{ id: string }>(`
+        SELECT id
+        FROM polling_runs
+        WHERE id = ?
+      `, ['awaiting-snapshot'])).resolves.toMatchObject({
+        rows: [{ id: 'awaiting-snapshot' }],
+      });
+    } finally {
+      await persistence.close();
+    }
+  });
+
+  it('preserves synchronous SQLite cleanup delegates', () => {
+    const persistence = initializeDatabase(':memory:');
+
+    try {
+      persistence.prepare(
+        'INSERT INTO systems (id, name, type) VALUES (?, ?, ?)',
+      ).run('sync-compat-system', 'sync-compat-system', 'contract');
+      persistence.prepare(
+        'INSERT INTO entities (id, name, zod_schema) VALUES (?, ?, ?)',
+      ).run('sync-compat-entity', 'sync-compat-entity', '{}');
+      persistence.prepare(`
+        INSERT INTO triggers (
+          id, source_system, event_type, source_id, raw_payload, created_at
+        ) VALUES (?, ?, ?, ?, '{}', ?)
+      `).run(
+        'sync-compat-trigger',
+        'contract-source',
+        'contract.compat',
+        'sync-compat-source',
+        '2000-01-01T00:00:00.000Z',
+      );
+      persistence.prepare(`
+        INSERT INTO polling_runs (
+          id, system_id, entity_id, started_at, completed_at, status
+        ) VALUES
+          (?, ?, ?, ?, ?, 'SUCCESS'),
+          (?, ?, ?, ?, ?, 'SUCCESS')
+      `).run(
+        'sync-compat-old',
+        'sync-compat-system',
+        'sync-compat-entity',
+        '2000-01-01T00:00:00.000Z',
+        '2000-01-01T00:01:00.000Z',
+        'sync-compat-new',
+        'sync-compat-system',
+        'sync-compat-entity',
+        '2099-01-01T00:00:00.000Z',
+        '2099-01-01T00:01:00.000Z',
+      );
+
+      expect(persistence.deleteExpiredRecords(30)).toBe(1);
+      expect(persistence.deleteExpiredSyncRecords(30)).toBe(1);
+      expect(persistence.prepare(`
+        SELECT id
+        FROM polling_runs
+        WHERE id = ?
+      `).get('sync-compat-new')).toEqual({ id: 'sync-compat-new' });
+    } finally {
+      persistence.close();
+    }
+  });
 
   it('classifies normalized Sync lifecycle facts in Engine Retention',
     async () => {

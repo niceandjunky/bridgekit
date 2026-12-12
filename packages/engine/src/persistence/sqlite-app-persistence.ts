@@ -4745,12 +4745,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                       OR sync_bootstrap_runs.target_polling_run_id =
                         candidate.id
                     )
-                      AND sync_bootstrap_runs.status IN (
-                        'BOOTSTRAPPING',
-                        'AWAITING_REVIEW',
-                        'AWAITING_ACTIVATION',
-                        'SUCCESS'
-                      )
                   ) AS hasBootstrapEvidence,
                   EXISTS (
                     SELECT 1
