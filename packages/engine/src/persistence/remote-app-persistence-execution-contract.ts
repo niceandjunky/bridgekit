@@ -5,7 +5,6 @@ import type {
   AsyncEntityPersistenceSession,
 } from '../contracts/entity-persistence.js';
 import type {
-  AsyncPersistenceModule,
   ActionLifecycleStatus,
   ActionDefinition,
   DeliveryAttemptRecord,
@@ -13,9 +12,6 @@ import type {
   PendingTrigger,
   StoredResult,
 } from './app-persistence-contract.js';
-import type {
-  SyncPersistenceModule,
-} from '../contracts/sync-persistence.js';
 import type {
   AsyncEngineIdentityState,
   AsyncEngineMappingPersistenceEffects,
@@ -32,9 +28,6 @@ import type {
 import type {
   EngineRetentionSelection,
 } from './engine-retention.js';
-import type {
-  AsyncEngineSyncLifecyclePersistenceEffects,
-} from './engine-sync-lifecycle.js';
 import type {
   RemoteSyncPersistenceReadStatement,
   RemoteSyncPersistenceWriteStatement,
@@ -214,12 +207,6 @@ export interface RemoteAppPersistenceSyncStatementEffects {
   ): Promise<{ rows: Row[]; affectedRows: number }>;
 }
 
-export interface RemoteAppPersistenceSyncLifecycleEffects {
-  createEffects(
-    module: AsyncPersistenceModule<SyncPersistenceModule>,
-  ): AsyncEngineSyncLifecyclePersistenceEffects;
-}
-
 export interface RemoteAppPersistenceExecution
   extends RemoteAppPersistenceTarPersistenceEffects,
     RemoteAppPersistenceIdentityPersistenceEffects {
@@ -254,7 +241,6 @@ export interface RemoteAppPersistenceExecution
   releaseMigrationLock?(
     database: AsyncEntityPersistenceDatabase,
   ): Promise<void>;
-  readonly syncLifecycle: RemoteAppPersistenceSyncLifecycleEffects;
   readonly syncStatements: RemoteAppPersistenceSyncStatementEffects;
   deleteExpiredSyncRecords(
     host: RemoteAppPersistenceExecutionHost,

@@ -39,9 +39,6 @@ import {
   selectEngineTarRetentionIds,
   type EngineTarRetentionCandidate,
 } from './engine-retention.js';
-import {
-  createAsyncEngineSyncLifecyclePersistenceEffects,
-} from './engine-sync-lifecycle.js';
 
 export function createPostgresAppPersistenceExecution(
 ): RemoteAppPersistenceExecution {
@@ -77,10 +74,6 @@ export function createPostgresAppPersistenceExecution(
 
     async acquireMigrationLock(database) {
       await database.execute('SELECT pg_advisory_xact_lock(70102, 24024)');
-    },
-
-    syncLifecycle: {
-      createEffects: createAsyncEngineSyncLifecyclePersistenceEffects,
     },
 
     syncStatements: {

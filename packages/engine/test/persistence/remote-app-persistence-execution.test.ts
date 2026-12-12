@@ -131,7 +131,6 @@ describe.each([
 
         expect(execute).toHaveBeenCalledTimes(2);
         expect(execution.syncStatements).not.toHaveProperty('execute');
-        expect(execution.syncLifecycle.createEffects).toBeTypeOf('function');
       });
 
     it('returns the persisted Action identifier', async () => {

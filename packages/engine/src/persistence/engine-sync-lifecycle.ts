@@ -594,6 +594,14 @@ type EngineSyncLifecycleReadMethod =
 type EngineSyncLifecycleWriteMethod =
   Exclude<EngineSyncLifecycleMethod, EngineSyncLifecycleReadMethod>;
 
+type EngineSyncLifecyclePersistenceMode = 'sync' | 'async';
+
+type EngineSyncLifecyclePersistenceModule<
+  Mode extends EngineSyncLifecyclePersistenceMode,
+> = Mode extends 'async'
+  ? AsyncPersistenceModule<SyncPersistenceModule>
+  : SyncPersistenceModule;
+
 type EngineSyncLifecyclePersistenceOperation<
   Module extends object,
   Method extends keyof Module,
@@ -660,77 +668,60 @@ export type SyncEngineSyncLifecycle =
 export type AsyncEngineSyncLifecycle =
   AsyncPersistenceModule<SyncEngineSyncLifecycle>;
 
-export interface SyncEngineSyncLifecyclePersistenceEffects {
+export interface EngineSyncLifecyclePersistenceEffects<
+  Mode extends EngineSyncLifecyclePersistenceMode,
+> {
   read<
-    Operation extends SyncEngineSyncLifecyclePersistenceReadOperation
+    Operation extends EngineSyncLifecyclePersistenceReadOperation<Mode>
   >(
     operation: Operation,
-  ): SyncEngineSyncLifecyclePersistenceReadResult<Operation>;
+  ): EngineSyncLifecyclePersistenceResult<
+    EngineSyncLifecyclePersistenceModule<Mode>,
+    Operation
+  >;
   write<
-    Operation extends SyncEngineSyncLifecyclePersistenceWriteOperation
+    Operation extends EngineSyncLifecyclePersistenceWriteOperation<Mode>
   >(
     operation: Operation,
-  ): SyncEngineSyncLifecyclePersistenceWriteResult<Operation>;
+  ): EngineSyncLifecyclePersistenceResult<
+    EngineSyncLifecyclePersistenceModule<Mode>,
+    Operation
+  >;
 }
 
-export interface AsyncEngineSyncLifecyclePersistenceEffects {
-  read<
-    Operation extends AsyncEngineSyncLifecyclePersistenceReadOperation
-  >(
-    operation: Operation,
-  ): AsyncEngineSyncLifecyclePersistenceReadResult<Operation>;
-  write<
-    Operation extends AsyncEngineSyncLifecyclePersistenceWriteOperation
-  >(
-    operation: Operation,
-  ): AsyncEngineSyncLifecyclePersistenceWriteResult<Operation>;
-}
+export type SyncEngineSyncLifecyclePersistenceEffects =
+  EngineSyncLifecyclePersistenceEffects<'sync'>;
+
+export type AsyncEngineSyncLifecyclePersistenceEffects =
+  EngineSyncLifecyclePersistenceEffects<'async'>;
+
+type EngineSyncLifecyclePersistenceReadOperation<
+  Mode extends EngineSyncLifecyclePersistenceMode,
+> =
+  EngineSyncLifecyclePersistenceOperations<
+    EngineSyncLifecyclePersistenceModule<Mode>,
+    EngineSyncLifecycleReadMethod
+  >;
+
+type EngineSyncLifecyclePersistenceWriteOperation<
+  Mode extends EngineSyncLifecyclePersistenceMode,
+> =
+  EngineSyncLifecyclePersistenceOperations<
+    EngineSyncLifecyclePersistenceModule<Mode>,
+    EngineSyncLifecycleWriteMethod
+  >;
 
 export type SyncEngineSyncLifecyclePersistenceReadOperation =
-  EngineSyncLifecyclePersistenceOperations<
-    SyncPersistenceModule,
-    EngineSyncLifecycleReadMethod
-  >;
+  EngineSyncLifecyclePersistenceReadOperation<'sync'>;
 
 export type SyncEngineSyncLifecyclePersistenceWriteOperation =
-  EngineSyncLifecyclePersistenceOperations<
-    SyncPersistenceModule,
-    EngineSyncLifecycleWriteMethod
-  >;
+  EngineSyncLifecyclePersistenceWriteOperation<'sync'>;
 
 export type AsyncEngineSyncLifecyclePersistenceReadOperation =
-  EngineSyncLifecyclePersistenceOperations<
-    AsyncPersistenceModule<SyncPersistenceModule>,
-    EngineSyncLifecycleReadMethod
-  >;
+  EngineSyncLifecyclePersistenceReadOperation<'async'>;
 
 export type AsyncEngineSyncLifecyclePersistenceWriteOperation =
-  EngineSyncLifecyclePersistenceOperations<
-    AsyncPersistenceModule<SyncPersistenceModule>,
-    EngineSyncLifecycleWriteMethod
-  >;
-
-type SyncEngineSyncLifecyclePersistenceReadResult<
-  Operation extends SyncEngineSyncLifecyclePersistenceReadOperation,
-> = EngineSyncLifecyclePersistenceResult<SyncPersistenceModule, Operation>;
-
-type SyncEngineSyncLifecyclePersistenceWriteResult<
-  Operation extends SyncEngineSyncLifecyclePersistenceWriteOperation,
-> = EngineSyncLifecyclePersistenceResult<SyncPersistenceModule, Operation>;
-
-type AsyncEngineSyncLifecyclePersistenceReadResult<
-  Operation extends AsyncEngineSyncLifecyclePersistenceReadOperation,
-> = EngineSyncLifecyclePersistenceResult<
-  AsyncPersistenceModule<SyncPersistenceModule>,
-  Operation
->;
-
-type AsyncEngineSyncLifecyclePersistenceWriteResult<
-  Operation extends AsyncEngineSyncLifecyclePersistenceWriteOperation,
-> = EngineSyncLifecyclePersistenceResult<
-  AsyncPersistenceModule<SyncPersistenceModule>,
-  Operation
->;
+  EngineSyncLifecyclePersistenceWriteOperation<'async'>;
 
 export interface SyncEngineSyncLifecycleAdapter {
   module(): SyncPersistenceModule;

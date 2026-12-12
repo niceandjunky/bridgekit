@@ -39,9 +39,6 @@ import {
   selectEngineTarRetentionIds,
   type EngineTarRetentionCandidate,
 } from './engine-retention.js';
-import {
-  createAsyncEngineSyncLifecyclePersistenceEffects,
-} from './engine-sync-lifecycle.js';
 
 const MYSQL_MIGRATION_LOCK = 'bridgekit:app-schema:70102:24024';
 
@@ -104,10 +101,6 @@ export function createMysqlAppPersistenceExecution(
         'SELECT RELEASE_LOCK(SHA2(CONCAT(DATABASE(), ?), 256))',
         [MYSQL_MIGRATION_LOCK],
       );
-    },
-
-    syncLifecycle: {
-      createEffects: createAsyncEngineSyncLifecyclePersistenceEffects,
     },
 
     syncStatements: {
