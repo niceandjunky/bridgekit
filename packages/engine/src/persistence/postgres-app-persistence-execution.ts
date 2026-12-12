@@ -17,6 +17,9 @@ import type {
   RemoteAppPersistenceLogAction,
 } from './remote-app-persistence-execution-contract.js';
 import {
+  createRemoteSyncLifecycleEffects,
+} from './remote-sync-lifecycle-effects.js';
+import {
   normalizeRemotePendingAction,
   parseRemoteJsonObject,
   remoteLogActionDatabase,
@@ -80,6 +83,10 @@ export function createPostgresAppPersistenceExecution(
       read: executePostgresSyncStatementEffect,
       write: executePostgresSyncStatementEffect,
     },
+
+    syncLifecycle: createRemoteSyncLifecycleEffects(
+      executePostgresSyncStatementEffect,
+    ),
 
     deleteExpiredSyncRecords(host, selection) {
       return deleteExpiredRemoteSyncRecords(

@@ -17,6 +17,9 @@ import type {
   RemoteAppPersistenceExecutionHost,
 } from './remote-app-persistence-execution-contract.js';
 import {
+  createRemoteSyncLifecycleEffects,
+} from './remote-sync-lifecycle-effects.js';
+import {
   normalizeRemotePendingAction,
   parseRemoteJsonObject,
   remoteLogActionDatabase,
@@ -107,6 +110,10 @@ export function createMysqlAppPersistenceExecution(
       read: executeMysqlSyncStatementEffect,
       write: executeMysqlSyncStatementEffect,
     },
+
+    syncLifecycle: createRemoteSyncLifecycleEffects(
+      executeMysqlSyncStatementEffect,
+    ),
 
     deleteExpiredSyncRecords(host, selection) {
       return deleteExpiredRemoteSyncRecords(

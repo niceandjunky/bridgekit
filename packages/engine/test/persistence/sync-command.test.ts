@@ -10,6 +10,9 @@ import {
   createRemoteSyncPersistence,
 } from '../../src/persistence/remote-sync-persistence.js';
 import {
+  AsyncSyncScheduleService,
+} from '../../src/sync/async-schedule.js';
+import {
   withTestTransaction,
 } from '../support/transactional-persistence.js';
 import {
@@ -100,6 +103,128 @@ describe('Sync persistence commands', () => {
           accepted: false,
           reason: 'BOOTSTRAP_REQUIRED',
         });
+      } finally {
+        await persistence.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'does not reactivate a completed scheduled occurrence on $driver',
+    async (testCase) => {
+      const persistence = await openTestAppPersistence(
+        testCase,
+      );
+      const processName = `immutable-occurrence-${crypto.randomUUID()}`;
+      const definition = {
+        processName,
+        sourceSystem: 'immutable-source',
+        eventType: 'immutable.sync',
+        bootstrapPolicy: 'none' as const,
+        recurrence: { type: 'hourly' as const, minute: 0 },
+        timeZone: 'UTC',
+      };
+      const service = new AsyncSyncScheduleService(persistence);
+      try {
+        await persistence.execute(`
+          INSERT INTO systems (id, name, type)
+          VALUES
+            (?, ?, 'api'),
+            (?, ?, 'api')
+        `, ['immutable-source', 'immutable-source',
+          'immutable-target', 'immutable-target']);
+        await persistence.execute(`
+          INSERT INTO entities (id, name, zod_schema)
+          VALUES ('immutable-entity', 'immutable-entity', '{}')
+        `);
+        await service.register(
+          definition,
+          new Date('2026-01-10T03:05:00.000Z'),
+        );
+        const first = await service.advance(definition, {
+          owner: 'worker-first',
+          now: new Date('2026-01-10T04:01:00.000Z'),
+          processClaim: async (claim) => {
+            const pollingRunId = `immutable-poll-${crypto.randomUUID()}`;
+            await persistence.sync.acquirePolling({
+              pollingRunId,
+              system: {
+                id: 'immutable-source',
+                name: 'immutable-source',
+                connectionType: 'api',
+              },
+              entity: {
+                id: 'immutable-entity',
+                name: 'immutable-entity',
+                schema: {},
+              },
+              syncRunId: claim.id,
+              failureName: 'Immutable polling failed',
+              emptySnapshotMessage: 'Immutable polling was empty',
+              allowEmptySnapshot: true,
+              loadRecords: async () => [],
+            });
+            return {
+              pollingRunId,
+              reconciliation: {
+                sourceSystemId: 'immutable-source',
+                targetSystemId: 'immutable-target',
+                entityId: 'immutable-entity',
+                matchedCount: 0,
+                unmappedCount: 0,
+                pendingManualReviewCount: 0,
+                status: 'SUCCESS' as const,
+                policySatisfied: true,
+              },
+            };
+          },
+        });
+        expect(first.status).toBe('ACTIONS_READY');
+        if (first.status !== 'ACTIONS_READY') {
+          throw new Error('Expected the scheduled occurrence to complete');
+        }
+        await persistence.execute(`
+          UPDATE sync_runs
+          SET completed_at = ?, phase = 'COMPLETE',
+              lease_owner = NULL, lease_expires_at = NULL
+          WHERE id = ?
+        `, ['2026-01-10T04:02:00.000Z', first.runId]);
+        await persistence.execute(`
+          UPDATE sync_schedules
+          SET active_run_id = NULL,
+              lease_owner = NULL,
+              lease_expires_at = NULL,
+              next_due_at = ?
+          WHERE process_name = ?
+        `, [first.scheduledOccurrenceAt, processName]);
+
+        const retryProcessClaim = vi.fn();
+        await expect(service.advance(definition, {
+          owner: 'worker-recovery',
+          now: new Date('2026-01-10T04:03:00.000Z'),
+          processClaim: retryProcessClaim,
+        })).resolves.toMatchObject({
+          status: 'IDLE',
+          processName,
+        });
+        expect(retryProcessClaim).not.toHaveBeenCalled();
+        await expect(persistence.execute(`
+          SELECT id, phase, completed_at
+          FROM sync_runs
+          WHERE process_name = ?
+        `, [processName])).resolves.toMatchObject({
+          rows: [{
+            id: first.runId,
+            phase: 'COMPLETE',
+            completed_at: '2026-01-10T04:02:00.000Z',
+          }],
+        });
+        const recovered = await persistence.sync.inspectSyncSchedule({
+          processName,
+          now: new Date('2026-01-10T04:03:00.000Z'),
+        });
+        expect(recovered.nextDueAt).toBe('2026-01-10T05:00:00.000Z');
+        expect(recovered.activeRunId).toBeUndefined();
       } finally {
         await persistence.close();
       }

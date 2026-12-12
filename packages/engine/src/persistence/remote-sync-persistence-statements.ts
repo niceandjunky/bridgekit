@@ -662,9 +662,10 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
            ) AS has_incomplete_action`,
   selectSyncRunsByTriggerIdAndPhase: `SELECT id FROM sync_runs WHERE trigger_id = ?
            AND phase IN ('COMPLETE', 'PARTIAL', 'ACTIONS_READY')`,
-  selectSyncRunsByIdForUpdate: `SELECT phase, lease_owner, lease_expires_at
+  selectSyncRunsByIdForUpdate: `SELECT phase, lease_owner, lease_expires_at,
+            completed_at
      FROM sync_runs
-     WHERE id = ? AND completed_at IS NULL
+     WHERE id = ?
      FOR UPDATE`,
   selectSyncRunsByProcessNameAndScheduledOccurrenceAt: `SELECT id FROM sync_runs
          WHERE process_name = ? AND scheduled_occurrence_at = ?`,

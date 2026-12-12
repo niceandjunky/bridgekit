@@ -82,6 +82,7 @@ import { normalizeRemoteTimestamp } from './remote-values.js';
 import {
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapEvidence,
+  assertEngineSyncBootstrapStart,
   assertEngineSyncBootstrapCurrent,
   assertEngineSyncBootstrapPhase,
   assertEngineSyncBootstrapRefreshEvidence,
@@ -89,13 +90,16 @@ import {
   assertEngineSyncBootstrapReviewable,
   assertEngineSyncBootstrapRevision,
   assertEngineSyncOccurrenceTransition,
+  assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
   engineBootstrapReviewEvidenceMatches,
+  engineManualSyncRunOccurrenceAt,
   engineManualSyncRunRejection,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivation,
   normalizeEngineSyncBootstrapReview,
   planEngineSyncBootstrapProposalAcceptance,
+  planEngineSyncOccurrenceIdentity,
   planEngineSyncScheduleIntent,
   resolveEngineSyncBootstrapOperatorCommand,
   resolveEngineSyncBootstrapScheduleRestoration,
@@ -359,7 +363,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         remoteSyncStatements.lockSyncSchedule,
         [input.processName],
       );
-      const occurrenceAt = (input.requestedAt ?? new Date()).toISOString();
+      const occurrenceAt = engineManualSyncRunOccurrenceAt(input);
       const existing = schedule === undefined
         ? undefined
         : await selectOne<{ id: string }>(
@@ -395,16 +399,17 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       }
       const runId = randomUUID();
       const triggerId = randomUUID();
+      const identity = planEngineSyncOccurrenceIdentity({
+        processName: input.processName,
+        scheduledOccurrenceAt: occurrenceAt,
+        sourceKind: 'manual',
+      });
       await execute(database, remoteSyncStatements.insertTriggers, [
         triggerId,
         schedule.source_system,
         schedule.event_type,
-        `manual:${input.processName}:${occurrenceAt}`,
-        JSON.stringify({
-          processName: input.processName,
-          scheduledOccurrenceAt: occurrenceAt,
-          manual: true,
-        }),
+        identity.sourceId,
+        JSON.stringify(identity.rawPayload),
         `${triggerId}#trigger`,
       ]);
       await execute(database, remoteSyncStatements.insertSyncRuns, [runId, input.processName, occurrenceAt, triggerId]);
@@ -1293,10 +1298,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         }
       }
       const inspection = await this.inspectBootstrapIn(database, command);
-      assertEngineSyncBootstrapRevision(
-        inspection,
-        command.expectedRevision,
-      );
+      if (command.kind !== 'START_BOOTSTRAP') {
+        assertEngineSyncBootstrapRevision(
+          inspection,
+          command.expectedRevision,
+        );
+      }
       if (
         command.kind === 'APPROVE_BOOTSTRAP_PAIRING' ||
         command.kind === 'REJECT_BOOTSTRAP_PAIRING' ||
@@ -1315,11 +1322,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           remoteSyncStatements.selectSyncBootstrapRunsByProcessNameForUpdate,
           [command.processName],
         );
-        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
-        assertEngineSyncBootstrapPhase(
+        assertEngineSyncBootstrapStart(
           inspection,
-          ['AWAITING_START'],
-          'start',
+          latest?.id,
+          command.expectedRevision,
         );
         const updated = await execute(database, remoteSyncStatements.startBootstrapRun, [command.bootstrapRunId]);
         if (updated.affectedRows !== 1) {
@@ -3271,33 +3277,24 @@ async function advancePostgresSyncProcess(
   database: SyncDatabase,
   input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
 ): Promise<SyncPersistenceOccurrenceResult> {
-  const run = await selectOne<{
-    phase: string;
-    lease_owner: string | null;
-    lease_expires_at: string | Date | null;
-  }>(
-    database,
-    remoteSyncStatements.selectSyncRunsByIdForUpdate,
-    [input.syncRunId],
-  );
-  if (
-    run === undefined ||
-    run.lease_owner !== input.leaseOwner ||
-    (
-      input.leaseFenceAt !== undefined &&
-      (
-        run.lease_expires_at === null ||
-        Date.parse(timestamp(run.lease_expires_at)) <=
-          new Date(input.leaseFenceAt).getTime()
-      )
-    )
-  ) {
-    throw new SyncPersistenceCommandError(
-      input.leaseFenceAt === undefined ? 'INVALID_PHASE' : 'LEASE_LOST',
-      `Sync Run ${input.syncRunId} has no active lease for ` +
-        input.leaseOwner,
-    );
-  }
+  const run = await database.syncLifecycle.loadRunForUpdate(input.syncRunId);
+  assertEngineSyncRunLease({
+    syncRunId: input.syncRunId,
+    phase: run?.phase,
+    leaseOwner: run?.lease_owner,
+    leaseExpiresAt: run?.lease_expires_at === null ||
+        run?.lease_expires_at === undefined
+      ? run?.lease_expires_at
+      : timestamp(run.lease_expires_at),
+    completedAt: run?.completed_at === null ||
+        run?.completed_at === undefined
+      ? run?.completed_at
+      : timestamp(run.completed_at),
+    expectedLeaseOwner: input.leaseOwner,
+    ...(input.leaseFenceAt === undefined
+      ? {}
+      : { leaseFenceAt: input.leaseFenceAt }),
+  });
   const polling = input.phase === 'RECONCILING'
     ? await selectOne(
       database,
@@ -3325,14 +3322,13 @@ async function advancePostgresSyncProcess(
     pollingComplete: polling !== undefined,
     reconciliationComplete: reconciliation !== undefined,
   });
-  const updated = await execute(database, remoteSyncStatements.updateSyncRunsSetPhaseByIdAndLeaseOwner, [
-    input.phase,
-    input.syncRunId,
-    input.leaseOwner,
-    input.leaseFenceAt ?? null,
-    input.leaseFenceAt ?? null,
-  ]);
-  if (updated.affectedRows !== 1) {
+  const affectedRows = await database.syncLifecycle.updateRunPhase({
+    syncRunId: input.syncRunId,
+    phase: input.phase,
+    leaseOwner: input.leaseOwner,
+    leaseFenceAt: input.leaseFenceAt,
+  });
+  if (affectedRows !== 1) {
     throw new SyncPersistenceCommandError(
       input.leaseFenceAt === undefined ? 'INVALID_PHASE' : 'LEASE_LOST',
       `Sync Run ${input.syncRunId} has no active lease for ` +

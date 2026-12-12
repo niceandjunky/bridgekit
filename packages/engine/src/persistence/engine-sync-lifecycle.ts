@@ -9,6 +9,7 @@ import type {
   SyncPersistenceContributionOutcome,
   SyncPersistenceModule,
   SyncProcessContributionEvidence,
+  RequestManualSyncRunInput,
 } from '../contracts/sync-persistence.js';
 import type {
   AppPersistence,
@@ -28,6 +29,14 @@ type SyncBootstrapPhase = SyncPersistenceBootstrapInspection['phase'];
 type ManualRunRejectionReason =
   Extract<ManualSyncRunRequest, { accepted: false }>['reason'];
 
+export type EngineSyncScheduleAdmission =
+  | 'ADMITTED'
+  | 'SCHEDULE_NOT_REGISTERED'
+  | 'BOOTSTRAP_REQUIRED'
+  | 'SCHEDULE_DISABLED'
+  | 'ACTIVE_RUN'
+  | 'OCCURRENCE_EXISTS';
+
 export interface EngineSyncBootstrapReviewAttribution {
   readonly reviewer: string;
   readonly reason: string;
@@ -42,6 +51,15 @@ export interface EngineSyncScheduleIntent {
   readonly bootstrapWasEnabled: boolean | null;
   readonly enabled: boolean;
   readonly revisionIncrement: 0 | 1;
+}
+
+export interface EngineSyncOccurrenceIdentity {
+  readonly sourceId: string;
+  readonly rawPayload: {
+    readonly processName: string;
+    readonly scheduledOccurrenceAt: string;
+    readonly manual?: true;
+  };
 }
 
 export function resolveEngineSyncBootstrapOperatorCommand(
@@ -127,6 +145,38 @@ export function engineSyncBootstrapRequired(input: {
   return !input.hasSuccessfulRun;
 }
 
+export function shouldEngineAwaitSyncBootstrapStart(input: {
+  readonly policy: 'none' | 'required-once';
+  readonly latestBootstrapRunId: string | undefined;
+}): boolean {
+  return input.policy === 'required-once' &&
+    input.latestBootstrapRunId === undefined;
+}
+
+export function planEngineSyncOccurrenceIdentity(input: {
+  readonly processName: string;
+  readonly scheduledOccurrenceAt: string;
+  readonly sourceKind: 'schedule' | 'manual';
+}): EngineSyncOccurrenceIdentity {
+  const manual = input.sourceKind === 'manual';
+  return {
+    sourceId:
+      `${input.sourceKind}:${input.processName}:` +
+      input.scheduledOccurrenceAt,
+    rawPayload: {
+      processName: input.processName,
+      scheduledOccurrenceAt: input.scheduledOccurrenceAt,
+      ...(manual ? { manual: true } : {}),
+    },
+  };
+}
+
+export function engineManualSyncRunOccurrenceAt(
+  input: RequestManualSyncRunInput,
+): string {
+  return (input.requestedAt ?? new Date()).toISOString();
+}
+
 export function engineManualSyncRunRejection(input: {
   readonly scheduleRegistered: boolean;
   readonly bootstrapRequired: boolean;
@@ -134,12 +184,233 @@ export function engineManualSyncRunRejection(input: {
   readonly activeRunId: string | undefined;
   readonly existingRunId: string | undefined;
 }): ManualRunRejectionReason | undefined {
+  const admission = evaluateEngineSyncScheduleAdmission(input);
+  return admission === 'ADMITTED' ? undefined : admission;
+}
+
+export function evaluateEngineSyncScheduleAdmission(input: {
+  readonly scheduleRegistered: boolean;
+  readonly bootstrapRequired: boolean;
+  readonly enabled: boolean;
+  readonly activeRunId?: string;
+  readonly existingRunId?: string;
+}): EngineSyncScheduleAdmission {
   if (!input.scheduleRegistered) return 'SCHEDULE_NOT_REGISTERED';
   if (input.bootstrapRequired) return 'BOOTSTRAP_REQUIRED';
   if (!input.enabled) return 'SCHEDULE_DISABLED';
   if (input.activeRunId !== undefined) return 'ACTIVE_RUN';
   if (input.existingRunId !== undefined) return 'OCCURRENCE_EXISTS';
-  return undefined;
+  return 'ADMITTED';
+}
+
+export type EngineSyncOccurrenceRecoveryPlan =
+  | {
+      readonly kind: 'CREATE';
+      readonly occurrence: {
+        readonly occurrenceAt: string;
+        readonly owner: string;
+        readonly leaseExpiresAt: string;
+        readonly nextDueAt: string;
+      };
+    }
+  | {
+      readonly kind: 'PRESERVE';
+      readonly schedule: {
+        readonly processName: string;
+        readonly nextDueAt: string;
+      };
+    }
+  | {
+      readonly kind: 'RESUME';
+      readonly attachment: {
+        readonly processName: string;
+        readonly runId: string;
+      };
+      readonly lease: {
+        readonly runId: string;
+        readonly owner: string;
+        readonly now: Date;
+        readonly expiresAt: string;
+        readonly processName: string;
+      };
+    };
+
+export function planEngineSyncOccurrenceRecovery(input: {
+  readonly existingRunId: string | undefined;
+  readonly completedAt: string | null | undefined;
+  readonly processName: string;
+  readonly occurrenceAt: string;
+  readonly owner: string;
+  readonly now: Date;
+  readonly leaseExpiresAt: string;
+  readonly nextDueAt: string;
+}): EngineSyncOccurrenceRecoveryPlan {
+  if (input.existingRunId === undefined) {
+    return {
+      kind: 'CREATE',
+      occurrence: {
+        occurrenceAt: input.occurrenceAt,
+        owner: input.owner,
+        leaseExpiresAt: input.leaseExpiresAt,
+        nextDueAt: input.nextDueAt,
+      },
+    };
+  }
+  if (input.completedAt !== null) {
+    return {
+      kind: 'PRESERVE',
+      schedule: {
+        processName: input.processName,
+        nextDueAt: input.nextDueAt,
+      },
+    };
+  }
+  return {
+    kind: 'RESUME',
+    attachment: {
+      processName: input.processName,
+      runId: input.existingRunId,
+    },
+    lease: {
+      runId: input.existingRunId,
+      owner: input.owner,
+      now: input.now,
+      expiresAt: input.leaseExpiresAt,
+      processName: input.processName,
+    },
+  };
+}
+
+export interface EngineSyncOccurrenceRecoveryEffects<Result> {
+  create(
+    occurrence: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'CREATE' }
+    >['occurrence'],
+  ): Result;
+  preserve(
+    schedule: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'PRESERVE' }
+    >['schedule'],
+  ): void;
+  attach(
+    attachment: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'RESUME' }
+    >['attachment'],
+  ): void;
+  resume(
+    lease: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'RESUME' }
+    >['lease'],
+  ): Result;
+}
+
+export function executeSyncEngineOccurrenceRecovery<Result>(
+  plan: EngineSyncOccurrenceRecoveryPlan,
+  effects: EngineSyncOccurrenceRecoveryEffects<Result>,
+): Result | undefined {
+  switch (plan.kind) {
+    case 'CREATE':
+      return effects.create(plan.occurrence);
+    case 'PRESERVE':
+      effects.preserve(plan.schedule);
+      return undefined;
+    case 'RESUME':
+      effects.attach(plan.attachment);
+      return effects.resume(plan.lease);
+  }
+}
+
+export interface AsyncEngineSyncOccurrenceRecoveryEffects<Result> {
+  create(
+    occurrence: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'CREATE' }
+    >['occurrence'],
+  ): Promise<Result>;
+  preserve(
+    schedule: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'PRESERVE' }
+    >['schedule'],
+  ): Promise<void>;
+  attach(
+    attachment: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'RESUME' }
+    >['attachment'],
+  ): Promise<void>;
+  resume(
+    lease: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'RESUME' }
+    >['lease'],
+  ): Promise<Result>;
+}
+
+export async function executeAsyncEngineSyncOccurrenceRecovery<Result>(
+  plan: EngineSyncOccurrenceRecoveryPlan,
+  effects: AsyncEngineSyncOccurrenceRecoveryEffects<Result>,
+): Promise<Result | undefined> {
+  switch (plan.kind) {
+    case 'CREATE':
+      return effects.create(plan.occurrence);
+    case 'PRESERVE':
+      await effects.preserve(plan.schedule);
+      return undefined;
+    case 'RESUME':
+      await effects.attach(plan.attachment);
+      return effects.resume(plan.lease);
+  }
+}
+
+export function assertEngineSyncRunLease(input: {
+  readonly syncRunId: string;
+  readonly phase: string | undefined;
+  readonly leaseOwner: string | null | undefined;
+  readonly leaseExpiresAt: string | Date | null | undefined;
+  readonly completedAt: string | Date | null | undefined;
+  readonly expectedLeaseOwner: string;
+  readonly leaseFenceAt?: string;
+}): asserts input is
+  typeof input & { phase: string } {
+  const leaseActive =
+    input.phase !== undefined &&
+    input.completedAt === null &&
+    input.leaseOwner === input.expectedLeaseOwner &&
+    (
+      input.leaseFenceAt === undefined ||
+      (
+        input.leaseExpiresAt !== null &&
+        input.leaseExpiresAt !== undefined &&
+        new Date(input.leaseExpiresAt).getTime() >
+          new Date(input.leaseFenceAt).getTime()
+      )
+    );
+  if (!leaseActive) {
+    throw new SyncPersistenceCommandError(
+      input.leaseFenceAt === undefined ? 'INVALID_PHASE' : 'LEASE_LOST',
+      `Sync Run ${input.syncRunId} has no active lease for ` +
+        input.expectedLeaseOwner,
+    );
+  }
+}
+
+export function assertEngineSyncBootstrapStart(
+  inspection: SyncPersistenceBootstrapInspection,
+  latestBootstrapRunId: string | undefined,
+  expectedRevision: string,
+): void {
+  assertEngineSyncBootstrapRevision(inspection, expectedRevision);
+  assertEngineSyncBootstrapCurrent(inspection, latestBootstrapRunId);
+  assertEngineSyncBootstrapPhase(
+    inspection,
+    ['AWAITING_START'],
+    'start',
+  );
 }
 
 export function assertEngineSyncBootstrapRevision(
