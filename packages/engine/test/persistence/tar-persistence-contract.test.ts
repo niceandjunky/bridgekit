@@ -643,18 +643,28 @@ describe('Engine TAR persistence contract', () => {
           }],
         });
 
+        const thirdDesire = await persistence.sync.observeDesire({
+          entityId,
+          internalId,
+          sourceSystemId,
+          sourceExternalId,
+          targetSystemId,
+          sourceVersion: { kind: 'integer', value: '3' },
+          observedAt: '2026-12-11T02:00:00.000Z',
+          completeSnapshot: true,
+          desiredSignature: 'third-desired-state',
+        });
+        expect(thirdDesire.desireObservation).toEqual({
+          accepted: true,
+          generation: 3,
+          superseded: true,
+        });
+
         await expect(tar.claimActions({
           staleBefore: '1970-01-01T00:00:00.000Z',
           limit: 10,
           maxAttempts: 3,
-        })).resolves.toMatchObject([{
-          transactionId: secondTransactionId,
-          actionIndex: 0,
-          targetSystem: targetSystemId,
-          transformedPayload: { generation: 2 },
-          operation: 'contract.update',
-          deliveryAttempt: 1,
-        }]);
+        })).resolves.toEqual([]);
       } finally {
         await persistence.close();
       }
