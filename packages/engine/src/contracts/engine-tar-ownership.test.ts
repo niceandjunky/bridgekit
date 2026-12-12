@@ -59,51 +59,81 @@ describe('Engine TAR ownership', () => {
   });
 
   it('requires TAR lifecycle policy to survive adapter deletion', () => {
-    const engineTar = readFileSync(path.join(
-      packageRoot,
+    assertFunctionCalls(
       'src/persistence/engine-tar.ts',
-    ), 'utf8');
-    const sharedPolicy = [
-      /ACTION_DELIVERY_ATTEMPTS_EXHAUSTED/u,
-      /MAPPING_PERSISTENCE: retry was interrupted/u,
-      /ACTION_DELIVERY_ATTEMPTS_EXHAUSTED: /u,
-      /WORKER: FAILED/u,
-      /PROCESSING_ATTEMPTS_EXHAUSTED/u,
-    ];
-
-    for (const policy of sharedPolicy) {
-      expect(engineTar).toMatch(policy);
-    }
-
-    const dialectEffects = [
-      'src/persistence/sqlite-app-persistence.ts',
-      'src/persistence/sqlite-tar-repository.ts',
-      'src/persistence/mysql-app-persistence-execution.ts',
-      'src/persistence/postgres-app-persistence-execution.ts',
-    ];
-    for (const relativePath of dialectEffects) {
-      const source = readFileSync(
-        path.join(packageRoot, relativePath),
-        'utf8',
-      );
-      for (const policy of sharedPolicy) {
-        expect(source, relativePath).not.toMatch(policy);
-      }
-    }
+      [
+        ['createSyncEngineTar', [
+          'acceptWebhook',
+          'claimTriggers',
+          'completeTrigger',
+          'claimActions',
+          'recordActionOutcome',
+          'recordWorkerFailure',
+        ]],
+        ['createAsyncEngineTar', [
+          'acceptWebhook',
+          'claimTriggers',
+          'completeTrigger',
+          'claimActions',
+          'recordActionOutcome',
+          'recordWorkerFailure',
+        ]],
+        ['acceptWebhook', [
+          'claimWebhookDeduplication',
+          'logTrigger',
+        ]],
+        ['claimTriggers', [
+          'listPendingTriggers',
+          'claimTrigger',
+          'updateTriggerStatus',
+        ]],
+        ['completeTrigger', [
+          'loadTriggerStatus',
+          'completeTriggerProcessing',
+          'updateTriggerStatus',
+        ]],
+        ['claimActions', [
+          'listPendingActions',
+          'claimAction',
+          'loadAction',
+        ]],
+        ['recordActionOutcome', [
+          'loadAction',
+          'recordDeliveryAttempt',
+          'logResult',
+          'updateActionFromOutcome',
+          'updateDeliveryStatus',
+          'loadResult',
+        ]],
+        ['recordWorkerFailure', [
+          'logTrigger',
+          'logAction',
+          'logResult',
+          'updateActionStatus',
+          'updateTriggerStatus',
+        ]],
+      ],
+    );
 
     for (const relativePath of [
       'src/persistence/sqlite-app-persistence.ts',
       'src/persistence/remote-app-persistence.ts',
     ]) {
-      const source = readFileSync(
+      assertFunctionCalls(relativePath, [
+        ['engineTarStorage', ['createEngineTarPersistenceEffects']],
+      ]);
+    }
+
+    for (const relativePath of [
+      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-tar-repository.ts',
+      'src/persistence/remote-app-persistence.ts',
+      'src/persistence/remote-app-persistence-execution-contract.ts',
+      'src/persistence/mysql-app-persistence-execution.ts',
+      'src/persistence/postgres-app-persistence-execution.ts',
+    ]) {
+      assertNoComposedTarLifecycle(
         path.join(packageRoot, relativePath),
-        'utf8',
-      );
-      expect(source, relativePath).toContain(
-        'createEngineTarPersistenceEffects',
-      );
-      expect(source, relativePath).not.toMatch(
-        /recordProcessedActionSetTar/u,
       );
     }
   });
