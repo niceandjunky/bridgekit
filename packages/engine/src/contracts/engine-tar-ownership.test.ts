@@ -301,9 +301,12 @@ describe('Engine remaining persistence ownership', () => {
       'src/persistence/sqlite-app-persistence.ts',
       'src/persistence/remote-app-persistence.ts',
     ]) {
-      assertFunctionsOnlyReturnCalls(
+      assertFunctionsDelegateEngineRetention(
         relativePath,
-        ['deleteExpiredRecords', 'deleteExpiredSyncRecords'],
+        [
+          ['deleteExpiredRecords', 'cleanupTar'],
+          ['deleteExpiredSyncRecords', 'cleanupSync'],
+        ],
       );
     }
     assertFunctionCalls(
@@ -563,9 +566,12 @@ function assertFunctionCalls(
   }
 }
 
-function assertFunctionsOnlyReturnCalls(
+function assertFunctionsDelegateEngineRetention(
   relativePath: string,
-  functionNames: readonly string[],
+  expectations: readonly [
+    functionName: string,
+    operationName: string,
+  ][],
 ): void {
   const file = path.join(packageRoot, relativePath);
   const source = ts.createSourceFile(
@@ -575,7 +581,26 @@ function assertFunctionsOnlyReturnCalls(
     true,
     ts.ScriptKind.TS,
   );
-  for (const functionName of functionNames) {
+  const retentionImports = new Set<string>();
+  for (const statement of source.statements) {
+    if (
+      !ts.isImportDeclaration(statement)
+      || !ts.isStringLiteral(statement.moduleSpecifier)
+      || statement.moduleSpecifier.text !== './engine-retention.js'
+      || statement.importClause?.namedBindings === undefined
+      || !ts.isNamedImports(statement.importClause.namedBindings)
+    ) {
+      continue;
+    }
+    for (const binding of statement.importClause.namedBindings.elements) {
+      retentionImports.add(binding.name.text);
+    }
+  }
+  expect(
+    retentionImports.size,
+    `${relativePath} must import Engine Retention`,
+  ).toBeGreaterThan(0);
+  for (const [functionName, operationName] of expectations) {
     const matches: Array<ts.FunctionDeclaration | ts.MethodDeclaration> = [];
     const visit = (node: ts.Node): void => {
       if (
@@ -601,8 +626,19 @@ function assertFunctionsOnlyReturnCalls(
         statements !== undefined
           && ts.isReturnStatement(statements[0]!)
           && statements[0].expression !== undefined
-          && ts.isCallExpression(statements[0].expression),
-        `${relativePath} ${functionName} must only return a delegation`,
+          && ts.isCallExpression(statements[0].expression)
+          && ts.isPropertyAccessExpression(statements[0].expression.expression)
+          && statements[0].expression.expression.name.text === operationName
+          && ts.isCallExpression(
+            statements[0].expression.expression.expression,
+          )
+          && ts.isIdentifier(
+            statements[0].expression.expression.expression.expression,
+          )
+          && retentionImports.has(
+            statements[0].expression.expression.expression.expression.text,
+          ),
+        `${relativePath} ${functionName} must delegate to ${operationName}`,
       ).toBe(true);
     }
   }
