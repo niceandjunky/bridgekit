@@ -97,6 +97,135 @@ describe('MySQL APP persistence statement adaptation', () => {
     }
     },
   );
+
+  it.each(['mysql', 'mariadb'] as const)(
+    'normalizes complete %s retention fact values before Engine policy',
+    async (dialect) => {
+      const execute = vi.fn<
+        AsyncEntityPersistenceDatabase['execute']
+      >(async (sql) => {
+        const statement = String(sql);
+        if (statement.includes('information_schema.tables')) {
+          return { rows: [{ table_exists: '1' }], affectedRows: 1 };
+        }
+        if (statement.includes('FROM triggers AS candidate')) {
+          return {
+            rows: [{
+              id: 'tar-candidate',
+              expired: '1',
+              haspendingdelivery: '0',
+              hasactiverun: '0',
+              hassnapshot: '0',
+              hasbootstrapevidence: '0',
+              hasfailedbootstrap: '0',
+              hasactivebootstrapreview: '0',
+              hassuccessfulbootstrap: '0',
+            }],
+            affectedRows: 1,
+          };
+        }
+        if (statement.includes('FROM polling_runs AS candidate')) {
+          return {
+            rows: [{
+              id: 'snapshot-candidate',
+              expired: '1',
+              isrunning: '0',
+              hasnewersuccessfulsnapshot: '1',
+              haspendingdelivery: '0',
+              hasactiverun: '0',
+              hasopenreview: '0',
+              hasbootstrapevidence: '0',
+              hasfailedbootstrap: '0',
+              hasactivebootstrapreview: '0',
+              hassuccessfulbootstrap: '0',
+              hasopenbootstrapreview: '0',
+              hasactiveschedule: '0',
+              hasdesiredprojectionreference: '0',
+            }],
+            affectedRows: 1,
+          };
+        }
+        if (statement.includes('FROM sync_runs AS candidate')) {
+          return {
+            rows: [{
+              id: 'run-candidate',
+              expired: '1',
+              hasactiveschedule: '0',
+              hassnapshot: '0',
+              haspendingdelivery: '0',
+              hasbootstrapevidence: '0',
+              hasfailedbootstrap: '0',
+              hasactivebootstrapreview: '0',
+              hassuccessfulbootstrap: '0',
+            }],
+            affectedRows: 1,
+          };
+        }
+        return { rows: [], affectedRows: 0 };
+      });
+      const database: AsyncEntityPersistenceDatabase = {
+        dialect,
+        execute,
+        transaction: vi.fn(),
+      };
+      const host: RemoteAppPersistenceExecutionHost = {
+        database,
+        transaction: (operation) => operation(database),
+      };
+      const effects =
+        selectRemoteAppPersistenceExecution(dialect).retentionEffects(host);
+      const selection = { cutoffAt: '2026-01-01T00:00:00.000Z' };
+
+      const tarCandidates = await effects.tar.transaction(
+        (transaction) => transaction.loadCandidates(selection),
+      );
+      const snapshotCandidates = await effects.sync.transaction(
+        (transaction) => transaction.loadSnapshotCandidates(selection),
+      );
+      const runCandidates = await effects.sync.transaction(
+        (transaction) => transaction.loadRunCandidates(selection),
+      );
+
+      expect(tarCandidates).toEqual([{
+        id: 'tar-candidate',
+        expired: true,
+        hasPendingDelivery: false,
+        hasActiveRun: false,
+        hasSnapshot: false,
+        hasBootstrapEvidence: false,
+        hasFailedBootstrap: false,
+        hasActiveBootstrapReview: false,
+        hasSuccessfulBootstrap: false,
+      }]);
+      expect(snapshotCandidates).toEqual([{
+        id: 'snapshot-candidate',
+        expired: true,
+        isRunning: false,
+        hasNewerSuccessfulSnapshot: true,
+        hasPendingDelivery: false,
+        hasActiveRun: false,
+        hasOpenReview: false,
+        hasBootstrapEvidence: false,
+        hasFailedBootstrap: false,
+        hasActiveBootstrapReview: false,
+        hasSuccessfulBootstrap: false,
+        hasOpenBootstrapReview: false,
+        hasActiveSchedule: false,
+        hasDesiredProjectionReference: false,
+      }]);
+      expect(runCandidates).toEqual([{
+        id: 'run-candidate',
+        expired: true,
+        hasActiveSchedule: false,
+        hasSnapshot: false,
+        hasPendingDelivery: false,
+        hasBootstrapEvidence: false,
+        hasFailedBootstrap: false,
+        hasActiveBootstrapReview: false,
+        hasSuccessfulBootstrap: false,
+      }]);
+    },
+  );
 });
 
 describe.each([
