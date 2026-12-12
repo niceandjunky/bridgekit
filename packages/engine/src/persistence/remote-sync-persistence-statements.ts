@@ -81,6 +81,8 @@ export const remoteSyncStatements = {
   selectLatestBootstrapSummary: 'selectLatestBootstrapSummary',
   selectLatestBootstrapRun: 'selectLatestBootstrapRun',
   selectPollingEvidenceByPollingRunId: 'selectPollingEvidenceByPollingRunId',
+  selectPollingEvidenceByPollingRunIdForUpdate:
+    'selectPollingEvidenceByPollingRunIdForUpdate',
   selectSyncLogsByPollingRunId: 'selectSyncLogsByPollingRunId',
   selectSyncLogsForPollingRun: 'selectSyncLogsForPollingRun',
   selectBootstrapActivationLogs: 'selectBootstrapActivationLogs',
@@ -659,6 +661,12 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
   selectPollingEvidenceByPollingRunId: `SELECT
          id, system_id, entity_id, external_id, sync_run_id, polling_run_id
        FROM sync_logs WHERE polling_run_id = ?`,
+  selectPollingEvidenceByPollingRunIdForUpdate: `SELECT
+         id, system_id, entity_id, external_id, sync_run_id, polling_run_id
+       FROM sync_logs
+       WHERE polling_run_id = ?
+       ORDER BY id
+       FOR UPDATE`,
   selectSyncLogsByPollingRunId: `SELECT id, system_id, external_id, identity_projection,
               transfer_projection, polling_run_id
        FROM sync_logs WHERE polling_run_id IN (?, ?)`,

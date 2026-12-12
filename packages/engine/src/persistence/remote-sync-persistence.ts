@@ -1120,7 +1120,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       polling_run_id: string;
     }>(
       database,
-      remoteSyncStatements.selectPollingEvidenceByPollingRunId,
+      remoteSyncStatements.selectPollingEvidenceByPollingRunIdForUpdate,
       [input.pollingRunId],
     );
     return {

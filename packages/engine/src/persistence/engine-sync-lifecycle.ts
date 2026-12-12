@@ -775,6 +775,28 @@ export interface EngineSyncReconciliationHandoffEffects<Result> {
   pollingEvidenceRevision(pollingRunId: string): string;
 }
 
+type EngineSyncReconciliationHandoffDispatcherEffects<Result> = {
+  advanceSyncProcess(
+    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+  ): Result | Promise<Result>;
+  beginReconciliation(
+    input: Extract<
+      EngineSyncReconciliationHandoffStep,
+      { readonly kind: 'BEGIN_RECONCILIATION' }
+    >['input'],
+  ): void | Promise<void>;
+  completeReconciliation(input: {
+    readonly reconciliationRunId: string;
+    readonly result: CompleteSyncClaimCommand['result'];
+  }): void | Promise<void>;
+  reconciliationEvidence(
+    reconciliationRunId: string,
+  ):
+    | ReconciliationContributionEvidence
+    | Promise<ReconciliationContributionEvidence>;
+  pollingEvidenceRevision(pollingRunId: string): string | Promise<string>;
+};
+
 export function planEngineSyncReconciliationHandoff(
   input: Omit<CompleteSyncClaimCommand, 'kind'>,
   snapshot: EngineSyncReconciliationHandoffSnapshot,
@@ -887,36 +909,18 @@ export function executeEngineSyncReconciliationHandoff<Result>(
 ): Result {
   let result: Result | undefined;
   for (const step of steps) {
-    switch (step.kind) {
-      case 'ADVANCE':
-        result = effects.advanceSyncProcess(step.input);
-        break;
-      case 'BEGIN_RECONCILIATION':
-        effects.beginReconciliation(step.input);
-        break;
-      case 'COMPLETE_RECONCILIATION':
-        effects.completeReconciliation({
-          reconciliationRunId: step.reconciliationRunId,
-          result: step.result,
-        });
-        break;
-      case 'VERIFY_RECONCILIATION':
-        assertEngineSyncReconciliationHandoffEvidence({
-          result: step.result,
-          evidence: effects.reconciliationEvidence(
-            step.reconciliationRunId,
-          ),
-        });
-        break;
-      case 'VERIFY_POLLING_REVISION':
-        assertEngineSyncReconciliationPollingRevision({
-          pollingRunId: step.pollingRunId,
-          expectedRevision: step.expectedRevision,
-          actualRevision: effects.pollingEvidenceRevision(
-            step.pollingRunId,
-          ),
-        });
-        break;
+    const effect = dispatchEngineSyncReconciliationHandoffStep(
+      step,
+      effects,
+    );
+    if (effect instanceof Promise) {
+      throw new SyncPersistenceCommandError(
+        'CONTRIBUTION_FAILED',
+        'Synchronous Sync reconciliation handoff returned asynchronous work',
+      );
+    }
+    if (step.kind === 'ADVANCE') {
+      result = effect as Result;
     }
   }
   if (result === undefined) {
@@ -952,36 +956,12 @@ export async function executeAsyncEngineSyncReconciliationHandoff<Result>(
 ): Promise<Result> {
   let result: Result | undefined;
   for (const step of steps) {
-    switch (step.kind) {
-      case 'ADVANCE':
-        result = await effects.advanceSyncProcess(step.input);
-        break;
-      case 'BEGIN_RECONCILIATION':
-        await effects.beginReconciliation(step.input);
-        break;
-      case 'COMPLETE_RECONCILIATION':
-        await effects.completeReconciliation({
-          reconciliationRunId: step.reconciliationRunId,
-          result: step.result,
-        });
-        break;
-      case 'VERIFY_RECONCILIATION':
-        assertEngineSyncReconciliationHandoffEvidence({
-          result: step.result,
-          evidence: await effects.reconciliationEvidence(
-            step.reconciliationRunId,
-          ),
-        });
-        break;
-      case 'VERIFY_POLLING_REVISION':
-        assertEngineSyncReconciliationPollingRevision({
-          pollingRunId: step.pollingRunId,
-          expectedRevision: step.expectedRevision,
-          actualRevision: await effects.pollingEvidenceRevision(
-            step.pollingRunId,
-          ),
-        });
-        break;
+    const effect = await dispatchEngineSyncReconciliationHandoffStep(
+      step,
+      effects,
+    );
+    if (step.kind === 'ADVANCE') {
+      result = effect as Result;
     }
   }
   if (result === undefined) {
@@ -991,6 +971,53 @@ export async function executeAsyncEngineSyncReconciliationHandoff<Result>(
     );
   }
   return result;
+}
+
+function dispatchEngineSyncReconciliationHandoffStep<Result>(
+  step: EngineSyncReconciliationHandoffStep,
+  effects: EngineSyncReconciliationHandoffDispatcherEffects<Result>,
+): Result | void | Promise<Result | void> {
+  switch (step.kind) {
+    case 'ADVANCE':
+      return effects.advanceSyncProcess(step.input);
+    case 'BEGIN_RECONCILIATION':
+      return effects.beginReconciliation(step.input);
+    case 'COMPLETE_RECONCILIATION':
+      return effects.completeReconciliation({
+        reconciliationRunId: step.reconciliationRunId,
+        result: step.result,
+      });
+    case 'VERIFY_RECONCILIATION': {
+      const evidence = effects.reconciliationEvidence(
+        step.reconciliationRunId,
+      );
+      return evidence instanceof Promise
+        ? evidence.then((resolved) =>
+            assertEngineSyncReconciliationHandoffEvidence({
+              result: step.result,
+              evidence: resolved,
+            }))
+        : assertEngineSyncReconciliationHandoffEvidence({
+            result: step.result,
+            evidence,
+          });
+    }
+    case 'VERIFY_POLLING_REVISION': {
+      const revision = effects.pollingEvidenceRevision(step.pollingRunId);
+      return revision instanceof Promise
+        ? revision.then((resolved) =>
+            assertEngineSyncReconciliationPollingRevision({
+              pollingRunId: step.pollingRunId,
+              expectedRevision: step.expectedRevision,
+              actualRevision: resolved,
+            }))
+        : assertEngineSyncReconciliationPollingRevision({
+            pollingRunId: step.pollingRunId,
+            expectedRevision: step.expectedRevision,
+            actualRevision: revision,
+          });
+    }
+  }
 }
 
 export function assertEngineSyncReconciliationHandoffEvidence(input: {
