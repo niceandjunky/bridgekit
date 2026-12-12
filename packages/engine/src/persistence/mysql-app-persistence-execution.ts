@@ -104,17 +104,21 @@ export function createMysqlAppPersistenceExecution(
     },
 
     syncLifecycle: {
-      execute(host, operation, parameters = []) {
+      read(host, operation, parameters = []) {
         return mysqlExecute(
           host.database,
           resolveMysqlRemoteSyncStatement(operation, parameters),
           parameters,
         );
       },
-    },
 
-    executeSync(host, operation, parameters = []) {
-      return this.syncLifecycle.execute(host, operation, parameters);
+      write(host, operation, parameters = []) {
+        return mysqlExecute(
+          host.database,
+          resolveMysqlRemoteSyncStatement(operation, parameters),
+          parameters,
+        );
+      },
     },
 
     deleteExpiredSyncRecords(host, selection) {

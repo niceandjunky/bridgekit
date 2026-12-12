@@ -77,17 +77,21 @@ export function createPostgresAppPersistenceExecution(
     },
 
     syncLifecycle: {
-      execute(host, operation, parameters = []) {
+      read(host, operation, parameters = []) {
         return postgresSyncExecute(
           host,
           resolveRemoteSyncStatement(operation, parameters),
           parameters,
         );
       },
-    },
 
-    executeSync(host, operation, parameters = []) {
-      return this.syncLifecycle.execute(host, operation, parameters);
+      write(host, operation, parameters = []) {
+        return postgresSyncExecute(
+          host,
+          resolveRemoteSyncStatement(operation, parameters),
+          parameters,
+        );
+      },
     },
 
     deleteExpiredSyncRecords(host, selection) {

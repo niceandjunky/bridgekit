@@ -211,6 +211,8 @@ import {
   planEngineSyncBootstrapProposalAcceptance,
   resolveEngineSyncBootstrapOperatorCommand,
   resolveEngineSyncBootstrapScheduleRestoration,
+  createAsyncEngineSyncLifecyclePersistenceEffects,
+  createSyncEngineSyncLifecyclePersistenceEffects,
   registerAsyncEngineSyncLifecycle,
   registerSyncEngineSyncLifecycle,
 } from './engine-sync-lifecycle.js';
@@ -3321,7 +3323,8 @@ implements AsyncAppPersistenceTransaction {
       effects: this.engineIdentityPersistenceEffects(),
     });
     registerAsyncEngineSyncLifecycle(this, {
-      effects: this.sync,
+      effects:
+        createAsyncEngineSyncLifecyclePersistenceEffects(this.sync),
     });
     registerAsyncEngineRetention(this, {
       deleteExpiredRecords: (selection) =>
@@ -4200,7 +4203,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       syncContributions,
     );
     registerSyncEngineSyncLifecycle(this, {
-      effects: this.sync,
+      effects: createSyncEngineSyncLifecyclePersistenceEffects(this.sync),
     });
     registerSyncEngineRetention(this, {
       deleteExpiredRecords: (selection) =>

@@ -116,7 +116,8 @@ import type {
 } from './remote-app-persistence-execution-contract.js';
 import {
   remoteSyncStatements,
-  type RemoteSyncPersistenceStatement,
+  type RemoteSyncPersistenceReadStatement,
+  type RemoteSyncPersistenceWriteStatement,
 } from './remote-sync-persistence-statements.js';
 
 type SyncDatabase = RemoteSyncPersistenceDatabase;
@@ -3188,40 +3189,42 @@ function contributionKey(
 
 function execute(
   database: SyncDatabase,
-  operation: RemoteSyncPersistenceStatement,
+  operation: RemoteSyncPersistenceWriteStatement,
   parameters: readonly unknown[] = [],
 ): Promise<{ rows: Row[]; affectedRows: number }> {
-  return database.execute(operation, parameters);
+  return database.write === undefined
+    ? database.execute(operation, parameters)
+    : database.write(operation, parameters);
 }
 
 async function selectOne<RowType extends object>(
   database: SyncDatabase,
-  operation: RemoteSyncPersistenceStatement,
+  operation: RemoteSyncPersistenceReadStatement,
   parameters: readonly unknown[] = [],
 ): Promise<RowType | undefined> {
-  return (await database.execute<RowType & Row>(
-    operation,
-    parameters,
-  )).rows[0] as
+  const result = database.read === undefined
+    ? await database.execute<RowType & Row>(operation, parameters)
+    : await database.read<RowType & Row>(operation, parameters);
+  return result.rows[0] as
     | RowType
     | undefined;
 }
 
 async function selectAll<RowType extends object>(
   database: SyncDatabase,
-  operation: RemoteSyncPersistenceStatement,
+  operation: RemoteSyncPersistenceReadStatement,
   parameters: readonly unknown[] = [],
 ): Promise<RowType[]> {
-  return (await database.execute<RowType & Row>(
-    operation,
-    parameters,
-  )).rows as
+  const result = database.read === undefined
+    ? await database.execute<RowType & Row>(operation, parameters)
+    : await database.read<RowType & Row>(operation, parameters);
+  return result.rows as
     RowType[];
 }
 
 async function requireOne<RowType extends object>(
   database: SyncDatabase,
-  operation: RemoteSyncPersistenceStatement,
+  operation: RemoteSyncPersistenceReadStatement,
   parameters: readonly unknown[],
   message: string,
   code: 'CORRUPT_STATE' | 'INVALID_PHASE' = 'INVALID_PHASE',

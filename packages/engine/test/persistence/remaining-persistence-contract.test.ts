@@ -5,6 +5,7 @@ import {
   createAsyncEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
 import {
+  createAsyncEngineSyncLifecyclePersistenceEffects,
   createAsyncEngineSyncLifecycle,
   getAsyncEngineSyncLifecycle,
 } from '../../src/persistence/engine-sync-lifecycle.js';
@@ -31,7 +32,8 @@ describe('Engine Sync lifecycle persistence contract', () => {
       const persistence = await openTestAppPersistence(sqlite);
       try {
         const lifecycle = createAsyncEngineSyncLifecycle({
-          effects: persistence.sync,
+          effects:
+            createAsyncEngineSyncLifecyclePersistenceEffects(persistence.sync),
         });
 
         await expect(lifecycle.requestManualSyncRun({
@@ -224,6 +226,25 @@ describe('Engine Sync lifecycle persistence contract', () => {
           expectedRevision: begun.revision,
           message: 'stale completion retry',
         })).rejects.toMatchObject({ code: 'STALE_REVISION' });
+        await expect(lifecycle.executeBootstrapOperatorCommand({
+          kind: 'ACTIVATE',
+          processName,
+          bootstrapRunId,
+          expectedRevision: completed.revision,
+          expectedSourcePollingRunId: `stale-source-poll-${suffix}`,
+          expectedTargetPollingRunId: `contract-target-poll-${suffix}`,
+          reviewer: 'contract-reviewer',
+          reason: 'characterize stale evidence rejection',
+          maximumSnapshotAgeMs: 60_000,
+          now: new Date('2026-01-01T00:00:00.000Z'),
+        })).rejects.toMatchObject({ code: 'STALE_EVIDENCE' });
+        await expect(lifecycle.inspectBootstrap({
+          processName,
+          bootstrapRunId,
+        })).resolves.toMatchObject({
+          phase: 'AWAITING_ACTIVATION',
+          revision: completed.revision,
+        });
 
         const processTriggerId = `contract-process-evidence-${suffix}`;
         await persistence.execute(`

@@ -6,7 +6,8 @@ import {
   createPostgresAppPersistenceExecution,
 } from './postgres-app-persistence-execution.js';
 import {
-  isRemoteSyncPersistenceStatement,
+  isRemoteSyncPersistenceReadStatement,
+  isRemoteSyncPersistenceWriteStatement,
 } from './remote-sync-persistence-statements.js';
 import type {
   RemoteAppPersistenceDialect,
@@ -42,16 +43,23 @@ export function createRemoteSyncPersistenceDatabase(
     identity: createAsyncEngineIdentityState(
       createRemoteAppPersistenceIdentityEffects(execution, host),
     ),
+    read: (operation, parameters = []) =>
+      execution.syncLifecycle.read(host, operation, parameters),
+    write: (operation, parameters = []) =>
+      execution.syncLifecycle.write(host, operation, parameters),
     execute: <Row extends Record<string, unknown>>(
       operation: string,
       parameters: readonly unknown[] = [],
     ) => {
-      if (!isRemoteSyncPersistenceStatement(operation)) {
-        throw new Error(
-          'Remote Sync persistence requires a semantic Dialect operation',
-        );
+      if (isRemoteSyncPersistenceReadStatement(operation)) {
+        return execution.syncLifecycle.read<Row>(host, operation, parameters);
       }
-      return execution.syncLifecycle.execute<Row>(host, operation, parameters);
+      if (isRemoteSyncPersistenceWriteStatement(operation)) {
+        return execution.syncLifecycle.write<Row>(host, operation, parameters);
+      }
+      throw new Error(
+        'Remote Sync persistence requires a semantic Dialect operation',
+      );
     },
     transaction: (operation) => host.transaction((database) =>
       operation(createRemoteSyncPersistenceDatabase(execution, {
