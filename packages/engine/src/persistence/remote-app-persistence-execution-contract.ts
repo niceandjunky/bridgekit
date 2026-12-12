@@ -26,6 +26,7 @@ import type {
   ResolveTargetMappingInput,
 } from './engine-identity-state.js';
 import type {
+  AsyncEngineRetentionPersistenceEffects,
   EngineRetentionSelection,
 } from './engine-retention.js';
 import type {
@@ -279,6 +280,9 @@ export interface RemoteAppPersistenceExecution
   ): Promise<void>;
   readonly syncStatements: RemoteAppPersistenceSyncStatementEffects;
   readonly syncLifecycle: RemoteAppPersistenceSyncLifecycleEffects;
+  retentionEffects(
+    host: RemoteAppPersistenceExecutionHost,
+  ): AsyncEngineRetentionPersistenceEffects;
   deleteExpiredSyncRecords(
     host: RemoteAppPersistenceExecutionHost,
     selection: EngineRetentionSelection,

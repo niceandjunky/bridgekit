@@ -238,12 +238,13 @@ import {
 } from './engine-sync-lifecycle.js';
 import {
   createEngineRetentionSelection,
+  executeSyncEngineRetentionSyncCleanup,
+  executeSyncEngineRetentionTarCleanup,
   registerAsyncEngineRetention,
   registerSyncEngineRetention,
-  selectEngineSyncRunRetentionIds,
-  selectEngineSyncSnapshotRetentionIds,
-  selectEngineTarRetentionIds,
+  type AsyncEngineRetentionPersistenceEffects,
   type EngineRetentionSelection,
+  type SyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
 
 export type {
@@ -3321,10 +3322,10 @@ implements AsyncAppPersistenceTransaction {
         createAsyncEngineSyncLifecyclePersistenceEffects(this.sync),
     });
     registerAsyncEngineRetention(this, {
-      deleteExpiredRecords: (selection) =>
-        this.deleteExpiredRecordsAtSelection(selection),
-      deleteExpiredSyncRecords: (selection) =>
-        this.deleteExpiredSyncRecordsAtSelection(selection),
+      effects: () =>
+        createAsyncSqliteEngineRetentionPersistenceEffects(
+          this.persistence.engineRetentionPersistenceEffects(),
+        ),
     });
     this.engineTar = registerAsyncEngineTar(this, {
       transaction: (operation) => this.runEngineTarTransaction((storage) =>
@@ -4048,6 +4049,37 @@ function asyncPersistenceOperation<Result>(
   return Promise.resolve().then(operation);
 }
 
+function createAsyncSqliteEngineRetentionPersistenceEffects(
+  effects: SyncEngineRetentionPersistenceEffects,
+): AsyncEngineRetentionPersistenceEffects {
+  return {
+    mode: 'async',
+    tar: {
+      transaction: (operation) => asyncPersistenceOperation(() =>
+        effects.tar.transaction(operation)),
+    },
+    sync: {
+      transaction: (operation) => asyncPersistenceOperation(() =>
+        effects.sync.transaction(operation)),
+    },
+  };
+}
+
+function deleteSqliteRetentionIds(
+  ids: readonly string[],
+  deleteBatch: (ids: readonly string[], placeholders: string) => number,
+): number {
+  let deleted = 0;
+  for (let offset = 0; offset < ids.length; offset += 500) {
+    const batch = ids.slice(offset, offset + 500);
+    deleted += deleteBatch(
+      batch,
+      batch.map(() => '?').join(', '),
+    );
+  }
+  return deleted;
+}
+
 class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public readonly driver = 'sqlite';
   public readonly tar: TarPersistence;
@@ -4200,10 +4232,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       effects: createSyncEngineSyncLifecyclePersistenceEffects(this.sync),
     });
     registerSyncEngineRetention(this, {
-      deleteExpiredRecords: (selection) =>
-        this.deleteExpiredRecordsAtSelection(selection),
-      deleteExpiredSyncRecords: (selection) =>
-        this.deleteExpiredSyncRecordsAtSelection(selection),
+      effects: () => this.engineRetentionPersistenceEffects(),
     });
     this.syncContext = {
       sync: this.sync,
@@ -4524,126 +4553,418 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     );
   }
 
+  public engineRetentionPersistenceEffects(
+  ): SyncEngineRetentionPersistenceEffects {
+    const database = this.database;
+    return {
+      mode: 'sync',
+      tar: {
+        transaction: (operation) => database.transaction(() =>
+          operation({
+            loadCandidates: (selection) => {
+              const candidates = database.prepare(`
+                SELECT
+                  candidate.id,
+                  julianday(candidate.created_at) < julianday(?) AS expired,
+                  EXISTS (
+                    SELECT 1
+                    FROM actions
+                    WHERE actions.transaction_id = candidate.id
+                      AND actions.status IN ('PENDING', 'PROCESSING')
+                  ) AS hasPendingDelivery,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_runs
+                    WHERE sync_runs.trigger_id = candidate.id
+                      AND (
+                        sync_runs.completed_at IS NULL
+                        OR EXISTS (
+                          SELECT 1
+                          FROM sync_schedules
+                          WHERE sync_schedules.active_run_id = sync_runs.id
+                        )
+                      )
+                  ) AS hasActiveRun,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_runs
+                    WHERE sync_runs.trigger_id = candidate.id
+                      AND EXISTS (
+                        SELECT 1
+                        FROM polling_runs
+                        WHERE polling_runs.sync_run_id = sync_runs.id
+                      )
+                  ) AS hasSnapshot,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_runs
+                    INNER JOIN sync_bootstrap_runs
+                      ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+                    WHERE sync_runs.trigger_id = candidate.id
+                  ) AS hasBootstrapEvidence,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_runs
+                    INNER JOIN sync_bootstrap_runs
+                      ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+                    WHERE sync_runs.trigger_id = candidate.id
+                      AND sync_bootstrap_runs.status = 'FAILED'
+                  ) AS hasFailedBootstrap,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_runs
+                    INNER JOIN sync_bootstrap_runs
+                      ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+                    WHERE sync_runs.trigger_id = candidate.id
+                      AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
+                  ) AS hasActiveBootstrapReview,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_runs
+                    INNER JOIN sync_bootstrap_runs
+                      ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+                    WHERE sync_runs.trigger_id = candidate.id
+                      AND sync_bootstrap_runs.status = 'SUCCESS'
+                  ) AS hasSuccessfulBootstrap
+                FROM triggers AS candidate
+                WHERE julianday(candidate.created_at) <= julianday(?)
+              `).all(
+                selection.cutoffAt,
+                selection.cutoffAt,
+              ) as Array<{
+                id: string;
+                expired: number;
+                hasPendingDelivery: number;
+                hasActiveRun: number;
+                hasSnapshot: number;
+                hasBootstrapEvidence: number;
+                hasFailedBootstrap: number;
+                hasActiveBootstrapReview: number;
+                hasSuccessfulBootstrap: number;
+              }>;
+              return candidates.map((candidate) => ({
+                id: candidate.id,
+                expired: candidate.expired,
+                hasPendingDelivery: candidate.hasPendingDelivery,
+                syncHistory: classifyEngineTarSyncHistory(candidate),
+              }));
+            },
+            deleteResults: (triggerIds) =>
+              deleteSqliteRetentionIds(
+                triggerIds,
+                (batch, placeholders) => database.prepare(`
+                  DELETE FROM results
+                  WHERE transaction_id IN (${placeholders})
+                `).run(...batch).changes,
+              ),
+            deleteDeliveryAttempts: (triggerIds) =>
+              deleteSqliteRetentionIds(
+                triggerIds,
+                (batch, placeholders) => database.prepare(`
+                  DELETE FROM action_delivery_attempts
+                  WHERE action_id IN (
+                    SELECT id
+                    FROM actions
+                    WHERE transaction_id IN (${placeholders})
+                  )
+                `).run(...batch).changes,
+              ),
+            deleteActions: (triggerIds) =>
+              deleteSqliteRetentionIds(
+                triggerIds,
+                (batch, placeholders) => database.prepare(`
+                  DELETE FROM actions
+                  WHERE transaction_id IN (${placeholders})
+                `).run(...batch).changes,
+              ),
+            deleteCompletedSyncRuns: (triggerIds) =>
+              deleteSqliteRetentionIds(
+                triggerIds,
+                (batch, placeholders) => database.prepare(`
+                  DELETE FROM sync_runs
+                  WHERE trigger_id IN (${placeholders})
+                    AND completed_at IS NOT NULL
+                `).run(...batch).changes,
+              ),
+            deleteTriggers: (triggerIds) =>
+              deleteSqliteRetentionIds(
+                triggerIds,
+                (batch, placeholders) => database.prepare(`
+                  DELETE FROM triggers
+                  WHERE id IN (${placeholders})
+                `).run(...batch).changes,
+              ),
+          }))(),
+      },
+      sync: {
+        transaction: (operation) => database.transaction(() =>
+          operation({
+            loadSnapshotCandidates: (selection) => {
+              const hasDesiredProjections = database.prepare(`
+                SELECT 1
+                FROM sqlite_master
+                WHERE type = 'table' AND name = 'desired_projections'
+              `).get() !== undefined;
+              const candidates = database.prepare(`
+                SELECT
+                  candidate.id,
+                  julianday(candidate.completed_at) <
+                    julianday(?) AS expired,
+                  candidate.status = 'RUNNING' AS isRunning,
+                  EXISTS (
+                    SELECT 1
+                    FROM polling_runs AS latest
+                    WHERE latest.system_id = candidate.system_id
+                      AND (
+                        latest.entity_id = candidate.entity_id
+                        OR (
+                          latest.entity_id IS NULL
+                          AND candidate.entity_id IS NULL
+                        )
+                      )
+                      AND latest.status = 'SUCCESS'
+                      AND (
+                        latest.completed_at > candidate.completed_at
+                        OR (
+                          latest.completed_at = candidate.completed_at
+                          AND latest.id > candidate.id
+                        )
+                      )
+                  ) AS hasNewerSuccessfulSnapshot,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_runs
+                    INNER JOIN actions
+                      ON actions.transaction_id = sync_runs.trigger_id
+                    WHERE sync_runs.id = candidate.sync_run_id
+                      AND actions.status IN ('PENDING', 'PROCESSING')
+                  ) AS hasPendingDelivery,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_runs
+                    WHERE sync_runs.id = candidate.sync_run_id
+                      AND sync_runs.completed_at IS NULL
+                  ) AS hasActiveRun,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_logs
+                    WHERE sync_logs.polling_run_id = candidate.id
+                      AND sync_logs.reconciliation_state =
+                        'PENDING_MANUAL_REVIEW'
+                  ) AS hasOpenReview,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_bootstrap_runs
+                    WHERE (
+                      sync_bootstrap_runs.source_polling_run_id =
+                        candidate.id
+                      OR sync_bootstrap_runs.target_polling_run_id =
+                        candidate.id
+                    )
+                      AND sync_bootstrap_runs.status IN (
+                        'BOOTSTRAPPING',
+                        'AWAITING_REVIEW',
+                        'AWAITING_ACTIVATION',
+                        'SUCCESS'
+                      )
+                  ) AS hasBootstrapEvidence,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_bootstrap_runs
+                    WHERE (
+                      sync_bootstrap_runs.source_polling_run_id =
+                        candidate.id
+                      OR sync_bootstrap_runs.target_polling_run_id =
+                        candidate.id
+                    )
+                      AND sync_bootstrap_runs.status = 'FAILED'
+                  ) AS hasFailedBootstrap,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_bootstrap_runs
+                    WHERE (
+                      sync_bootstrap_runs.source_polling_run_id =
+                        candidate.id
+                      OR sync_bootstrap_runs.target_polling_run_id =
+                        candidate.id
+                    )
+                      AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
+                  ) AS hasActiveBootstrapReview,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_bootstrap_runs
+                    WHERE (
+                      sync_bootstrap_runs.source_polling_run_id =
+                        candidate.id
+                      OR sync_bootstrap_runs.target_polling_run_id =
+                        candidate.id
+                    )
+                      AND sync_bootstrap_runs.status = 'SUCCESS'
+                  ) AS hasSuccessfulBootstrap,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_bootstrap_runs
+                    INNER JOIN sync_bootstrap_review_cases
+                      ON sync_bootstrap_review_cases.bootstrap_run_id =
+                        sync_bootstrap_runs.id
+                    WHERE (
+                        sync_bootstrap_runs.source_polling_run_id =
+                          candidate.id
+                        OR sync_bootstrap_runs.target_polling_run_id =
+                          candidate.id
+                      )
+                      AND sync_bootstrap_review_cases.state = 'OPEN'
+                      AND sync_bootstrap_review_cases.snapshot_status =
+                        'CURRENT'
+                  ) AS hasOpenBootstrapReview,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_schedules
+                    INNER JOIN sync_runs
+                      ON sync_runs.id = sync_schedules.active_run_id
+                    WHERE sync_runs.id = candidate.sync_run_id
+                  ) AS hasActiveSchedule
+                  ${hasDesiredProjections ? `, EXISTS (
+                    SELECT 1
+                    FROM desired_projections
+                    WHERE desired_projections.polling_run_id =
+                      candidate.id
+                  ) AS hasDesiredProjectionReference` : `,
+                  0 AS hasDesiredProjectionReference`}
+                FROM polling_runs AS candidate
+                WHERE candidate.completed_at IS NOT NULL
+                  AND julianday(candidate.completed_at) <= julianday(?)
+              `).all(
+                selection.cutoffAt,
+                selection.cutoffAt,
+              ) as Array<{
+                id: string;
+                expired: number;
+                hasNewerSuccessfulSnapshot: number;
+                hasPendingDelivery: number;
+                hasActiveRun: number;
+                hasOpenReview: number;
+                hasBootstrapEvidence: number;
+                hasFailedBootstrap: number;
+                hasActiveBootstrapReview: number;
+                hasSuccessfulBootstrap: number;
+                hasOpenBootstrapReview: number;
+                hasActiveSchedule: number;
+                hasDesiredProjectionReference: number;
+              }>;
+              return candidates.map((candidate) => ({
+                id: candidate.id,
+                expired: candidate.expired,
+                hasNewerSuccessfulSnapshot:
+                  candidate.hasNewerSuccessfulSnapshot,
+                syncHistory:
+                  classifyEngineSyncSnapshotHistory(candidate),
+              }));
+            },
+            deleteSnapshotLogs: (pollingRunIds) =>
+              deleteSqliteRetentionIds(
+                pollingRunIds,
+                (batch, placeholders) => database.prepare(`
+                  DELETE FROM sync_logs
+                  WHERE polling_run_id IN (${placeholders})
+                `).run(...batch).changes,
+              ),
+            deleteSnapshots: (pollingRunIds) =>
+              deleteSqliteRetentionIds(
+                pollingRunIds,
+                (batch, placeholders) => database.prepare(`
+                  DELETE FROM polling_runs
+                  WHERE id IN (${placeholders})
+                `).run(...batch).changes,
+              ),
+            loadRunCandidates: (selection) => {
+              const candidates = database.prepare(`
+                SELECT
+                  candidate.id,
+                  julianday(candidate.completed_at) <
+                    julianday(?) AS expired,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_schedules
+                    WHERE sync_schedules.active_run_id = candidate.id
+                  ) AS hasActiveSchedule,
+                  EXISTS (
+                    SELECT 1
+                    FROM polling_runs
+                    WHERE polling_runs.sync_run_id = candidate.id
+                  ) AS hasSnapshot,
+                  EXISTS (
+                    SELECT 1
+                    FROM actions
+                    WHERE actions.transaction_id = candidate.trigger_id
+                      AND actions.status IN ('PENDING', 'PROCESSING')
+                  ) AS hasPendingDelivery,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_bootstrap_runs
+                    WHERE sync_bootstrap_runs.sync_run_id = candidate.id
+                  ) AS hasBootstrapEvidence,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_bootstrap_runs
+                    WHERE sync_bootstrap_runs.sync_run_id = candidate.id
+                      AND sync_bootstrap_runs.status = 'FAILED'
+                  ) AS hasFailedBootstrap,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_bootstrap_runs
+                    WHERE sync_bootstrap_runs.sync_run_id = candidate.id
+                      AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
+                  ) AS hasActiveBootstrapReview,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_bootstrap_runs
+                    WHERE sync_bootstrap_runs.sync_run_id = candidate.id
+                      AND sync_bootstrap_runs.status = 'SUCCESS'
+                  ) AS hasSuccessfulBootstrap
+                FROM sync_runs AS candidate
+                WHERE candidate.completed_at IS NOT NULL
+                  AND julianday(candidate.completed_at) <= julianday(?)
+              `).all(
+                selection.cutoffAt,
+                selection.cutoffAt,
+              ) as Array<{
+                id: string;
+                expired: number;
+                hasActiveSchedule: number;
+                hasSnapshot: number;
+                hasPendingDelivery: number;
+                hasBootstrapEvidence: number;
+                hasFailedBootstrap: number;
+                hasActiveBootstrapReview: number;
+                hasSuccessfulBootstrap: number;
+              }>;
+              return candidates.map((candidate) => ({
+                id: candidate.id,
+                expired: candidate.expired,
+                syncHistory: classifyEngineSyncRunHistory(candidate),
+              }));
+            },
+            deleteRuns: (syncRunIds) =>
+              deleteSqliteRetentionIds(
+                syncRunIds,
+                (batch, placeholders) => database.prepare(`
+                  DELETE FROM sync_runs
+                  WHERE id IN (${placeholders})
+                `).run(...batch).changes,
+              ),
+          }))(),
+      },
+    };
+  }
+
   public deleteExpiredRecordsAtSelection(
     selection: EngineRetentionSelection,
   ): number {
-    return this.database.transaction(() => {
-      const candidateRows = this.database.prepare(`
-        SELECT
-          candidate.id,
-          julianday(candidate.created_at) < julianday(?) AS expired,
-          EXISTS (
-            SELECT 1
-            FROM actions
-            WHERE actions.transaction_id = candidate.id
-              AND actions.status IN ('PENDING', 'PROCESSING')
-          ) AS hasPendingDelivery,
-          EXISTS (
-            SELECT 1
-            FROM sync_runs
-            WHERE sync_runs.trigger_id = candidate.id
-              AND (
-                sync_runs.completed_at IS NULL
-                OR EXISTS (
-                  SELECT 1
-                  FROM sync_schedules
-                  WHERE sync_schedules.active_run_id = sync_runs.id
-                )
-              )
-          ) AS hasActiveRun,
-          EXISTS (
-            SELECT 1
-            FROM sync_runs
-            WHERE sync_runs.trigger_id = candidate.id
-              AND EXISTS (
-                SELECT 1
-                FROM polling_runs
-                WHERE polling_runs.sync_run_id = sync_runs.id
-              )
-          ) AS hasSnapshot,
-          EXISTS (
-            SELECT 1
-            FROM sync_runs
-            INNER JOIN sync_bootstrap_runs
-              ON sync_bootstrap_runs.sync_run_id = sync_runs.id
-            WHERE sync_runs.trigger_id = candidate.id
-          ) AS hasBootstrapEvidence,
-          EXISTS (
-            SELECT 1
-            FROM sync_runs
-            INNER JOIN sync_bootstrap_runs
-              ON sync_bootstrap_runs.sync_run_id = sync_runs.id
-            WHERE sync_runs.trigger_id = candidate.id
-              AND sync_bootstrap_runs.status = 'FAILED'
-          ) AS hasFailedBootstrap,
-          EXISTS (
-            SELECT 1
-            FROM sync_runs
-            INNER JOIN sync_bootstrap_runs
-              ON sync_bootstrap_runs.sync_run_id = sync_runs.id
-            WHERE sync_runs.trigger_id = candidate.id
-              AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
-          ) AS hasActiveBootstrapReview,
-          EXISTS (
-            SELECT 1
-            FROM sync_runs
-            INNER JOIN sync_bootstrap_runs
-              ON sync_bootstrap_runs.sync_run_id = sync_runs.id
-            WHERE sync_runs.trigger_id = candidate.id
-              AND sync_bootstrap_runs.status = 'SUCCESS'
-          ) AS hasSuccessfulBootstrap
-        FROM triggers AS candidate
-        WHERE julianday(candidate.created_at) <= julianday(?)
-      `).all(selection.cutoffAt, selection.cutoffAt) as Array<{
-        id: string;
-        expired: number;
-        hasPendingDelivery: number;
-        hasActiveRun: number;
-        hasSnapshot: number;
-        hasBootstrapEvidence: number;
-        hasFailedBootstrap: number;
-        hasActiveBootstrapReview: number;
-        hasSuccessfulBootstrap: number;
-      }>;
-      const candidates = candidateRows.map((candidate) => ({
-        id: candidate.id,
-        expired: candidate.expired,
-        hasPendingDelivery: candidate.hasPendingDelivery,
-        syncHistory: classifyEngineTarSyncHistory(candidate),
-      }));
-      const triggerIds = selectEngineTarRetentionIds(candidates);
-      let deleted = 0;
-      for (let offset = 0; offset < triggerIds.length; offset += 500) {
-        const batch = triggerIds.slice(offset, offset + 500);
-        const placeholders = batch.map(() => '?').join(', ');
-        this.database.prepare(`
-          DELETE FROM results
-          WHERE transaction_id IN (${placeholders})
-        `).run(...batch);
-        this.database.prepare(`
-          DELETE FROM action_delivery_attempts
-          WHERE action_id IN (
-            SELECT id
-            FROM actions
-            WHERE transaction_id IN (${placeholders})
-          )
-        `).run(...batch);
-        this.database.prepare(`
-          DELETE FROM actions
-          WHERE transaction_id IN (${placeholders})
-        `).run(...batch);
-        this.database.prepare(`
-          DELETE FROM sync_runs
-          WHERE trigger_id IN (${placeholders})
-            AND completed_at IS NOT NULL
-        `).run(...batch);
-        deleted += this.database.prepare(`
-          DELETE FROM triggers
-          WHERE id IN (${placeholders})
-        `).run(...batch).changes;
-      }
-      return deleted;
-    })();
+    return executeSyncEngineRetentionTarCleanup(
+      this.engineRetentionPersistenceEffects(),
+      selection,
+    );
   }
 
   public deleteExpiredSyncRecords(retentionDays: number): number {
@@ -4655,236 +4976,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public deleteExpiredSyncRecordsAtSelection(
     selection: EngineRetentionSelection,
   ): number {
-    return this.database.transaction(() => {
-      const hasDesiredProjections = this.database.prepare(`
-        SELECT 1
-        FROM sqlite_master
-        WHERE type = 'table' AND name = 'desired_projections'
-      `).get() !== undefined;
-      const snapshotCandidateRows = this.database.prepare(`
-        SELECT
-          candidate.id,
-          julianday(candidate.completed_at) < julianday(?) AS expired,
-          candidate.status = 'RUNNING' AS isRunning,
-          EXISTS (
-            SELECT 1
-            FROM polling_runs AS latest
-            WHERE latest.system_id = candidate.system_id
-              AND (latest.entity_id = candidate.entity_id
-                   OR (latest.entity_id IS NULL
-                       AND candidate.entity_id IS NULL))
-              AND latest.status = 'SUCCESS'
-              AND (
-                latest.completed_at > candidate.completed_at
-                OR (
-                  latest.completed_at = candidate.completed_at
-                  AND latest.id > candidate.id
-                )
-              )
-          ) AS hasNewerSuccessfulSnapshot,
-          EXISTS (
-            SELECT 1
-            FROM sync_runs
-            INNER JOIN actions
-              ON actions.transaction_id = sync_runs.trigger_id
-            WHERE sync_runs.id = candidate.sync_run_id
-              AND actions.status IN ('PENDING', 'PROCESSING')
-          ) AS hasPendingDelivery,
-          EXISTS (
-            SELECT 1
-            FROM sync_runs
-            WHERE sync_runs.id = candidate.sync_run_id
-              AND sync_runs.completed_at IS NULL
-          ) AS hasActiveRun,
-          EXISTS (
-            SELECT 1
-            FROM sync_logs
-            WHERE sync_logs.polling_run_id = candidate.id
-              AND sync_logs.reconciliation_state =
-                'PENDING_MANUAL_REVIEW'
-          ) AS hasOpenReview,
-          EXISTS (
-            SELECT 1
-            FROM sync_bootstrap_runs
-            WHERE (
-                sync_bootstrap_runs.source_polling_run_id = candidate.id
-                OR sync_bootstrap_runs.target_polling_run_id = candidate.id
-              )
-              AND sync_bootstrap_runs.status IN (
-                'BOOTSTRAPPING',
-                'AWAITING_REVIEW',
-                'AWAITING_ACTIVATION',
-                'SUCCESS'
-              )
-          ) AS hasBootstrapEvidence,
-          EXISTS (
-              SELECT 1
-              FROM sync_bootstrap_runs
-              WHERE (
-                sync_bootstrap_runs.source_polling_run_id = candidate.id
-                OR sync_bootstrap_runs.target_polling_run_id = candidate.id
-              )
-                AND sync_bootstrap_runs.status = 'FAILED'
-          ) AS hasFailedBootstrap,
-          EXISTS (
-            SELECT 1
-            FROM sync_bootstrap_runs
-            WHERE (
-              sync_bootstrap_runs.source_polling_run_id = candidate.id
-              OR sync_bootstrap_runs.target_polling_run_id = candidate.id
-            )
-              AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
-          ) AS hasActiveBootstrapReview,
-          EXISTS (
-            SELECT 1
-            FROM sync_bootstrap_runs
-            WHERE (
-              sync_bootstrap_runs.source_polling_run_id = candidate.id
-              OR sync_bootstrap_runs.target_polling_run_id = candidate.id
-            )
-              AND sync_bootstrap_runs.status = 'SUCCESS'
-          ) AS hasSuccessfulBootstrap,
-          EXISTS (
-            SELECT 1
-            FROM sync_bootstrap_runs
-            INNER JOIN sync_bootstrap_review_cases
-              ON sync_bootstrap_review_cases.bootstrap_run_id =
-                sync_bootstrap_runs.id
-            WHERE (
-                sync_bootstrap_runs.source_polling_run_id = candidate.id
-                OR sync_bootstrap_runs.target_polling_run_id = candidate.id
-              )
-              AND sync_bootstrap_review_cases.state = 'OPEN'
-              AND sync_bootstrap_review_cases.snapshot_status = 'CURRENT'
-          ) AS hasOpenBootstrapReview,
-          EXISTS (
-            SELECT 1
-            FROM sync_schedules
-            INNER JOIN sync_runs
-              ON sync_runs.id = sync_schedules.active_run_id
-            WHERE sync_runs.id = candidate.sync_run_id
-          ) AS hasActiveSchedule
-          ${hasDesiredProjections ? `, EXISTS (
-            SELECT 1
-            FROM desired_projections
-            WHERE desired_projections.polling_run_id = candidate.id
-          ) AS hasDesiredProjectionReference` : `,
-          0 AS hasDesiredProjectionReference`}
-        FROM polling_runs AS candidate
-        WHERE candidate.completed_at IS NOT NULL
-          AND julianday(candidate.completed_at) <= julianday(?)
-      `).all(selection.cutoffAt, selection.cutoffAt) as Array<{
-        id: string;
-        expired: number;
-        isRunning: number;
-        hasNewerSuccessfulSnapshot: number;
-        hasPendingDelivery: number;
-        hasActiveRun: number;
-        hasOpenReview: number;
-        hasBootstrapEvidence: number;
-        hasFailedBootstrap: number;
-        hasActiveBootstrapReview: number;
-        hasSuccessfulBootstrap: number;
-        hasOpenBootstrapReview: number;
-        hasActiveSchedule: number;
-        hasDesiredProjectionReference: number;
-      }>;
-      const snapshotCandidates = snapshotCandidateRows.map((candidate) => ({
-        id: candidate.id,
-        expired: candidate.expired,
-        hasNewerSuccessfulSnapshot: candidate.hasNewerSuccessfulSnapshot,
-        syncHistory: classifyEngineSyncSnapshotHistory(candidate),
-      }));
-      const pollingRunIds =
-        selectEngineSyncSnapshotRetentionIds(snapshotCandidates);
-      let deletedLogs = 0;
-      let deletedSnapshots = 0;
-      for (let offset = 0; offset < pollingRunIds.length; offset += 500) {
-        const batch = pollingRunIds.slice(offset, offset + 500);
-        const placeholders = batch.map(() => '?').join(', ');
-        deletedLogs += this.database.prepare(`
-          DELETE FROM sync_logs
-          WHERE polling_run_id IN (${placeholders})
-        `).run(...batch).changes;
-        deletedSnapshots += this.database.prepare(`
-          DELETE FROM polling_runs
-          WHERE id IN (${placeholders})
-        `).run(...batch).changes;
-      }
-      const runCandidateRows = this.database.prepare(`
-        SELECT
-          candidate.id,
-          julianday(candidate.completed_at) < julianday(?) AS expired,
-          EXISTS (
-            SELECT 1
-            FROM sync_schedules
-            WHERE sync_schedules.active_run_id = candidate.id
-          ) AS hasActiveSchedule,
-          EXISTS (
-            SELECT 1
-            FROM polling_runs
-            WHERE polling_runs.sync_run_id = candidate.id
-          ) AS hasSnapshot,
-          EXISTS (
-            SELECT 1
-            FROM actions
-            WHERE actions.transaction_id = candidate.trigger_id
-              AND actions.status IN ('PENDING', 'PROCESSING')
-          ) AS hasPendingDelivery,
-          EXISTS (
-            SELECT 1
-            FROM sync_bootstrap_runs
-            WHERE sync_bootstrap_runs.sync_run_id = candidate.id
-          ) AS hasBootstrapEvidence,
-          EXISTS (
-            SELECT 1
-            FROM sync_bootstrap_runs
-            WHERE sync_bootstrap_runs.sync_run_id = candidate.id
-              AND sync_bootstrap_runs.status = 'FAILED'
-          ) AS hasFailedBootstrap,
-          EXISTS (
-            SELECT 1
-            FROM sync_bootstrap_runs
-            WHERE sync_bootstrap_runs.sync_run_id = candidate.id
-              AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
-          ) AS hasActiveBootstrapReview,
-          EXISTS (
-            SELECT 1
-            FROM sync_bootstrap_runs
-            WHERE sync_bootstrap_runs.sync_run_id = candidate.id
-              AND sync_bootstrap_runs.status = 'SUCCESS'
-          ) AS hasSuccessfulBootstrap
-        FROM sync_runs AS candidate
-        WHERE candidate.completed_at IS NOT NULL
-          AND julianday(candidate.completed_at) <= julianday(?)
-      `).all(selection.cutoffAt, selection.cutoffAt) as Array<{
-        id: string;
-        expired: number;
-        hasActiveSchedule: number;
-        hasSnapshot: number;
-        hasPendingDelivery: number;
-        hasBootstrapEvidence: number;
-        hasFailedBootstrap: number;
-        hasActiveBootstrapReview: number;
-        hasSuccessfulBootstrap: number;
-      }>;
-      const runCandidates = runCandidateRows.map((candidate) => ({
-        id: candidate.id,
-        expired: candidate.expired,
-        syncHistory: classifyEngineSyncRunHistory(candidate),
-      }));
-      const runIds = selectEngineSyncRunRetentionIds(runCandidates);
-      let deletedRuns = 0;
-      for (let offset = 0; offset < runIds.length; offset += 500) {
-        const batch = runIds.slice(offset, offset + 500);
-        const placeholders = batch.map(() => '?').join(', ');
-        deletedRuns += this.database.prepare(`
-          DELETE FROM sync_runs
-          WHERE id IN (${placeholders})
-        `).run(...batch).changes;
-      }
-      return deletedLogs + deletedSnapshots + deletedRuns;
-    })();
+    return executeSyncEngineRetentionSyncCleanup(
+      this.engineRetentionPersistenceEffects(),
+      selection,
+    );
   }
 
   public getSyncObservability(): SyncObservability {

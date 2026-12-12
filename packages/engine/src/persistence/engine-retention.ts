@@ -47,22 +47,133 @@ export interface EngineSyncRunRetentionCandidate extends Record<string, unknown>
 }
 
 export interface SyncEngineRetention {
+  cleanupTar(policy: EngineRetentionPolicy): number;
+  cleanupSync(policy: EngineRetentionPolicy): number;
   cleanup(policy: EngineRetentionPolicy): EngineRetentionResult;
 }
 
 export interface AsyncEngineRetention {
+  cleanupTar(policy: EngineRetentionPolicy): Promise<number>;
+  cleanupSync(policy: EngineRetentionPolicy): Promise<number>;
   cleanup(policy: EngineRetentionPolicy): Promise<EngineRetentionResult>;
 }
 
-export interface SyncEngineRetentionAdapter {
+export interface SyncEngineRetentionLegacyAdapter {
   deleteExpiredRecords(selection: EngineRetentionSelection): number;
   deleteExpiredSyncRecords(selection: EngineRetentionSelection): number;
 }
 
-export interface AsyncEngineRetentionAdapter {
+export interface AsyncEngineRetentionLegacyAdapter {
   deleteExpiredRecords(selection: EngineRetentionSelection): Promise<number>;
   deleteExpiredSyncRecords(selection: EngineRetentionSelection): Promise<number>;
 }
+
+type EngineRetentionPersistenceMode = 'sync' | 'async';
+
+type EngineRetentionPersistenceResult<
+  Mode extends EngineRetentionPersistenceMode,
+  Result,
+> = Mode extends 'async' ? Result | Promise<Result> : Result;
+
+export interface EngineRetentionTarTransactionEffects<
+  Mode extends EngineRetentionPersistenceMode,
+> {
+  loadCandidates(
+    selection: EngineRetentionSelection,
+  ): EngineRetentionPersistenceResult<
+    Mode,
+    readonly EngineTarRetentionCandidate[]
+  >;
+  deleteResults(
+    triggerIds: readonly string[],
+  ): EngineRetentionPersistenceResult<Mode, number>;
+  deleteDeliveryAttempts(
+    triggerIds: readonly string[],
+  ): EngineRetentionPersistenceResult<Mode, number>;
+  deleteActions(
+    triggerIds: readonly string[],
+  ): EngineRetentionPersistenceResult<Mode, number>;
+  deleteCompletedSyncRuns(
+    triggerIds: readonly string[],
+  ): EngineRetentionPersistenceResult<Mode, number>;
+  deleteTriggers(
+    triggerIds: readonly string[],
+  ): EngineRetentionPersistenceResult<Mode, number>;
+}
+
+export interface EngineRetentionSyncTransactionEffects<
+  Mode extends EngineRetentionPersistenceMode,
+> {
+  loadSnapshotCandidates(
+    selection: EngineRetentionSelection,
+  ): EngineRetentionPersistenceResult<
+    Mode,
+    readonly EngineSyncSnapshotRetentionCandidate[]
+  >;
+  deleteSnapshotLogs(
+    pollingRunIds: readonly string[],
+  ): EngineRetentionPersistenceResult<Mode, number>;
+  deleteSnapshots(
+    pollingRunIds: readonly string[],
+  ): EngineRetentionPersistenceResult<Mode, number>;
+  loadRunCandidates(
+    selection: EngineRetentionSelection,
+  ): EngineRetentionPersistenceResult<
+    Mode,
+    readonly EngineSyncRunRetentionCandidate[]
+  >;
+  deleteRuns(
+    syncRunIds: readonly string[],
+  ): EngineRetentionPersistenceResult<Mode, number>;
+}
+
+export interface EngineRetentionTarPersistenceEffects<
+  Mode extends EngineRetentionPersistenceMode,
+> {
+  transaction<Result>(
+    operation: (
+      transaction: EngineRetentionTarTransactionEffects<Mode>,
+    ) => EngineRetentionPersistenceResult<Mode, Result>,
+  ): EngineRetentionPersistenceResult<Mode, Result>;
+}
+
+export interface EngineRetentionSyncPersistenceEffects<
+  Mode extends EngineRetentionPersistenceMode,
+> {
+  transaction<Result>(
+    operation: (
+      transaction: EngineRetentionSyncTransactionEffects<Mode>,
+    ) => EngineRetentionPersistenceResult<Mode, Result>,
+  ): EngineRetentionPersistenceResult<Mode, Result>;
+}
+
+export interface SyncEngineRetentionPersistenceEffects {
+  readonly mode: 'sync';
+  readonly tar: EngineRetentionTarPersistenceEffects<'sync'>;
+  readonly sync: EngineRetentionSyncPersistenceEffects<'sync'>;
+}
+
+export interface AsyncEngineRetentionPersistenceEffects {
+  readonly mode: 'async';
+  readonly tar: EngineRetentionTarPersistenceEffects<'async'>;
+  readonly sync: EngineRetentionSyncPersistenceEffects<'async'>;
+}
+
+export type SyncEngineRetentionAdapter =
+  | SyncEngineRetentionLegacyAdapter
+  | {
+      readonly effects:
+        | SyncEngineRetentionPersistenceEffects
+        | (() => SyncEngineRetentionPersistenceEffects);
+    };
+
+export type AsyncEngineRetentionAdapter =
+  | AsyncEngineRetentionLegacyAdapter
+  | {
+      readonly effects:
+        | AsyncEngineRetentionPersistenceEffects
+        | (() => AsyncEngineRetentionPersistenceEffects);
+    };
 
 const ENGINE_RETENTION_REGISTRATION = Symbol.for(
   '@niceandjunky/bridgekit/engine-retention-registration',
@@ -121,14 +232,24 @@ export function getAsyncEngineRetention(
 export function createSyncEngineRetention(
   adapter: SyncEngineRetentionAdapter,
 ): SyncEngineRetention {
-  const cleanup = createEngineRetentionCleanup(adapter);
   return {
+    cleanupTar: (policy) => {
+      const selection = createEngineRetentionSelections(policy).tar;
+      return assertSyncEngineRetentionResult(
+        executeEngineRetentionTarCleanup(adapter, selection),
+      );
+    },
+    cleanupSync: (policy) => {
+      const selection = createEngineRetentionSelections(policy).sync;
+      return assertSyncEngineRetentionResult(
+        executeEngineRetentionSyncCleanup(adapter, selection),
+      );
+    },
     cleanup: (policy) => {
-      const result = cleanup(policy);
-      if (result instanceof Promise) {
-        throw new Error('Synchronous Engine retention returned a Promise');
-      }
-      return result;
+      const selections = createEngineRetentionSelections(policy);
+      return assertSyncEngineRetentionResult(
+        createEngineRetentionCleanupResult(adapter, selections),
+      );
     },
   };
 }
@@ -136,9 +257,20 @@ export function createSyncEngineRetention(
 export function createAsyncEngineRetention(
   adapter: AsyncEngineRetentionAdapter,
 ): AsyncEngineRetention {
-  const cleanup = createEngineRetentionCleanup(adapter);
   return {
-    cleanup: async (policy) => cleanup(policy),
+    cleanupTar: async (policy) => {
+      const selection = createEngineRetentionSelections(policy).tar;
+      return executeEngineRetentionTarCleanup(adapter, selection);
+    },
+    cleanupSync: async (policy) => {
+      const selection = createEngineRetentionSelections(policy).sync;
+      return executeEngineRetentionSyncCleanup(adapter, selection);
+    },
+    cleanup: async (policy) =>
+      createEngineRetentionCleanupResult(
+        adapter,
+        createEngineRetentionSelections(policy),
+      ),
   };
 }
 
@@ -191,39 +323,201 @@ export function selectEngineSyncRunRetentionIds(
     .map(({ id }) => id);
 }
 
-function createEngineRetentionCleanup(
-  adapter: {
-    deleteExpiredRecords(
-      selection: EngineRetentionSelection,
-    ): EngineRetentionDeletedCount;
-    deleteExpiredSyncRecords(
-      selection: EngineRetentionSelection,
-    ): EngineRetentionDeletedCount;
-  },
-): (
+function createEngineRetentionSelections(
   policy: EngineRetentionPolicy,
-) => EngineRetentionResult | Promise<EngineRetentionResult> {
-  return (policy) => {
-    const referenceTime = policy.referenceTime ?? new Date();
-    const tarSelection = createEngineRetentionSelection(
+): {
+  readonly tar: EngineRetentionSelection;
+  readonly sync: EngineRetentionSelection;
+} {
+  const referenceTime = policy.referenceTime ?? new Date();
+  return {
+    tar: createEngineRetentionSelection(
       policy.tarRetentionDays,
       referenceTime,
-    );
-    const syncSelection = createEngineRetentionSelection(
+    ),
+    sync: createEngineRetentionSelection(
       policy.syncRetentionDays,
       referenceTime,
-    );
-    return mapMaybePromise(
-      adapter.deleteExpiredSyncRecords(syncSelection),
-      (syncRecordsDeleted) => mapMaybePromise(
-        adapter.deleteExpiredRecords(tarSelection),
-        (tarRecordsDeleted) => ({
-          tarRecordsDeleted,
-          syncRecordsDeleted,
-        }),
-      ),
-    );
+    ),
   };
+}
+
+function createEngineRetentionCleanupResult(
+  adapter: SyncEngineRetentionAdapter | AsyncEngineRetentionAdapter,
+  selections: {
+    readonly tar: EngineRetentionSelection;
+    readonly sync: EngineRetentionSelection;
+  },
+): EngineRetentionResult | Promise<EngineRetentionResult> {
+  return mapMaybePromise(
+    executeEngineRetentionSyncCleanup(adapter, selections.sync),
+    (syncRecordsDeleted) => mapMaybePromise(
+      executeEngineRetentionTarCleanup(adapter, selections.tar),
+      (tarRecordsDeleted) => ({
+        tarRecordsDeleted,
+        syncRecordsDeleted,
+      }),
+    ),
+  );
+}
+
+function executeEngineRetentionTarCleanup(
+  adapter: SyncEngineRetentionAdapter | AsyncEngineRetentionAdapter,
+  selection: EngineRetentionSelection,
+): EngineRetentionDeletedCount {
+  if (!('effects' in adapter)) {
+    return adapter.deleteExpiredRecords(selection);
+  }
+  const effects = resolveEngineRetentionEffects(adapter.effects);
+  if (effects.tar === undefined) {
+    throw new Error('Engine retention TAR effects are not registered');
+  }
+  return effects.tar.transaction((transaction) =>
+    mapMaybePromise(
+      transaction.loadCandidates(selection),
+      (candidates) => {
+        const ids = selectEngineTarRetentionIds(candidates);
+        if (ids.length === 0) return 0;
+        return mapMaybePromise(
+          transaction.deleteResults(ids),
+          () => mapMaybePromise(
+            transaction.deleteDeliveryAttempts(ids),
+            () => mapMaybePromise(
+              transaction.deleteActions(ids),
+              () => mapMaybePromise(
+                transaction.deleteCompletedSyncRuns(ids),
+                () => transaction.deleteTriggers(ids),
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+export function executeSyncEngineRetentionTarCleanup(
+  effects: SyncEngineRetentionPersistenceEffects,
+  selection: EngineRetentionSelection,
+): number {
+  return assertSyncEngineRetentionResult(
+    executeEngineRetentionTarCleanup({ effects }, selection),
+  );
+}
+
+export function executeAsyncEngineRetentionTarCleanup(
+  effects: AsyncEngineRetentionPersistenceEffects,
+  selection: EngineRetentionSelection,
+): Promise<number> {
+  return Promise.resolve(
+    executeEngineRetentionTarCleanup({ effects }, selection),
+  );
+}
+
+function executeEngineRetentionSyncCleanup(
+  adapter: SyncEngineRetentionAdapter | AsyncEngineRetentionAdapter,
+  selection: EngineRetentionSelection,
+): EngineRetentionDeletedCount {
+  if (!('effects' in adapter)) {
+    return adapter.deleteExpiredSyncRecords(selection);
+  }
+  const effects = resolveEngineRetentionEffects(adapter.effects);
+  if (effects.sync === undefined) {
+    throw new Error('Engine retention Sync effects are not registered');
+  }
+  return effects.sync.transaction((transaction) =>
+    mapMaybePromise(
+      transaction.loadSnapshotCandidates(selection),
+      (snapshotCandidates) => {
+        const snapshotIds =
+          selectEngineSyncSnapshotRetentionIds(snapshotCandidates);
+        return mapMaybePromise(
+          deleteEngineRetentionSnapshotLogs(transaction, snapshotIds),
+          (deletedLogs) => mapMaybePromise(
+            deleteEngineRetentionSnapshots(transaction, snapshotIds),
+            (deletedSnapshots) => mapMaybePromise(
+              transaction.loadRunCandidates(selection),
+              (runCandidates) => {
+                const runIds =
+                  selectEngineSyncRunRetentionIds(runCandidates);
+                return mapMaybePromise(
+                  deleteEngineRetentionRuns(transaction, runIds),
+                  (deletedRuns) =>
+                    deletedLogs + deletedSnapshots + deletedRuns,
+                );
+              },
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+export function executeSyncEngineRetentionSyncCleanup(
+  effects: SyncEngineRetentionPersistenceEffects,
+  selection: EngineRetentionSelection,
+): number {
+  return assertSyncEngineRetentionResult(
+    executeEngineRetentionSyncCleanup({ effects }, selection),
+  );
+}
+
+export function executeAsyncEngineRetentionSyncCleanup(
+  effects: AsyncEngineRetentionPersistenceEffects,
+  selection: EngineRetentionSelection,
+): Promise<number> {
+  return Promise.resolve(
+    executeEngineRetentionSyncCleanup({ effects }, selection),
+  );
+}
+
+function deleteEngineRetentionSnapshotLogs(
+  transaction:
+    | EngineRetentionSyncTransactionEffects<'sync'>
+    | EngineRetentionSyncTransactionEffects<'async'>,
+  pollingRunIds: readonly string[],
+): EngineRetentionDeletedCount {
+  return pollingRunIds.length === 0
+    ? 0
+    : transaction.deleteSnapshotLogs(pollingRunIds);
+}
+
+function deleteEngineRetentionSnapshots(
+  transaction:
+    | EngineRetentionSyncTransactionEffects<'sync'>
+    | EngineRetentionSyncTransactionEffects<'async'>,
+  pollingRunIds: readonly string[],
+): EngineRetentionDeletedCount {
+  return pollingRunIds.length === 0
+    ? 0
+    : transaction.deleteSnapshots(pollingRunIds);
+}
+
+function deleteEngineRetentionRuns(
+  transaction:
+    | EngineRetentionSyncTransactionEffects<'sync'>
+    | EngineRetentionSyncTransactionEffects<'async'>,
+  syncRunIds: readonly string[],
+): EngineRetentionDeletedCount {
+  return syncRunIds.length === 0
+    ? 0
+    : transaction.deleteRuns(syncRunIds);
+}
+
+function resolveEngineRetentionEffects<Effects>(
+  effects: Effects | (() => Effects),
+): Effects {
+  return typeof effects === 'function' ? effects() : effects;
+}
+
+function assertSyncEngineRetentionResult<Result>(
+  result: Result | Promise<Result>,
+): Result {
+  if (isPromiseLike(result)) {
+    throw new Error('Synchronous Engine retention returned a Promise');
+  }
+  return result;
 }
 
 function retentionCandidateFlag(

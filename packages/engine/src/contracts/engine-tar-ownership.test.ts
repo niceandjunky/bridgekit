@@ -296,11 +296,10 @@ describe('Engine remaining persistence ownership', () => {
           'selectEngineSupersededMappingIds',
         ]],
         ['deleteExpiredRecordsAtSelection', [
-          'selectEngineTarRetentionIds',
+          'executeSyncEngineRetentionTarCleanup',
         ]],
         ['deleteExpiredSyncRecordsAtSelection', [
-          'selectEngineSyncSnapshotRetentionIds',
-          'selectEngineSyncRunRetentionIds',
+          'executeSyncEngineRetentionSyncCleanup',
         ]],
       ],
     );
@@ -331,7 +330,9 @@ describe('Engine remaining persistence ownership', () => {
       assertFunctionCalls(
         adapter,
         [
-          ['deleteExpiredRecords', ['selectEngineTarRetentionIds']],
+          ['deleteExpiredRecords', [
+            'executeAsyncEngineRetentionTarCleanup',
+          ]],
         ],
       );
       const source = readFileSync(
