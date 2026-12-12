@@ -39,7 +39,7 @@ import {
   type EngineMappingState,
 } from './engine-identity-state.js';
 import {
-  classifyEngineSyncHistory,
+  classifyEngineTarSyncHistory,
   engineSyncHistoryFact,
 } from './engine-sync-lifecycle.js';
 import {
@@ -581,6 +581,8 @@ export function createPostgresAppPersistenceExecution(
           hasSnapshot: boolean | number | string | null;
           hasBootstrapEvidence: boolean | number | string | null;
           hasFailedBootstrap: boolean | number | string | null;
+          hasActiveBootstrapReview: boolean | number | string | null;
+          hasSuccessfulBootstrap: boolean | number | string | null;
         }
         >(`
           SELECT
@@ -629,7 +631,23 @@ export function createPostgresAppPersistenceExecution(
                 ON sync_bootstrap_runs.sync_run_id = sync_runs.id
               WHERE sync_runs.trigger_id = candidate.id
                 AND sync_bootstrap_runs.status = 'FAILED'
-            ) AS hasFailedBootstrap
+            ) AS hasFailedBootstrap,
+            EXISTS (
+              SELECT 1
+              FROM sync_runs
+              INNER JOIN sync_bootstrap_runs
+                ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+              WHERE sync_runs.trigger_id = candidate.id
+                AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
+            ) AS hasActiveBootstrapReview,
+            EXISTS (
+              SELECT 1
+              FROM sync_runs
+              INNER JOIN sync_bootstrap_runs
+                ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+              WHERE sync_runs.trigger_id = candidate.id
+                AND sync_bootstrap_runs.status = 'SUCCESS'
+            ) AS hasSuccessfulBootstrap
           FROM triggers AS candidate
           WHERE candidate.created_at <= $1::timestamptz
         `, [selection.cutoffAt])).rows;
@@ -640,22 +658,7 @@ export function createPostgresAppPersistenceExecution(
             candidate,
             'hasPendingDelivery',
           ),
-          syncHistory: classifyEngineSyncHistory({
-            current:
-              engineSyncHistoryFact(candidate, 'hasActiveRun') ||
-              engineSyncHistoryFact(candidate, 'hasSnapshot') ||
-              (
-                engineSyncHistoryFact(candidate, 'hasBootstrapEvidence') &&
-                !engineSyncHistoryFact(candidate, 'hasFailedBootstrap')
-              ),
-            failedRecoverable:
-              engineSyncHistoryFact(candidate, 'hasPendingDelivery') ||
-              engineSyncHistoryFact(candidate, 'hasFailedBootstrap'),
-            historical:
-              !engineSyncHistoryFact(candidate, 'hasActiveRun') &&
-              !engineSyncHistoryFact(candidate, 'hasSnapshot') &&
-              !engineSyncHistoryFact(candidate, 'hasBootstrapEvidence'),
-          }),
+          syncHistory: classifyEngineTarSyncHistory(candidate),
         }));
         const triggerIds = selectEngineTarRetentionIds(candidates);
         let deleted = 0;

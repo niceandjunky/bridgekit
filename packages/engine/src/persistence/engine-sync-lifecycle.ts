@@ -93,6 +93,89 @@ export function classifyEngineSyncHistory(
   return { classification: 'HISTORICAL', protected: false };
 }
 
+export function classifyEngineTarSyncHistory(
+  row: Readonly<Record<string, unknown>>,
+): EngineSyncHistorySemantics {
+  return classifyEngineSyncHistory({
+    current:
+      engineSyncHistoryFact(row, 'hasActiveRun') ||
+      engineSyncHistoryFact(row, 'hasSnapshot'),
+    failedRecoverable:
+      engineSyncHistoryFact(row, 'hasPendingDelivery') ||
+      engineSyncHistoryFact(row, 'hasFailedBootstrap'),
+    activeReview:
+      engineSyncHistoryFact(row, 'hasActiveBootstrapReview'),
+    activating:
+      engineSyncHistoryFact(row, 'hasBootstrapEvidence') &&
+      !engineSyncHistoryFact(row, 'hasFailedBootstrap') &&
+      !engineSyncHistoryFact(row, 'hasActiveBootstrapReview') &&
+      !engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
+    successful:
+      engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
+    historical:
+      !engineSyncHistoryFact(row, 'hasActiveRun') &&
+      !engineSyncHistoryFact(row, 'hasSnapshot') &&
+      !engineSyncHistoryFact(row, 'hasBootstrapEvidence'),
+  });
+}
+
+export function classifyEngineSyncSnapshotHistory(
+  row: Readonly<Record<string, unknown>>,
+): EngineSyncHistorySemantics {
+  return classifyEngineSyncHistory({
+    current:
+      engineSyncHistoryFact(row, 'isRunning') ||
+      engineSyncHistoryFact(row, 'hasActiveRun') ||
+      engineSyncHistoryFact(row, 'hasActiveSchedule') ||
+      engineSyncHistoryFact(row, 'hasDesiredProjectionReference'),
+    failedRecoverable:
+      engineSyncHistoryFact(row, 'hasPendingDelivery') ||
+      engineSyncHistoryFact(row, 'hasFailedBootstrap'),
+    activeReview:
+      engineSyncHistoryFact(row, 'hasOpenReview') ||
+      engineSyncHistoryFact(row, 'hasOpenBootstrapReview') ||
+      engineSyncHistoryFact(row, 'hasActiveBootstrapReview'),
+    activating:
+      engineSyncHistoryFact(row, 'hasBootstrapEvidence') &&
+      !engineSyncHistoryFact(row, 'hasFailedBootstrap') &&
+      !engineSyncHistoryFact(row, 'hasActiveBootstrapReview') &&
+      !engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
+    successful:
+      engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
+    historical:
+      engineSyncHistoryFact(row, 'hasNewerSuccessfulSnapshot'),
+  });
+}
+
+export function classifyEngineSyncRunHistory(
+  row: Readonly<Record<string, unknown>>,
+): EngineSyncHistorySemantics {
+  const hasBootstrapEvidence =
+    engineSyncHistoryFact(row, 'hasBootstrapEvidence');
+  return classifyEngineSyncHistory({
+    current:
+      engineSyncHistoryFact(row, 'hasActiveSchedule') ||
+      engineSyncHistoryFact(row, 'hasSnapshot'),
+    failedRecoverable:
+      engineSyncHistoryFact(row, 'hasPendingDelivery') ||
+      engineSyncHistoryFact(row, 'hasFailedBootstrap'),
+    activeReview:
+      engineSyncHistoryFact(row, 'hasActiveBootstrapReview'),
+    activating:
+      hasBootstrapEvidence &&
+      !engineSyncHistoryFact(row, 'hasFailedBootstrap') &&
+      !engineSyncHistoryFact(row, 'hasActiveBootstrapReview') &&
+      !engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
+    successful:
+      engineSyncHistoryFact(row, 'hasSuccessfulBootstrap'),
+    historical:
+      !engineSyncHistoryFact(row, 'hasActiveSchedule') &&
+      !engineSyncHistoryFact(row, 'hasSnapshot') &&
+      !engineSyncHistoryFact(row, 'hasPendingDelivery') &&
+      !hasBootstrapEvidence,
+  });
+}
+
 export type EngineSyncScheduleAdmission =
   | 'ADMITTED'
   | 'SCHEDULE_NOT_REGISTERED'

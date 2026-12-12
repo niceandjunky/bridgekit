@@ -5,6 +5,9 @@ import {
   createAsyncEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
 import {
+  classifyEngineSyncRunHistory,
+  classifyEngineSyncSnapshotHistory,
+  classifyEngineTarSyncHistory,
   classifyEngineSyncHistory,
   createAsyncEngineSyncLifecyclePersistenceEffects,
   createAsyncEngineSyncLifecycle,
@@ -48,6 +51,31 @@ describe('Engine Sync lifecycle persistence contract', () => {
       });
     },
   );
+
+  it('classifies Adapter evidence through one Sync lifecycle policy', () => {
+    expect(classifyEngineTarSyncHistory({
+      hasactivebootstrapreview: 1,
+      hasbootstrapevidence: 1,
+    })).toEqual({
+      classification: 'ACTIVE_REVIEW',
+      protected: true,
+    });
+    expect(classifyEngineSyncSnapshotHistory({
+      hasnewersuccessfulsnapshot: 1,
+      hasbootstrapevidence: 1,
+      hassuccessfulbootstrap: 1,
+    })).toEqual({
+      classification: 'SUCCESSFUL',
+      protected: true,
+    });
+    expect(classifyEngineSyncRunHistory({
+      hasbootstrapevidence: 1,
+      hasfailedbootstrap: 1,
+    })).toEqual({
+      classification: 'FAILED_RECOVERABLE',
+      protected: true,
+    });
+  });
 
   it('constructs the lifecycle facade from semantic persistence effects',
     async () => {

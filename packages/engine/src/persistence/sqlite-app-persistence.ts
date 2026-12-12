@@ -196,8 +196,9 @@ import type {
 } from './engine-identity-state.js';
 import {
   acquireEnginePolling,
-  classifyEngineSyncHistory,
-  engineSyncHistoryFact,
+  classifyEngineSyncRunHistory,
+  classifyEngineSyncSnapshotHistory,
+  classifyEngineTarSyncHistory,
   assertEnginePersistedPollingEvidence,
   assertEnginePollingEvidence,
   assertEngineReconciliationContributionEvidence,
@@ -4574,7 +4575,23 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
               ON sync_bootstrap_runs.sync_run_id = sync_runs.id
             WHERE sync_runs.trigger_id = candidate.id
               AND sync_bootstrap_runs.status = 'FAILED'
-          ) AS hasFailedBootstrap
+          ) AS hasFailedBootstrap,
+          EXISTS (
+            SELECT 1
+            FROM sync_runs
+            INNER JOIN sync_bootstrap_runs
+              ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+            WHERE sync_runs.trigger_id = candidate.id
+              AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
+          ) AS hasActiveBootstrapReview,
+          EXISTS (
+            SELECT 1
+            FROM sync_runs
+            INNER JOIN sync_bootstrap_runs
+              ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+            WHERE sync_runs.trigger_id = candidate.id
+              AND sync_bootstrap_runs.status = 'SUCCESS'
+          ) AS hasSuccessfulBootstrap
         FROM triggers AS candidate
         WHERE julianday(candidate.created_at) <= julianday(?)
       `).all(selection.cutoffAt, selection.cutoffAt) as Array<{
@@ -4585,27 +4602,14 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         hasSnapshot: number;
         hasBootstrapEvidence: number;
         hasFailedBootstrap: number;
+        hasActiveBootstrapReview: number;
+        hasSuccessfulBootstrap: number;
       }>;
       const candidates = candidateRows.map((candidate) => ({
         id: candidate.id,
         expired: candidate.expired,
         hasPendingDelivery: candidate.hasPendingDelivery,
-        syncHistory: classifyEngineSyncHistory({
-          current:
-            engineSyncHistoryFact(candidate, 'hasActiveRun') ||
-            engineSyncHistoryFact(candidate, 'hasSnapshot') ||
-            (
-              engineSyncHistoryFact(candidate, 'hasBootstrapEvidence') &&
-              !engineSyncHistoryFact(candidate, 'hasFailedBootstrap')
-            ),
-          failedRecoverable:
-            engineSyncHistoryFact(candidate, 'hasPendingDelivery') ||
-            engineSyncHistoryFact(candidate, 'hasFailedBootstrap'),
-          historical:
-            !engineSyncHistoryFact(candidate, 'hasActiveRun') &&
-            !engineSyncHistoryFact(candidate, 'hasSnapshot') &&
-            !engineSyncHistoryFact(candidate, 'hasBootstrapEvidence'),
-        }),
+        syncHistory: classifyEngineTarSyncHistory(candidate),
       }));
       const triggerIds = selectEngineTarRetentionIds(candidates);
       let deleted = 0;
@@ -4725,6 +4729,24 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           EXISTS (
             SELECT 1
             FROM sync_bootstrap_runs
+            WHERE (
+              sync_bootstrap_runs.source_polling_run_id = candidate.id
+              OR sync_bootstrap_runs.target_polling_run_id = candidate.id
+            )
+              AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
+          ) AS hasActiveBootstrapReview,
+          EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            WHERE (
+              sync_bootstrap_runs.source_polling_run_id = candidate.id
+              OR sync_bootstrap_runs.target_polling_run_id = candidate.id
+            )
+              AND sync_bootstrap_runs.status = 'SUCCESS'
+          ) AS hasSuccessfulBootstrap,
+          EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
             INNER JOIN sync_bootstrap_review_cases
               ON sync_bootstrap_review_cases.bootstrap_run_id =
                 sync_bootstrap_runs.id
@@ -4761,6 +4783,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         hasOpenReview: number;
         hasBootstrapEvidence: number;
         hasFailedBootstrap: number;
+        hasActiveBootstrapReview: number;
+        hasSuccessfulBootstrap: number;
         hasOpenBootstrapReview: number;
         hasActiveSchedule: number;
         hasDesiredProjectionReference: number;
@@ -4769,29 +4793,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         id: candidate.id,
         expired: candidate.expired,
         hasNewerSuccessfulSnapshot: candidate.hasNewerSuccessfulSnapshot,
-        syncHistory: classifyEngineSyncHistory({
-          current:
-            engineSyncHistoryFact(candidate, 'isRunning') ||
-            engineSyncHistoryFact(candidate, 'hasActiveRun') ||
-            engineSyncHistoryFact(candidate, 'hasActiveSchedule') ||
-            engineSyncHistoryFact(
-              candidate,
-              'hasDesiredProjectionReference',
-            ),
-          failedRecoverable:
-            engineSyncHistoryFact(candidate, 'hasPendingDelivery') ||
-            engineSyncHistoryFact(candidate, 'hasFailedBootstrap'),
-          historical:
-            engineSyncHistoryFact(
-              candidate,
-              'hasNewerSuccessfulSnapshot',
-            ),
-          activeReview:
-            engineSyncHistoryFact(candidate, 'hasOpenReview') ||
-            engineSyncHistoryFact(candidate, 'hasOpenBootstrapReview'),
-          activating:
-            engineSyncHistoryFact(candidate, 'hasBootstrapEvidence'),
-        }),
+        syncHistory: classifyEngineSyncSnapshotHistory(candidate),
       }));
       const pollingRunIds =
         selectEngineSyncSnapshotRetentionIds(snapshotCandidates);
@@ -4839,7 +4841,19 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
             FROM sync_bootstrap_runs
             WHERE sync_bootstrap_runs.sync_run_id = candidate.id
               AND sync_bootstrap_runs.status = 'FAILED'
-          ) AS hasFailedBootstrap
+          ) AS hasFailedBootstrap,
+          EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            WHERE sync_bootstrap_runs.sync_run_id = candidate.id
+              AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
+          ) AS hasActiveBootstrapReview,
+          EXISTS (
+            SELECT 1
+            FROM sync_bootstrap_runs
+            WHERE sync_bootstrap_runs.sync_run_id = candidate.id
+              AND sync_bootstrap_runs.status = 'SUCCESS'
+          ) AS hasSuccessfulBootstrap
         FROM sync_runs AS candidate
         WHERE candidate.completed_at IS NOT NULL
           AND julianday(candidate.completed_at) <= julianday(?)
@@ -4851,26 +4865,13 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         hasPendingDelivery: number;
         hasBootstrapEvidence: number;
         hasFailedBootstrap: number;
+        hasActiveBootstrapReview: number;
+        hasSuccessfulBootstrap: number;
       }>;
       const runCandidates = runCandidateRows.map((candidate) => ({
         id: candidate.id,
         expired: candidate.expired,
-        syncHistory: classifyEngineSyncHistory({
-          current:
-            engineSyncHistoryFact(candidate, 'hasActiveSchedule') ||
-            engineSyncHistoryFact(candidate, 'hasSnapshot'),
-          failedRecoverable:
-            engineSyncHistoryFact(candidate, 'hasPendingDelivery') ||
-            engineSyncHistoryFact(candidate, 'hasFailedBootstrap'),
-          activating:
-            engineSyncHistoryFact(candidate, 'hasBootstrapEvidence') &&
-            !engineSyncHistoryFact(candidate, 'hasFailedBootstrap'),
-          historical:
-            !engineSyncHistoryFact(candidate, 'hasActiveSchedule') &&
-            !engineSyncHistoryFact(candidate, 'hasSnapshot') &&
-            !engineSyncHistoryFact(candidate, 'hasPendingDelivery') &&
-            !engineSyncHistoryFact(candidate, 'hasBootstrapEvidence'),
-        }),
+        syncHistory: classifyEngineSyncRunHistory(candidate),
       }));
       const runIds = selectEngineSyncRunRetentionIds(runCandidates);
       let deletedRuns = 0;
