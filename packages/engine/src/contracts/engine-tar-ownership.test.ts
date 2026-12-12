@@ -4,6 +4,10 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import {
+  createAsyncEngineTar,
+  type EngineTarStorage,
+} from '../persistence/engine-tar.js';
 
 const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
 const repositoryRoot = path.resolve(packageRoot, '../..');
@@ -17,6 +21,46 @@ function sourceFiles(directory: string): string[] {
       ? [entryPath]
       : [];
   });
+}
+
+function recordingEngineTarStorage(calls: string[]): EngineTarStorage {
+  return {
+    loadTriggerStatus: () => undefined,
+    listPendingTriggers: () => [],
+    loadResult: () => undefined,
+    logTrigger: () => {
+      calls.push('logTrigger');
+      return true;
+    },
+    logAction: () => {
+      calls.push('logAction');
+      return 'action-1';
+    },
+    listPendingActions: () => [],
+    listActionStatuses: () => [],
+    claimAction: () => false,
+    loadAction: () => undefined,
+    recordDeliveryAttempt: () => {
+      calls.push('recordDeliveryAttempt');
+    },
+    logResult: () => {
+      calls.push('logResult');
+    },
+    updateActionFromOutcome: () => {
+      calls.push('updateActionFromOutcome');
+    },
+    updateActionStatus: () => {
+      calls.push('updateActionStatus');
+    },
+    claimTrigger: () => false,
+    updateTriggerStatus: () => {
+      calls.push('updateTriggerStatus');
+    },
+    isActionEligibleForDelivery: () => true,
+    updateDeliveryStatus: () => undefined,
+    completeTriggerProcessing: () => undefined,
+    claimWebhookDeduplication: () => true,
+  };
 }
 
 describe('Engine TAR ownership', () => {
@@ -41,6 +85,56 @@ describe('Engine TAR ownership', () => {
     );
     expect(persistenceContract).not.toContain('isDuplicate(');
     expect(persistenceContract).not.toContain('cacheEvent(');
+
+    const syncPersistenceContract = readFileSync(path.join(
+      packageRoot,
+      'src/contracts/sync-persistence.ts',
+    ), 'utf8');
+    expect(syncPersistenceContract).not.toContain(
+      'RECORD_SYNC_ACTION_SET',
+    );
+
+    const engineTar = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/engine-tar.ts',
+    ), 'utf8');
+    expect(engineTar).not.toContain('recordProcessedActionSetTar');
+    expect(engineTar).not.toContain('ProcessedActionSetTarPersistence');
+  });
+
+  it('requires shared TAR policy to own lifecycle ordering', async () => {
+    const calls: string[] = [];
+    const tar = createAsyncEngineTar({
+      transaction: (operation) =>
+        operation(recordingEngineTarStorage(calls)),
+    });
+
+    await tar.recordWorkerFailure({
+      transactionId: 'worker-failure-1',
+      workerName: 'processing',
+      message: 'worker stopped',
+    });
+
+    expect(calls).toEqual([
+      'logTrigger',
+      'logAction',
+      'logResult',
+      'updateActionStatus',
+      'updateTriggerStatus',
+    ]);
+
+    for (const relativePath of [
+      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-tar-repository.ts',
+      'src/persistence/remote-app-persistence.ts',
+      'src/persistence/remote-app-persistence-execution-contract.ts',
+      'src/persistence/mysql-app-persistence-execution.ts',
+      'src/persistence/postgres-app-persistence-execution.ts',
+    ]) {
+      assertNoComposedTarLifecycle(
+        path.join(packageRoot, relativePath),
+      );
+    }
   });
 
   it('prevents callers from composing the TAR lifecycle from storage primitives', () => {
@@ -79,6 +173,10 @@ describe('Engine TAR ownership', () => {
       /logActionSet\(/u,
       /markActionDeliveryExhausted\(/u,
       /ACTION_DELIVERY_ATTEMPTS_EXHAUSTED/u,
+      /PROCESSING_ATTEMPTS_EXHAUSTED/u,
+      /MAPPING_PERSISTENCE: retry was interrupted/u,
+      /AMBIGUOUS: Action Delivery was interrupted/u,
+      /_WORKER: FAILED/u,
       /acceptWebhookTrigger\(/u,
     ];
 

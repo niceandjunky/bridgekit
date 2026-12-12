@@ -205,15 +205,6 @@ interface ProcessedTriggerTarPersistence
   ): MaybePromise<void>;
 }
 
-interface ProcessedActionSetTarPersistence
-  extends TarActionPersistence {
-  updateTriggerStatus(
-    transactionId: string,
-    status: 'pending' | 'processing' | 'processed' | 'failed',
-    error?: string,
-  ): MaybePromise<void>;
-}
-
 export type EngineTarPersistenceEffects =
   & MaybeAsyncTarPersistenceEffects
   & {
@@ -845,17 +836,6 @@ export function persistActionSet(
   );
 }
 
-export function recordProcessedActionSetTar(
-  tar: ProcessedActionSetTarPersistence,
-  transactionId: string,
-  actions: readonly ActionDefinition[],
-): MaybePromise<void> {
-  return chain(
-    persistActionSet(tar, transactionId, actions),
-    () => tar.updateTriggerStatus(transactionId, 'processed'),
-  );
-}
-
 export function recordProcessedTriggerTar(
   tar: ProcessedTriggerTarPersistence,
   input: ProcessedTriggerTarInput,
@@ -876,12 +856,12 @@ export function recordProcessedTriggerTar(
         );
       }
       return chain(
-        recordProcessedActionSetTar(
+        persistActionSet(
           tar,
           input.transactionId,
           input.actions,
         ),
-        () => undefined,
+        () => tar.updateTriggerStatus(input.transactionId, 'processed'),
       );
     },
   );

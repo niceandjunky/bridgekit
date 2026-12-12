@@ -162,7 +162,6 @@ import type {
 import {
   completeProcessedTrigger,
   createEngineTarPersistenceEffects,
-  recordProcessedActionSetTar,
   recordProcessedTriggerTar,
   registerAsyncEngineTar,
   registerSyncEngineTar,
@@ -3097,19 +3096,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         'MAPPING',
         `${command.entityId}:${command.systemId}:${command.externalId}`,
         'MAPPED',
-      );
-    }
-    if (command.kind === 'RECORD_SYNC_ACTION_SET') {
-      recordProcessedActionSetTar(
-        this.#persistence.tar,
-        command.transactionId,
-        command.actions,
-      );
-      return this.genericResult(
-        command.kind,
-        'ACTION_SET',
-        command.transactionId,
-        `RECORDED_${command.actions.length}`,
       );
     }
     throw new Error(`Unsupported Sync persistence command ${command.kind}`);
