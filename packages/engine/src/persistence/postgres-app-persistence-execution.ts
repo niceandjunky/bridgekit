@@ -76,12 +76,18 @@ export function createPostgresAppPersistenceExecution(
       await database.execute('SELECT pg_advisory_xact_lock(70102, 24024)');
     },
 
+    syncLifecycle: {
+      execute(host, operation, parameters = []) {
+        return postgresSyncExecute(
+          host,
+          resolveRemoteSyncStatement(operation, parameters),
+          parameters,
+        );
+      },
+    },
+
     executeSync(host, operation, parameters = []) {
-      return postgresSyncExecute(
-        host,
-        resolveRemoteSyncStatement(operation, parameters),
-        parameters,
-      );
+      return this.syncLifecycle.execute(host, operation, parameters);
     },
 
     deleteExpiredSyncRecords(host, selection) {

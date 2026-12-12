@@ -614,6 +614,16 @@ export type SyncEngineSyncLifecycle =
 export type AsyncEngineSyncLifecycle =
   AsyncPersistenceModule<SyncEngineSyncLifecycle>;
 
+export type SyncEngineSyncLifecyclePersistenceEffects = Pick<
+  SyncPersistenceModule,
+  EngineSyncLifecycleMethod
+>;
+
+export type AsyncEngineSyncLifecyclePersistenceEffects = Pick<
+  AsyncPersistenceModule<SyncPersistenceModule>,
+  EngineSyncLifecycleMethod
+>;
+
 export interface SyncEngineSyncLifecycleAdapter {
   module(): SyncPersistenceModule;
 }
@@ -622,6 +632,30 @@ export interface AsyncEngineSyncLifecycleAdapter {
   module(): AsyncPersistenceModule<SyncPersistenceModule>;
 }
 
+export type SyncEngineSyncLifecycleEffectsAdapter =
+  | SyncEngineSyncLifecyclePersistenceEffects
+  | {
+      readonly effects:
+        | SyncEngineSyncLifecyclePersistenceEffects
+        | (() => SyncEngineSyncLifecyclePersistenceEffects);
+    };
+
+export type AsyncEngineSyncLifecycleEffectsAdapter =
+  | AsyncEngineSyncLifecyclePersistenceEffects
+  | {
+      readonly effects:
+        | AsyncEngineSyncLifecyclePersistenceEffects
+        | (() => AsyncEngineSyncLifecyclePersistenceEffects);
+    };
+
+type SyncEngineSyncLifecycleRegistrationAdapter =
+  | SyncEngineSyncLifecycleAdapter
+  | SyncEngineSyncLifecycleEffectsAdapter;
+
+type AsyncEngineSyncLifecycleRegistrationAdapter =
+  | AsyncEngineSyncLifecycleAdapter
+  | AsyncEngineSyncLifecycleEffectsAdapter;
+
 const ENGINE_SYNC_LIFECYCLE_REGISTRATION = Symbol.for(
   '@niceandjunky/bridgekit/engine-sync-lifecycle-registration',
 );
@@ -629,11 +663,11 @@ const ENGINE_SYNC_LIFECYCLE_REGISTRATION = Symbol.for(
 type EngineSyncLifecycleRegistration =
   | {
       readonly kind: 'sync';
-      readonly adapter: SyncEngineSyncLifecycleAdapter;
+      readonly adapter: SyncEngineSyncLifecycleRegistrationAdapter;
     }
   | {
       readonly kind: 'async';
-      readonly adapter: AsyncEngineSyncLifecycleAdapter;
+      readonly adapter: AsyncEngineSyncLifecycleRegistrationAdapter;
     };
 
 type EngineSyncLifecycleRegisteredHost = {
@@ -642,14 +676,14 @@ type EngineSyncLifecycleRegisteredHost = {
 
 export function registerSyncEngineSyncLifecycle(
   host: object,
-  adapter: SyncEngineSyncLifecycleAdapter,
+  adapter: SyncEngineSyncLifecycleRegistrationAdapter,
 ): void {
   registerEngineSyncLifecycle(host, { kind: 'sync', adapter });
 }
 
 export function registerAsyncEngineSyncLifecycle(
   host: object,
-  adapter: AsyncEngineSyncLifecycleAdapter,
+  adapter: AsyncEngineSyncLifecycleRegistrationAdapter,
 ): void {
   registerEngineSyncLifecycle(host, { kind: 'async', adapter });
 }
@@ -675,15 +709,19 @@ export function getAsyncEngineSyncLifecycle(
 }
 
 export function createSyncEngineSyncLifecycle(
-  adapter: SyncEngineSyncLifecycleAdapter,
+  adapter: SyncEngineSyncLifecycleRegistrationAdapter,
 ): SyncEngineSyncLifecycle {
-  return selectEngineSyncLifecycleMethods(adapter.module());
+  return selectEngineSyncLifecycleMethods(
+    syncEngineSyncLifecycleEffects(adapter),
+  );
 }
 
 export function createAsyncEngineSyncLifecycle(
-  adapter: AsyncEngineSyncLifecycleAdapter,
+  adapter: AsyncEngineSyncLifecycleRegistrationAdapter,
 ): AsyncEngineSyncLifecycle {
-  return selectEngineSyncLifecycleMethods(adapter.module());
+  return selectEngineSyncLifecycleMethods(
+    asyncEngineSyncLifecycleEffects(adapter),
+  );
 }
 
 function selectEngineSyncLifecycleMethods<
@@ -704,6 +742,30 @@ function selectEngineSyncLifecycleMethods<
       return [method, operation.bind(module)];
     }),
   ) as Pick<Module, EngineSyncLifecycleMethod>;
+}
+
+function syncEngineSyncLifecycleEffects(
+  adapter: SyncEngineSyncLifecycleRegistrationAdapter,
+): SyncEngineSyncLifecyclePersistenceEffects {
+  if ('module' in adapter) {
+    return selectEngineSyncLifecycleMethods(adapter.module());
+  }
+  if (!('effects' in adapter)) return adapter;
+  return typeof adapter.effects === 'function'
+    ? adapter.effects()
+    : adapter.effects;
+}
+
+function asyncEngineSyncLifecycleEffects(
+  adapter: AsyncEngineSyncLifecycleRegistrationAdapter,
+): AsyncEngineSyncLifecyclePersistenceEffects {
+  if ('module' in adapter) {
+    return selectEngineSyncLifecycleMethods(adapter.module());
+  }
+  if (!('effects' in adapter)) return adapter;
+  return typeof adapter.effects === 'function'
+    ? adapter.effects()
+    : adapter.effects;
 }
 
 function registerEngineSyncLifecycle(

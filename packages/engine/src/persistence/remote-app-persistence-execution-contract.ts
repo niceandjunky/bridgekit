@@ -185,6 +185,14 @@ export interface RemoteAppPersistenceIdentityPersistenceEffects {
   ): Promise<void>;
 }
 
+export interface RemoteAppPersistenceSyncLifecycleEffects {
+  execute<Row extends Record<string, unknown> = Record<string, unknown>>(
+    host: RemoteAppPersistenceExecutionHost,
+    operation: RemoteSyncPersistenceStatement,
+    parameters?: readonly unknown[],
+  ): Promise<{ rows: Row[]; affectedRows: number }>;
+}
+
 export interface RemoteAppPersistenceExecution
   extends RemoteAppPersistenceTarPersistenceEffects,
     RemoteAppPersistenceIdentityPersistenceEffects {
@@ -219,6 +227,7 @@ export interface RemoteAppPersistenceExecution
   releaseMigrationLock?(
     database: AsyncEntityPersistenceDatabase,
   ): Promise<void>;
+  readonly syncLifecycle: RemoteAppPersistenceSyncLifecycleEffects;
   executeSync<Row extends Record<string, unknown> = Record<string, unknown>>(
     host: RemoteAppPersistenceExecutionHost,
     operation: RemoteSyncPersistenceStatement,

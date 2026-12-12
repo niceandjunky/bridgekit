@@ -5,6 +5,7 @@ import {
   createAsyncEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';
 import {
+  createAsyncEngineSyncLifecycle,
   getAsyncEngineSyncLifecycle,
 } from '../../src/persistence/engine-sync-lifecycle.js';
 import {
@@ -19,6 +20,33 @@ import {
 } from '../support/live-app-database.js';
 
 describe('Engine Sync lifecycle persistence contract', () => {
+  it('constructs the lifecycle facade from semantic persistence effects',
+    async () => {
+      const sqlite = allAppDatabaseCases().find(({ driver }) =>
+        driver === 'sqlite'
+      );
+      if (sqlite === undefined) {
+        throw new Error('SQLite Sync contract fixture was not configured');
+      }
+      const persistence = await openTestAppPersistence(sqlite);
+      try {
+        const lifecycle = createAsyncEngineSyncLifecycle({
+          effects: persistence.sync,
+        });
+
+        await expect(lifecycle.requestManualSyncRun({
+          processName: 'missing-effects-schedule',
+        })).resolves.toEqual({
+          accepted: false,
+          status: 'REJECTED',
+          processName: 'missing-effects-schedule',
+          reason: 'SCHEDULE_NOT_REGISTERED',
+        });
+      } finally {
+        await persistence.close();
+      }
+    });
+
   it.each(allAppDatabaseCases())(
     'preserves schedule, occurrence, revision, and Bootstrap policy on $driver',
     async (testCase) => {

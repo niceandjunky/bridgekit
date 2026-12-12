@@ -92,7 +92,7 @@ abstract class RemotePersistenceOperations {
       ),
     });
     registerAsyncEngineSyncLifecycle(this, {
-      module: () => this.sync,
+      effects: () => this.sync,
     });
     registerAsyncEngineRetention(this, {
       deleteExpiredRecords: (selection) =>

@@ -51,7 +51,7 @@ export function createRemoteSyncPersistenceDatabase(
           'Remote Sync persistence requires a semantic Dialect operation',
         );
       }
-      return execution.executeSync<Row>(host, operation, parameters);
+      return execution.syncLifecycle.execute<Row>(host, operation, parameters);
     },
     transaction: (operation) => host.transaction((database) =>
       operation(createRemoteSyncPersistenceDatabase(execution, {

@@ -3321,7 +3321,7 @@ implements AsyncAppPersistenceTransaction {
       effects: this.engineIdentityPersistenceEffects(),
     });
     registerAsyncEngineSyncLifecycle(this, {
-      module: () => this.sync,
+      effects: this.sync,
     });
     registerAsyncEngineRetention(this, {
       deleteExpiredRecords: (selection) =>
@@ -4200,7 +4200,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       syncContributions,
     );
     registerSyncEngineSyncLifecycle(this, {
-      module: () => this.sync,
+      effects: this.sync,
     });
     registerSyncEngineRetention(this, {
       deleteExpiredRecords: (selection) =>
