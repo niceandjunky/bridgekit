@@ -13,8 +13,8 @@ import type {
   StoredResult,
 } from './app-persistence-contract.js';
 import type {
-  ArchiveMappingByExternalIdInput,
-  ArchiveMappingInput,
+  AsyncEngineIdentityState,
+  AsyncEngineMappingPersistenceEffects,
   EngineCanonicalIdentityCandidate,
   EngineDesiredProjectionState,
   EngineMappedTargetCandidate,
@@ -22,7 +22,6 @@ import type {
   LoadMappedTargetStateInput,
   PersistDeliveredProjectionInput,
   PersistDesiredProjectionInput,
-  ReplaceMappingInput,
   ResolveCanonicalIdentityInput,
   ResolveTargetMappingInput,
 } from './engine-identity-state.js';
@@ -57,6 +56,7 @@ export interface RemoteAppPersistenceExecutionHost {
 
 export interface RemoteSyncPersistenceDatabase
   extends AsyncEntityPersistenceDatabase {
+  readonly identity: AsyncEngineIdentityState;
   transaction<Result>(
     operation: (
       database: RemoteSyncPersistenceDatabase,
@@ -168,18 +168,9 @@ export interface RemoteAppPersistenceIdentityPersistenceEffects {
     host: RemoteAppPersistenceExecutionHost,
     input: LoadMappedTargetStateInput,
   ): Promise<readonly EngineMappedTargetCandidate[]>;
-  replaceMapping(
+  mappingPersistence(
     host: RemoteAppPersistenceExecutionHost,
-    input: ReplaceMappingInput,
-  ): Promise<void>;
-  archiveMapping(
-    host: RemoteAppPersistenceExecutionHost,
-    input: ArchiveMappingInput,
-  ): Promise<void>;
-  archiveMappingByExternalId(
-    host: RemoteAppPersistenceExecutionHost,
-    input: ArchiveMappingByExternalIdInput,
-  ): Promise<void>;
+  ): AsyncEngineMappingPersistenceEffects;
   persistDeliveredProjection(
     host: RemoteAppPersistenceExecutionHost,
     input: PersistDeliveredProjectionInput,

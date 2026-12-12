@@ -241,6 +241,59 @@ function timestampValue(value: string | Date): number {
 }
 
 describe('Engine Identity State persistence contract', () => {
+  it.each(allAppDatabaseCases())(
+    'routes direct and transaction-bound APP Identity mutations on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      const internalId = `contract-${randomUUID()}`;
+
+      try {
+        await fixture.persistence.replaceMapping(
+          fixture.entityId,
+          internalId,
+          fixture.targetSystemId,
+          'external-direct',
+        );
+        await expect(fixture.persistence.resolveMapping(
+          fixture.entityId,
+          internalId,
+          fixture.targetSystemId,
+        )).resolves.toBe('external-direct');
+
+        await expect(fixture.persistence.transaction(async (transaction) => {
+          await transaction.replaceMapping(
+            fixture.entityId,
+            internalId,
+            fixture.targetSystemId,
+            'external-rolled-back',
+          );
+          throw new Error('rollback identity mutation');
+        })).rejects.toThrow('rollback identity mutation');
+
+        await expect(fixture.persistence.resolveMapping(
+          fixture.entityId,
+          internalId,
+          fixture.targetSystemId,
+        )).resolves.toBe('external-direct');
+
+        await fixture.persistence.transaction(async (transaction) => {
+          await transaction.archiveMapping(
+            fixture.entityId,
+            internalId,
+            fixture.targetSystemId,
+          );
+        });
+        await expect(fixture.persistence.resolveMapping(
+          fixture.entityId,
+          internalId,
+          fixture.targetSystemId,
+        )).resolves.toBeUndefined();
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
   it('archives conflicts before reactivating an exact mapping', () => {
     const events: string[] = [];
     const effects: SyncEngineMappingPersistenceEffects = {
@@ -306,11 +359,18 @@ describe('Engine Identity State persistence contract', () => {
         loadCanonicalIdentityCandidates: () => [],
         loadTargetMappingCandidates: () => [],
         loadMappedTargetCandidates: () => [],
-        replaceMapping: (input) => {
-          persistedMappings.push(input);
+        mappingPersistence: {
+          mode: 'sync',
+          transaction: (operation) => operation({
+            loadActiveMappings: () => [],
+            archiveMappings: () => undefined,
+            loadInactiveMapping: () => undefined,
+            reactivateMapping: () => undefined,
+            insertMapping: (input) => {
+              persistedMappings.push(input);
+            },
+          }),
         },
-        archiveMapping: () => undefined,
-        archiveMappingByExternalId: () => undefined,
         persistDeliveredProjection: (input) => {
           deliveredWrites.push(input);
         },
@@ -390,9 +450,16 @@ describe('Engine Identity State persistence contract', () => {
         loadCanonicalIdentityCandidates: () => [],
         loadTargetMappingCandidates: () => [],
         loadMappedTargetCandidates: () => [],
-        replaceMapping: () => undefined,
-        archiveMapping: () => undefined,
-        archiveMappingByExternalId: () => undefined,
+        mappingPersistence: {
+          mode: 'sync',
+          transaction: (operation) => operation({
+            loadActiveMappings: () => [],
+            archiveMappings: () => undefined,
+            loadInactiveMapping: () => undefined,
+            reactivateMapping: () => undefined,
+            insertMapping: () => undefined,
+          }),
+        },
         persistDeliveredProjection: () => undefined,
         loadDesiredProjectionState: () => undefined,
         persistDesiredProjection: () => undefined,

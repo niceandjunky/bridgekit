@@ -32,8 +32,6 @@ import {
   migratePostgresAppSchemaInTransaction,
 } from './migrations/postgres-schema.js';
 import {
-  executeEngineMappingArchival,
-  executeEngineMappingReplacement,
   type AsyncEngineMappingPersistenceEffects,
   type EngineMappingState,
 } from './engine-identity-state.js';
@@ -457,14 +455,8 @@ export function createPostgresAppPersistenceExecution(
       }));
     },
 
-    async replaceMapping(
-      host,
-      input,
-    ) {
-      await executeEngineMappingReplacement(
-        input,
-        postgresMappingPersistenceEffects(host),
-      );
+    mappingPersistence(host) {
+      return postgresMappingPersistenceEffects(host);
     },
 
     async persistDeliveredProjection(
@@ -570,26 +562,6 @@ export function createPostgresAppPersistenceExecution(
         input.sourceVersion ?? null,
         input.desireGeneration,
       ]);
-    },
-
-    async archiveMapping(
-      host,
-      input,
-    ) {
-      await executeEngineMappingArchival(
-        input,
-        postgresMappingPersistenceEffects(host),
-      );
-    },
-
-    async archiveMappingByExternalId(
-      host,
-      input,
-    ) {
-      await executeEngineMappingArchival(
-        input,
-        postgresMappingPersistenceEffects(host),
-      );
     },
 
     async deleteExpiredRecords(host, selection) {

@@ -15,10 +15,7 @@ import {
   type AppIdentifier,
 } from '../contracts/app-client.js';
 import {
-  getAsyncEngineIdentityState,
-  getSyncEngineIdentityState,
-  hasAsyncEngineIdentityState,
-  hasSyncEngineIdentityState,
+  getEngineIdentityState,
 } from '../persistence/engine-identity-state.js';
 
 export {
@@ -332,73 +329,7 @@ function identityState(
     | AsyncAppPersistence
     | AsyncAppPersistenceTransaction,
 ) {
-  if ('prepare' in persistence && hasSyncEngineIdentityState(persistence)) {
-    return getSyncEngineIdentityState(persistence);
-  }
-  if (!('prepare' in persistence) &&
-    hasAsyncEngineIdentityState(persistence)) {
-    return getAsyncEngineIdentityState(persistence);
-  }
-  return {
-    resolveCanonicalIdentity: (input: {
-      entityId: string;
-      systemId: string;
-      externalId: string;
-    }) => persistence.resolveCanonicalIdentity(
-      input.entityId,
-      input.systemId,
-      input.externalId,
-    ),
-    resolveTargetMapping: (input: {
-      entityId: string;
-      internalId: string;
-      targetSystemId: string;
-    }) => persistence.resolveMapping(
-      input.entityId,
-      input.internalId,
-      input.targetSystemId,
-    ),
-    replaceMapping: (input: {
-      entityId: string;
-      internalId: string;
-      systemId: string;
-      externalId: string;
-    }) => persistence.replaceMapping(
-      input.entityId,
-      input.internalId,
-      input.systemId,
-      input.externalId,
-    ),
-    archiveMapping: (input: {
-      entityId: string;
-      internalId: string;
-      systemId: string;
-    }) => persistence.archiveMapping(
-      input.entityId,
-      input.internalId,
-      input.systemId,
-    ),
-    archiveMappingByExternalId: (input: {
-      entityId: string;
-      systemId: string;
-      externalId: string;
-    }) => persistence.archiveMappingByExternalId(
-      input.entityId,
-      input.systemId,
-      input.externalId,
-    ),
-    recordDeliveredProjection: (input: {
-      entityId: string;
-      internalId: string;
-      targetSystemId: string;
-      projection: Readonly<Record<string, unknown>>;
-    }) => persistence.updateDeliveredProjection(
-      input.entityId,
-      input.internalId,
-      input.targetSystemId,
-      input.projection,
-    ),
-  };
+  return getEngineIdentityState(persistence);
 }
 
 export class MockAppClient implements AppClient {

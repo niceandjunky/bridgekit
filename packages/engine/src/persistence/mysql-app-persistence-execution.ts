@@ -32,8 +32,6 @@ import {
   migrateMysqlAppSchemaInTransaction,
 } from './migrations/mysql-schema.js';
 import {
-  executeEngineMappingArchival,
-  executeEngineMappingReplacement,
   type AsyncEngineMappingPersistenceEffects,
   type EngineMappingState,
 } from './engine-identity-state.js';
@@ -531,14 +529,8 @@ export function createMysqlAppPersistenceExecution(
       }));
     },
 
-    async replaceMapping(
-      host,
-      input,
-    ) {
-      await executeEngineMappingReplacement(
-        input,
-        mysqlMappingPersistenceEffects(host),
-      );
+    mappingPersistence(host) {
+      return mysqlMappingPersistenceEffects(host);
     },
 
     async persistDeliveredProjection(
@@ -655,26 +647,6 @@ export function createMysqlAppPersistenceExecution(
         input.sourceVersion ?? null,
         input.desireGeneration,
       ]);
-    },
-
-    async archiveMapping(
-      host,
-      input,
-    ) {
-      await executeEngineMappingArchival(
-        input,
-        mysqlMappingPersistenceEffects(host),
-      );
-    },
-
-    async archiveMappingByExternalId(
-      host,
-      input,
-    ) {
-      await executeEngineMappingArchival(
-        input,
-        mysqlMappingPersistenceEffects(host),
-      );
     },
 
     async deleteExpiredRecords(host, selection) {
