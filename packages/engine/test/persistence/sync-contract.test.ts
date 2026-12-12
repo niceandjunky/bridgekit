@@ -33,6 +33,9 @@ const databaseCases = allAppDatabaseCases().map((testCase) =>
 
 if (liveAppDatabaseCases().length === 0) {
   process.stderr.write(`${liveAppDatabaseUnavailableMessage()}\n`);
+  describe('live Sync contract', () => {
+    it.skip('UNCONFIGURED: requires a configured server database', () => {});
+  });
 }
 
 describe.each(databaseCases)(
