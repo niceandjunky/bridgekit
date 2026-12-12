@@ -108,7 +108,7 @@ export interface DeliveryAttemptRecord {
   };
 }
 
-export interface TarPersistence {
+export interface TarPersistenceEffects {
   loadTriggerStatus(
     transactionId: string,
   ): 'pending' | 'processing' | 'processed' | 'failed' | undefined;
@@ -162,6 +162,8 @@ export interface TarPersistence {
     error?: string,
   ): void;
 }
+
+export type TarPersistence = TarPersistenceEffects;
 
 export interface PersistenceRunResult {
   changes: number;

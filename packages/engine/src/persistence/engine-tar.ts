@@ -7,7 +7,7 @@ import {
   type AsyncAppPersistenceTransaction,
   type ActionDefinition,
   type PendingAction,
-  type TarPersistence,
+  type TarPersistenceEffects,
 } from './app-persistence-contract.js';
 import { validateActionDependencies } from '../contracts/action-dependency.js';
 import type { ActionOperation } from '../contracts/action-operation.js';
@@ -156,28 +156,14 @@ export interface WebhookEngineTar {
 }
 
 type MaybePromise<Result> = Result | Promise<Result>;
-type EngineTarMethodNames =
-  | 'claimAction'
-  | 'claimTrigger'
-  | 'loadTriggerStatus'
-  | 'listPendingTriggers'
-  | 'listPendingActions'
-  | 'loadAction'
-  | 'loadResult'
-  | 'logAction'
-  | 'logTrigger'
-  | 'logResult'
-  | 'recordDeliveryAttempt'
-  | 'updateActionStatus'
-  | 'updateTriggerStatus';
-
 type MaybeAsyncMethod<Method> = Method extends
   (...parameters: infer Parameters) => infer Result
   ? (...parameters: Parameters) => MaybePromise<Awaited<Result>>
   : never;
 
-type EngineTarPersistence = {
-  [Method in EngineTarMethodNames]: MaybeAsyncMethod<TarPersistence[Method]>;
+type MaybeAsyncTarPersistenceEffects = {
+  [Method in keyof TarPersistenceEffects]:
+    MaybeAsyncMethod<TarPersistenceEffects[Method]>;
 };
 
 export interface TarActionPersistence {
@@ -227,18 +213,108 @@ interface ProcessedActionSetTarPersistence
   ): MaybePromise<void>;
 }
 
-export interface EngineTarStorage {
-  readonly tar: EngineTarPersistence;
-  isActionEligibleForDelivery(actionId: string): MaybePromise<boolean>;
-  updateDeliveryStatus(transactionId: string): MaybePromise<void>;
-  completeTriggerProcessing(
-    input: CompleteSyncTriggerProcessingInput,
-  ): MaybePromise<void>;
-  claimWebhookDeduplication(
-    sourceSystem: string,
-    sourceId: string,
-    expiresBefore: string,
-  ): MaybePromise<boolean>;
+export type EngineTarPersistenceEffects =
+  & MaybeAsyncTarPersistenceEffects
+  & {
+    isActionEligibleForDelivery(actionId: string): MaybePromise<boolean>;
+    updateDeliveryStatus(transactionId: string): MaybePromise<void>;
+    completeTriggerProcessing(
+      input: CompleteSyncTriggerProcessingInput,
+    ): MaybePromise<void>;
+    claimWebhookDeduplication(
+      sourceSystem: string,
+      sourceId: string,
+      expiresBefore: string,
+    ): MaybePromise<boolean>;
+  };
+
+export type EngineTarStorage = EngineTarPersistenceEffects;
+
+export function createEngineTarPersistenceEffects(
+  tar: MaybeAsyncTarPersistenceEffects,
+  effects: Omit<
+    EngineTarPersistenceEffects,
+    keyof MaybeAsyncTarPersistenceEffects
+  >,
+): EngineTarPersistenceEffects {
+  return {
+    loadTriggerStatus: (transactionId) =>
+      tar.loadTriggerStatus(transactionId),
+    listPendingTriggers: (staleBefore, limit) =>
+      tar.listPendingTriggers(staleBefore, limit),
+    loadResult: (transactionId, actionIndex) =>
+      tar.loadResult(transactionId, actionIndex),
+    logTrigger: (
+      transactionId,
+      sourceSystem,
+      eventType,
+      sourceId,
+      rawPayload,
+    ) => tar.logTrigger(
+      transactionId,
+      sourceSystem,
+      eventType,
+      sourceId,
+      rawPayload,
+    ),
+    logAction: (
+      transactionId,
+      actionIndex,
+      targetSystem,
+      transformedPayload,
+      operation,
+      targetId,
+      mappingIntent,
+      dependencyActionIndexes,
+    ) => tar.logAction(
+      transactionId,
+      actionIndex,
+      targetSystem,
+      transformedPayload,
+      operation,
+      targetId,
+      mappingIntent,
+      dependencyActionIndexes,
+    ),
+    listPendingActions: (staleBefore, limit) =>
+      tar.listPendingActions(staleBefore, limit),
+    claimAction: (actionId, staleBefore) =>
+      tar.claimAction(actionId, staleBefore),
+    loadAction: (actionId) => tar.loadAction(actionId),
+    recordDeliveryAttempt: (record) =>
+      tar.recordDeliveryAttempt(record),
+    logResult: (
+      transactionId,
+      actionIndex,
+      httpStatus,
+      responsePayload,
+      status,
+      message,
+    ) => tar.logResult(
+      transactionId,
+      actionIndex,
+      httpStatus,
+      responsePayload,
+      status,
+      message,
+    ),
+    updateActionStatus: (
+      transactionId,
+      actionIndex,
+      status,
+      error,
+    ) => tar.updateActionStatus(
+      transactionId,
+      actionIndex,
+      status,
+      error,
+    ),
+    claimTrigger: (transactionId, staleBefore) =>
+      tar.claimTrigger(transactionId, staleBefore),
+    updateTriggerStatus: (transactionId, status, error) =>
+      tar.updateTriggerStatus(transactionId, status, error),
+    ...effects,
+  };
 }
 
 export interface SyncEngineTarAdapter {
@@ -429,7 +505,7 @@ function acceptWebhook(
       )),
     (claimed) => claimed
       ? chain(
-          storage.tar.logTrigger(
+          storage.logTrigger(
             input.transactionId,
             input.sourceSystem,
             input.eventType,
@@ -455,11 +531,11 @@ function claimTriggers(
   input: ClaimTriggersInput,
 ): MaybePromise<ClaimedTrigger[]> {
   return chain(
-    storage.tar.listPendingTriggers(input.staleBefore, input.limit),
+    storage.listPendingTriggers(input.staleBefore, input.limit),
     (triggers) => series(triggers, (trigger) => {
       if (trigger.processing_attempts >= input.maxAttempts) {
         return chain(
-          storage.tar.updateTriggerStatus(
+          storage.updateTriggerStatus(
             trigger.id,
             'failed',
             'PROCESSING_ATTEMPTS_EXHAUSTED',
@@ -468,7 +544,7 @@ function claimTriggers(
         );
       }
       return chain(
-        storage.tar.claimTrigger(trigger.id, input.staleBefore),
+        storage.claimTrigger(trigger.id, input.staleBefore),
         (claimed) => {
           if (!claimed) return undefined;
           try {
@@ -502,7 +578,7 @@ function completeTrigger(
   input: CompleteTriggerInput,
 ): MaybePromise<void> {
   return chain(
-    storage.tar.loadTriggerStatus(input.transactionId),
+    storage.loadTriggerStatus(input.transactionId),
     (status) => {
       if (status !== 'processing') {
         throw invalidTransition(
@@ -520,12 +596,12 @@ function completeTrigger(
           });
         }
         return recordProcessedActionSetTar(
-          storage.tar,
+          storage,
           input.transactionId,
           input.actions,
         );
       }
-      return storage.tar.updateTriggerStatus(
+      return storage.updateTriggerStatus(
         input.transactionId,
         input.outcome === 'RETRY' ? 'pending' : 'failed',
         input.error,
@@ -585,10 +661,10 @@ function claimActions(
                 );
               }
               return chain(
-                storage.tar.claimAction(candidate.id, input.staleBefore),
+                storage.claimAction(candidate.id, input.staleBefore),
                 (claimed) => claimed
                   ? chain(
-                      storage.tar.loadAction(candidate.id),
+                      storage.loadAction(candidate.id),
                       (action) => action === undefined
                         ? undefined
                         : toClaimedAction(action),
@@ -612,7 +688,7 @@ function claimActions(
   };
   const scan = (): MaybePromise<ClaimedActionBatch> => {
     while (true) {
-      const candidates = storage.tar.listPendingActions(
+      const candidates = storage.listPendingActions(
         input.staleBefore,
         input.limit + scannedActionIds.size,
       );
@@ -700,7 +776,7 @@ function exhaustActionDelivery(
 ): MaybePromise<void> {
   const message = 'ACTION_DELIVERY_ATTEMPTS_EXHAUSTED';
   return chain(
-    storage.tar.logResult(
+    storage.logResult(
       action.transaction_id,
       action.action_index,
       action.delivery_http_status,
@@ -708,7 +784,7 @@ function exhaustActionDelivery(
       'FAILED',
       message,
     ),
-    () => storage.tar.updateActionStatus(
+    () => storage.updateActionStatus(
       action.transaction_id,
       action.action_index,
       'FAILED',
@@ -722,7 +798,7 @@ function recordWorkerFailure(
   input: RecordWorkerFailureInput,
 ): MaybePromise<void> {
   return chain(
-    storage.tar.logTrigger(
+    storage.logTrigger(
       input.transactionId,
       'bridgekit',
       `${input.workerName}-worker-failed`,
@@ -737,14 +813,14 @@ function recordWorkerFailure(
         );
       }
       return chain(
-        storage.tar.logAction(
+        storage.logAction(
           input.transactionId,
           0,
           'core-worker-status',
           null,
         ),
         () => chain(
-          storage.tar.logResult(
+          storage.logResult(
             input.transactionId,
             0,
             null,
@@ -753,12 +829,12 @@ function recordWorkerFailure(
             `${input.workerName.toUpperCase()}_WORKER: FAILED`,
           ),
           () => chain(
-            storage.tar.updateActionStatus(
+            storage.updateActionStatus(
               input.transactionId,
               0,
               'FAILED',
             ),
-            () => storage.tar.updateTriggerStatus(
+            () => storage.updateTriggerStatus(
               input.transactionId,
               'processed',
             ),
@@ -781,7 +857,7 @@ function recordActionOutcome(
     ? `ACTION_DELIVERY_ATTEMPTS_EXHAUSTED: ${input.message ?? 'retryable Action outcome'}`
     : input.message;
   return chain(
-    storage.tar.loadAction(input.action.actionId),
+    storage.loadAction(input.action.actionId),
     (current) => {
       if (
         current === undefined
@@ -794,7 +870,7 @@ function recordActionOutcome(
         );
       }
       return chain(
-        storage.tar.recordDeliveryAttempt(actionOutcomeRecord({
+        storage.recordDeliveryAttempt(actionOutcomeRecord({
           ...input,
           outcome,
           message,
@@ -802,7 +878,7 @@ function recordActionOutcome(
         () => chain(
           storage.updateDeliveryStatus(input.action.transactionId),
           () => chain(
-            storage.tar.loadResult(
+            storage.loadResult(
               input.action.transactionId,
               input.action.actionIndex,
             ),
@@ -865,7 +941,7 @@ function actionOutcomeRecord(
 
 function recordedActionOutcome(
   input: RecordActionOutcomeInput,
-  result: Awaited<ReturnType<TarPersistence['loadResult']>>,
+  result: Awaited<ReturnType<TarPersistenceEffects['loadResult']>>,
 ): RecordedActionOutcome {
   if (result === undefined) {
     throw new Error('Action outcome did not persist a Result');
