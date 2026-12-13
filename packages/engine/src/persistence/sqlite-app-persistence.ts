@@ -8142,6 +8142,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           ).map((reviewCase) => ({
             outcome: reviewCase.outcome,
             state: reviewCase.state,
+            snapshotStatus: 'CURRENT',
             approvalValid: reviewCase.approvalValid,
             sourcePollingRunId: reviewCase.sourcePollingRunId,
             targetPollingRunId: reviewCase.targetPollingRunId,

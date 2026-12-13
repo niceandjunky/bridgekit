@@ -2515,6 +2515,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         ).map((reviewCase) => ({
           outcome: reviewCase.outcome,
           state: reviewCase.state,
+          snapshotStatus: 'CURRENT',
           approvalValid: reviewCase.approvalValid,
           sourcePollingRunId: reviewCase.sourcePollingRunId,
           targetPollingRunId: reviewCase.targetPollingRunId,

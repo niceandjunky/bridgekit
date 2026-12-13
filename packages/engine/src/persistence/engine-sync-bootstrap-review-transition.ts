@@ -438,7 +438,7 @@ export function resolveEngineSyncBootstrapReviewPhase(input: {
   readonly reviewCases: readonly {
     readonly outcome: SyncBootstrapOutcome | null;
     readonly state: 'OPEN' | 'RESOLVED';
-    readonly snapshotStatus?: 'CURRENT' | 'STALE';
+    readonly snapshotStatus: 'CURRENT' | 'STALE';
     readonly approvalValid: boolean;
     readonly sourcePollingRunId: string | null;
     readonly targetPollingRunId: string | null;
@@ -446,7 +446,7 @@ export function resolveEngineSyncBootstrapReviewPhase(input: {
 }): 'AWAITING_REVIEW' | 'AWAITING_ACTIVATION' {
   const unresolved = input.reviewCases.some((reviewCase) =>
     reviewCase.state !== 'RESOLVED' ||
-    reviewCase.snapshotStatus === 'STALE' ||
+    reviewCase.snapshotStatus !== 'CURRENT' ||
     !reviewCase.approvalValid ||
     reviewCase.targetPollingRunId !== input.targetPollingRunId ||
     (
