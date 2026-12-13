@@ -4,12 +4,9 @@ import type {
   AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
 import type {
-  CompleteSyncClaimCommand,
-  SetSyncProcessPhaseCommand,
   SyncPersistenceContributions,
   SyncPersistenceContributionsFactory,
   SyncPersistenceModule,
-  SyncPersistenceOccurrenceResult,
 } from '../contracts/sync-persistence.js';
 import type {
   DatabaseConnectionType,
@@ -230,16 +227,6 @@ export type {
   SetSyncProcessPhaseCommand,
 } from '../contracts/sync-persistence.js';
 
-export interface InternalSyncSchedulePersistence {
-  lockSyncSchedule(processName: string): void;
-  advanceSyncProcess(
-    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
-  completeSyncClaim(
-    input: Omit<CompleteSyncClaimCommand, 'kind'>,
-  ): SyncPersistenceOccurrenceResult;
-}
-
 type AsyncPersistenceMethod<Method> = Method extends
   (...parameters: infer Parameters) => infer Result
   ? (...parameters: Parameters) => Promise<Awaited<Result>>
@@ -340,7 +327,7 @@ export interface AppPersistence
   readonly driver: 'sqlite';
   readonly open: boolean;
   readonly tar: TarPersistence;
-  readonly sync: SyncPersistenceModule & InternalSyncSchedulePersistence;
+  readonly sync: SyncPersistenceModule;
   transaction<T>(operation: () => T): () => T;
   deleteExpiredRecords(retentionDays: number): number;
   deleteExpiredSyncRecords(retentionDays: number): number;
@@ -377,9 +364,7 @@ export interface AsyncAppPersistenceTransaction
     ) => Promise<Result>,
   ): Promise<Result>;
   readonly tar: AsyncPersistenceModule<TarPersistence>;
-  readonly sync: AsyncPersistenceModule<
-    SyncPersistenceModule & InternalSyncSchedulePersistence
-  >;
+  readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;
   execute<Row extends Record<string, unknown> = Record<string, unknown>>(
     sql: string,
     parameters?: readonly unknown[],

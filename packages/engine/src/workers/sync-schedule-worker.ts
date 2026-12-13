@@ -64,23 +64,8 @@ type SyncClaimProcessor = (
   signal: AbortSignal,
   runtimeContext: SystemConnectionRuntimeContext,
 ) => Promise<SyncClaimProcessResult | undefined>;
-/** @deprecated Temporary compatibility for broad callback registrations. */
-type LegacySyncClaimProcessor = (
-  persistence: AsyncAppPersistence,
-  connections: SystemConnections,
-  claim: SyncRunClaim,
-  signal: AbortSignal,
-  runtimeContext: SystemConnectionRuntimeContext,
-) => Promise<SyncClaimProcessResult | undefined>;
 type SyncBootstrapProcessor = (
   persistence: AsyncSyncPersistenceConnection,
-  connections: SystemConnections,
-  processName: string,
-  runtimeContext: SystemConnectionRuntimeContext,
-) => Promise<void>;
-/** @deprecated Temporary compatibility for broad callback registrations. */
-type LegacySyncBootstrapProcessor = (
-  persistence: AsyncAppPersistence,
   connections: SystemConnections,
   processName: string,
   runtimeContext: SystemConnectionRuntimeContext,
@@ -310,13 +295,16 @@ export async function runSyncScheduleWorker(
     const runtimeContext: SystemConnectionRuntimeContext = {
       databaseSessions: externalDatabaseSessions(connections),
     };
+    const syncPersistence: AsyncSyncPersistenceConnection = {
+      sync: database.sync,
+    };
     const processBootstrap =
       data?.systemConnections === undefined ||
       data.bootstrapProcessModule === undefined
         ? undefined
         : await loadBootstrapProcessor(
             data.bootstrapProcessModule,
-            database,
+            syncPersistence,
             data.systemConnections,
             runtimeContext,
           );
@@ -326,7 +314,7 @@ export async function runSyncScheduleWorker(
         ? undefined
         : await loadClaimProcessor(
             data.syncProcessModule,
-            database,
+            syncPersistence,
             data.systemConnections,
             runtimeContext,
           );
@@ -366,7 +354,7 @@ export async function runSyncScheduleWorker(
 
 async function loadClaimProcessor(
   moduleReference: string,
-  persistence: AsyncAppPersistence,
+  persistence: AsyncSyncPersistenceConnection,
   connections: SystemConnections,
   runtimeContext: SystemConnectionRuntimeContext,
 ): Promise<SyncScheduleWorkerOptions['processClaim']> {
@@ -377,21 +365,19 @@ async function loadClaimProcessor(
         'does not export processSyncClaim',
     );
   }
-  const processor = imported.processSyncClaim as
-    | SyncClaimProcessor
-    | LegacySyncClaimProcessor;
-  return (claim, signal) =>
-    adaptSyncClaimProcessor(processor, persistence)(
-      claim,
-      signal,
-      connections,
-      runtimeContext,
-    );
+  const processor = imported.processSyncClaim as SyncClaimProcessor;
+  return (claim, signal) => processor(
+    persistence,
+    connections,
+    claim,
+    signal,
+    runtimeContext,
+  );
 }
 
 async function loadBootstrapProcessor(
   moduleReference: string,
-  persistence: AsyncAppPersistence,
+  persistence: AsyncSyncPersistenceConnection,
   connections: SystemConnections,
   runtimeContext: SystemConnectionRuntimeContext,
 ): Promise<SyncScheduleWorkerOptions['processBootstrap']> {
@@ -402,57 +388,13 @@ async function loadBootstrapProcessor(
         'does not export processSyncBootstrap',
     );
   }
-  const processor = imported.processSyncBootstrap as
-    | SyncBootstrapProcessor
-    | LegacySyncBootstrapProcessor;
-  return (processName) =>
-    adaptSyncBootstrapProcessor(processor, persistence)(
-      processName,
-      connections,
-      runtimeContext,
-    );
-}
-
-function adaptSyncClaimProcessor(
-  processor: SyncClaimProcessor | LegacySyncClaimProcessor,
-  persistence: AsyncAppPersistence,
-): (
-  claim: SyncRunClaim,
-  signal: AbortSignal,
-  connections: SystemConnections,
-  runtimeContext: SystemConnectionRuntimeContext,
-) => Promise<SyncClaimProcessResult | undefined> {
-  const focused: AsyncSyncPersistenceConnection = {
-    sync: persistence.sync,
-  };
-  return (claim, signal, connections, runtimeContext) =>
-    (processor as SyncClaimProcessor)(
-      focused,
-      connections,
-      claim,
-      signal,
-      runtimeContext,
-    );
-}
-
-function adaptSyncBootstrapProcessor(
-  processor: SyncBootstrapProcessor | LegacySyncBootstrapProcessor,
-  persistence: AsyncAppPersistence,
-): (
-  processName: string,
-  connections: SystemConnections,
-  runtimeContext: SystemConnectionRuntimeContext,
-) => Promise<void> {
-  const focused: AsyncSyncPersistenceConnection = {
-    sync: persistence.sync,
-  };
-  return (processName, connections, runtimeContext) =>
-    (processor as SyncBootstrapProcessor)(
-      focused,
-      connections,
-      processName,
-      runtimeContext,
-    );
+  const processor = imported.processSyncBootstrap as SyncBootstrapProcessor;
+  return (processName) => processor(
+    persistence,
+    connections,
+    processName,
+    runtimeContext,
+  );
 }
 
 if (parentPort) {

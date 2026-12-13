@@ -1534,9 +1534,7 @@ export type AsyncSyncPersistenceModule = {
 
 /**
  * Focused persistence capability for asynchronous Client Project Sync
- * callbacks. The Worker temporarily accepts callbacks typed with the former
- * full APP Persistence shape and adapts them at this boundary; that bridge
- * will be retired after Client Projects migrate.
+ * callbacks.
  */
 export interface AsyncSyncPersistenceConnection {
   readonly sync: AsyncSyncPersistenceModule;

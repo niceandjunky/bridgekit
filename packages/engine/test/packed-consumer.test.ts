@@ -237,6 +237,12 @@ beforeAll(() => {
     // @ts-expect-error The synchronous APP persistence compatibility opener is removed.
     import { initializeAppPersistence } from
       '@niceandjunky/bridgekit-engine';
+    // @ts-expect-error Private Sync storage selection is not a package export.
+    import { getSelectedSyncStorageCapabilities } from
+      '@niceandjunky/bridgekit-engine';
+    // @ts-expect-error The obsolete internal schedule contract is private.
+    import type { InternalSyncSchedulePersistence } from
+      '@niceandjunky/bridgekit-engine';
 
     const contribution = defineHostContribution({
       systems: [{

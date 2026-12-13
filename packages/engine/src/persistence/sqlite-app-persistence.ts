@@ -124,6 +124,7 @@ import {
   SyncPersistenceCommandError,
   SyncPersistenceOperationError,
   SyncBootstrapInspectionError,
+  updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../contracts/host-contribution.js';
 import {
@@ -134,13 +135,21 @@ import {
   type AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
-import {
-  LegacySyncSchedulePersistence,
-} from './legacy-sync-schedule.js';
 import type {
   SyncRunClaim,
+  SyncScheduleDefinition,
   SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
+import {
+  syncScheduleDefinitionSchema,
+} from '../contracts/sync-schedule.js';
+import {
+  claimSyncSchedule,
+  type SyncScheduleClaimAdapter,
+} from '../sync/schedule-advancement.js';
+import {
+  nextOccurrence,
+} from '../sync/schedule-recurrence.js';
 import type {
   AppPersistence,
   AppPersistenceOptions,
@@ -149,7 +158,6 @@ import type {
   AsyncAppPersistenceTransaction,
   AsyncPersistenceModule,
   CompleteSyncClaimCommand,
-  InternalSyncSchedulePersistence,
   OpenedSyncPersistence,
   PersistenceStatement,
   SetSyncProcessPhaseCommand,
@@ -226,6 +234,8 @@ import {
   type SyncStorageMaybePromise,
   type SyncStorageSnapshot,
   type SyncBootstrapStorageRun,
+  type SyncOccurrenceStorageSnapshot,
+  type SyncScheduleStorageSnapshot,
   type SyncBootstrapInspectionStorageSnapshot,
   type SyncBootstrapEvidenceLogStorageSnapshot,
   type PersistSyncBootstrapRefreshOutcomeEffect,
@@ -260,8 +270,14 @@ import {
   resolveEngineSyncBootstrapOperatorCommand,
 } from './engine-sync-bootstrap-review-transition.js';
 import {
+  engineSyncScheduleRegistrationFromStorage,
   engineSyncBootstrapRequired,
+  executeSyncEngineSyncManualRunAdmissionTransition,
+  executeSyncEngineSyncScheduleBootstrapTransition,
+  executeSyncEngineSyncScheduleIntentTransition,
+  planEngineSyncOccurrenceIdentity,
   resolveEngineSyncBootstrapScheduleRestoration,
+  type EngineSyncOccurrenceIdentity,
 } from './engine-sync-schedule-transition.js';
 import {
   getAsyncEngineRetention,
@@ -826,12 +842,20 @@ function commandForSyncPersistenceContributionEffect(
   }
 }
 
+function sqliteSyncStorageResult<Result>(
+  value: Result | Promise<Result>,
+): Result {
+  if (value instanceof Promise) {
+    throw new Error('Synchronous schedule storage returned a Promise');
+  }
+  return value;
+}
+
 class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   readonly #database: Database.Database;
   readonly #persistence: DatabaseConnection & SyncPersistenceStorage;
   private readonly contributions: SyncPersistenceContributions;
   private readonly entitySession: SqliteAsyncAppPersistenceSession;
-  private readonly legacySchedule: LegacySyncSchedulePersistence;
   private readonly domainContributions = new Map<
     string,
     SyncPersistenceContributionRegistration
@@ -849,7 +873,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     Object.assign(this.entitySession, {
       sync: asAsyncPersistenceModule(this),
     });
-    this.legacySchedule = new LegacySyncSchedulePersistence(persistence);
     const contributions = typeof contributionsProvider === 'function'
       ? contributionsProvider({
           sync: this,
@@ -867,7 +890,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public requestManualSyncRun(
     input: RequestManualSyncRunInput,
   ): ManualSyncRunRequest {
-    return this.legacySchedule.requestManualRun(
+    return this.requestManualScheduleRun(
       input.processName,
       input.requestedAt,
     );
@@ -880,7 +903,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       'REGISTER_SYNC_SCHEDULE',
       () => {
         const { now, ...definition } = input;
-        return this.legacySchedule.register(
+        return this.registerSchedule(
           definition,
           now,
         );
@@ -1216,7 +1239,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public inspectSyncSchedule(
     input: InspectSyncScheduleInput,
   ): SyncScheduleInspection {
-    return this.legacySchedule.inspect(
+    return this.inspectSchedule(
       input.processName,
       input.now,
     );
@@ -1225,7 +1248,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public enableSyncSchedule(
     input: EnableSyncScheduleInput,
   ): SyncScheduleRegistration {
-    return this.legacySchedule.enable(
+    return this.enableSchedule(
       input.processName,
       input.now,
     );
@@ -1234,7 +1257,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public disableSyncSchedule(
     input: DisableSyncScheduleInput,
   ): SyncScheduleRegistration {
-    return this.legacySchedule.disable(
+    return this.disableSchedule(
       input.processName,
     );
   }
@@ -1242,7 +1265,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public updateSyncScheduleRecurrence(
     input: UpdateSyncScheduleRecurrenceInput,
   ): SyncScheduleInspection {
-    return this.legacySchedule.updateRecurrence(input);
+    return this.updateScheduleRecurrence(input);
   }
 
   public async applyReconciliationContribution<
@@ -2135,18 +2158,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     return this.#execute({ kind: 'FAIL_BOOTSTRAP', ...input });
   }
 
-  public lockSyncSchedule(processName: string): void {
-    runSyncPersistenceOperation('LOCK_SYNC_SCHEDULE', () => {
-      void processName;
-    });
-  }
-
   public loadSyncSchedule(
     processName: string,
   ): SyncScheduleRegistration | undefined {
     return runSyncPersistenceOperation(
       'LOAD_SYNC_SCHEDULE',
-      () => this.legacySchedule.getSchedule(processName),
+      () => this.loadSchedule(processName),
     );
   }
 
@@ -2155,7 +2172,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   ): SyncRunClaim | undefined {
     return runSyncPersistenceOperation(
       'CLAIM_SYNC_SCHEDULE',
-      () => this.legacySchedule.claimDue(input.processName, {
+      () => this.claimSchedule(input.processName, {
         owner: input.leaseOwner,
         ...(input.now === undefined ? {} : { now: input.now }),
         ...(input.leaseDurationMs === undefined
@@ -2163,6 +2180,500 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           : { leaseDurationMs: input.leaseDurationMs }),
       }),
     );
+  }
+
+  private registerSchedule(
+    input: SyncScheduleDefinition,
+    now = new Date(),
+  ): SyncScheduleRegistration {
+    const definition = syncScheduleDefinitionSchema.parse(input);
+    this.assertScheduleTimeZone(definition.timeZone);
+    const nextDueAt = nextOccurrence(
+      definition.recurrence,
+      definition.timeZone,
+      now,
+    );
+    const schedule = this.#database.transaction(() => {
+      sqliteSyncStorageResult(this.syncStorage().schedule.register({
+        processName: definition.processName,
+        sourceSystem: definition.sourceSystem,
+        eventType: definition.eventType,
+        bootstrapPolicy: definition.bootstrapPolicy,
+        recurrence: definition.recurrence,
+        timeZone: definition.timeZone,
+        enabled: definition.enabled,
+        nextDueAt: nextDueAt.toISOString(),
+      }));
+      return executeSyncEngineSyncScheduleBootstrapTransition({
+        policy: definition.bootstrapPolicy,
+      }, {
+        latestBootstrapRunId: () =>
+          this.getLatestBootstrapRun(definition.processName)?.id,
+        createAwaitingBootstrap: () => {
+          const registered = this.loadScheduleOrThrow(
+            definition.processName,
+          );
+          this.#database.prepare(`
+            INSERT INTO sync_bootstrap_runs (
+              id, process_name, source_system_id, sync_run_id, status,
+              schedule_was_enabled
+            ) VALUES (?, ?, ?, ?, 'AWAITING_START', ?)
+          `).run(
+            randomUUID(),
+            definition.processName,
+            definition.sourceSystem,
+            randomUUID(),
+            Number(registered.enabled),
+          );
+        },
+        bootstrapRequired: () =>
+          this.isBootstrapRequired(definition.processName),
+        applyBootstrapGate: (bootstrapRequired) => {
+          sqliteSyncStorageResult(
+            this.syncStorage().schedule.applyBootstrapGate({
+              processName: definition.processName,
+              required: bootstrapRequired,
+            }),
+          );
+          return this.loadSchedule(definition.processName);
+        },
+      });
+    })();
+    if (schedule === undefined) {
+      throw new Error(
+        `Failed to persist schedule ${definition.processName}`,
+      );
+    }
+    return schedule;
+  }
+
+  private inspectSchedule(
+    processName: string,
+    now = new Date(),
+  ): SyncScheduleInspection {
+    const schedule = this.loadScheduleOrThrow(processName);
+    return {
+      processName: schedule.processName,
+      revision: schedule.revision,
+      enabled: schedule.enabled,
+      recurrence: schedule.recurrence,
+      timeZone: schedule.timeZone,
+      nextDueAt: schedule.nextDueAt,
+      due: schedule.nextDueAt <= now.toISOString(),
+      ...(schedule.lastOccurrenceAt === undefined
+        ? {}
+        : { lastOccurrenceAt: schedule.lastOccurrenceAt }),
+      ...(schedule.activeRunId === undefined
+        ? {}
+        : { activeRunId: schedule.activeRunId }),
+      bootstrapGate: {
+        policy: schedule.bootstrapPolicy,
+        required: this.isBootstrapRequired(processName),
+      },
+    };
+  }
+
+  private enableSchedule(
+    processName: string,
+    now = new Date(),
+  ): SyncScheduleRegistration {
+    const enabled = this.setScheduleEnabled(processName, true);
+    if (enabled.activeRunId === undefined) {
+      const nextDueAt = nextOccurrence(
+        enabled.recurrence,
+        enabled.timeZone,
+        now,
+      ).toISOString();
+      sqliteSyncStorageResult(this.syncStorage().schedule.applyIntent({
+        processName,
+        bootstrapWasEnabled:
+          this.loadScheduleStorage(processName)?.bootstrapWasEnabled ?? null,
+        enabled: enabled.enabled,
+        revisionIncrement: 0,
+        nextDueAt,
+      }));
+    }
+    return this.loadScheduleOrThrow(processName);
+  }
+
+  private disableSchedule(
+    processName: string,
+  ): SyncScheduleRegistration {
+    return this.setScheduleEnabled(processName, false);
+  }
+
+  private updateScheduleRecurrence(
+    input: UpdateSyncScheduleRecurrenceInput,
+  ): SyncScheduleInspection {
+    const command = updateSyncScheduleRecurrenceInputSchema.parse(input);
+    this.assertScheduleTimeZone(command.timeZone);
+    const now = command.now ?? new Date();
+    this.#database.transaction(() => {
+      const schedule = this.loadScheduleOrThrow(command.processName);
+      if (schedule.revision !== command.expectedRevision) {
+        throw new SyncPersistenceCommandError(
+          'STALE_REVISION',
+          `Sync Schedule ${command.processName} has a stale revision`,
+        );
+      }
+      const recurrenceChanged =
+        JSON.stringify(schedule.recurrence) !==
+        JSON.stringify(command.recurrence);
+      const timeZoneChanged = schedule.timeZone !== command.timeZone;
+      if (!recurrenceChanged && !timeZoneChanged) {
+        return;
+      }
+      const updated = sqliteSyncStorageResult(
+        this.syncStorage().schedule.updateRecurrence({
+          processName: command.processName,
+          recurrence: command.recurrence,
+          timeZone: command.timeZone,
+          nextDueAt: nextOccurrence(
+            command.recurrence,
+            command.timeZone,
+            now,
+          ).toISOString(),
+          expectedRevision: Number(command.expectedRevision),
+        }),
+      );
+      if (updated.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'STALE_REVISION',
+          `Sync Schedule ${command.processName} has a stale revision`,
+        );
+      }
+    })();
+    return this.inspectSchedule(command.processName, now);
+  }
+
+  private requestManualScheduleRun(
+    processName: string,
+    now = new Date(),
+  ): ManualSyncRunRequest {
+    return this.#database.transaction(() => {
+      const schedule = this.loadSchedule(processName);
+      const occurrenceAt = now.toISOString();
+      const existingRun = schedule === undefined
+        ? undefined
+        : this.loadScheduleRunForOccurrence(
+            processName,
+            occurrenceAt,
+          );
+      return executeSyncEngineSyncManualRunAdmissionTransition({
+        processName,
+        requestedAt: now,
+        schedule: schedule === undefined ? undefined : {
+          enabled: schedule.enabled,
+          ...(schedule.activeRunId === undefined
+            ? {}
+            : { activeRunId: schedule.activeRunId }),
+          sourceSystem: schedule.sourceSystem,
+          eventType: schedule.eventType,
+        },
+        bootstrapRequired: schedule !== undefined &&
+          this.isBootstrapRequired(processName),
+        existingRunId: existingRun?.syncRunId,
+      }, {
+        create: (occurrence) => {
+          if (schedule === undefined) {
+            throw new Error(
+              'Manual Sync Schedule state was unexpectedly missing',
+            );
+          }
+          const run = this.persistScheduleOccurrence(schedule, {
+            occurrenceAt: occurrence.scheduledOccurrenceAt,
+            sourceKind: 'manual',
+            identity: occurrence.identity,
+          });
+          return {
+            runId: run.syncRunId,
+            triggerId: run.triggerId,
+          };
+        },
+      });
+    })();
+  }
+
+  private claimSchedule(
+    processName: string,
+    options: {
+      owner: string;
+      now?: Date;
+      leaseDurationMs?: number;
+    },
+  ): SyncRunClaim | undefined {
+    const now = options.now ?? new Date();
+    const leaseDurationMs = options.leaseDurationMs ?? 5 * 60_000;
+    return this.#database.transaction(() =>
+      sqliteSyncStorageResult(claimSyncSchedule(
+        this.createScheduleClaimAdapter(),
+        {
+          processName,
+          owner: options.owner,
+          now,
+          leaseDurationMs,
+        },
+      )))();
+  }
+
+  private createScheduleClaimAdapter(): SyncScheduleClaimAdapter {
+    return {
+      loadSchedule: (processName) => this.loadSchedule(processName),
+      isBootstrapRequired: (processName) =>
+        this.isBootstrapRequired(processName),
+      loadRun: (runId, processName) => {
+        const run = this.loadScheduleRun(runId);
+        if (run === undefined) {
+          throw new Error(
+            `Schedule ${processName} references missing run ${runId}`,
+          );
+        }
+        return {
+          phase: run.phase as SyncRunClaim['phase'],
+          leaseOwner: run.leaseOwner,
+          leaseExpiresAt: run.leaseExpiresAt,
+        };
+      },
+      loadClaim: (runId) => this.toScheduleClaim(
+        this.loadScheduleRunOrThrow(runId),
+      ),
+      claimExpiredRun: (runId, owner, now, leaseExpiresAt) => {
+        try {
+          this.lockSyncRun({
+            syncRunId: runId,
+            leaseOwner: owner,
+            leaseExpiresAt,
+            now,
+          });
+          return true;
+        } catch (error) {
+          if (
+            error instanceof SyncPersistenceCommandError &&
+            error.code === 'LEASE_LOST'
+          ) {
+            return false;
+          }
+          throw error;
+        }
+      },
+      loadRunForOccurrence: (processName, scheduledOccurrenceAt) => {
+        const run = this.loadScheduleRunForOccurrence(
+          processName,
+          scheduledOccurrenceAt,
+        );
+        return run === undefined
+          ? undefined
+          : { id: run.syncRunId, completedAt: run.completedAt };
+      },
+      createClaimedOccurrence: (schedule, occurrence) =>
+        this.toScheduleClaim(this.persistScheduleOccurrence(schedule, {
+          occurrenceAt: occurrence.occurrenceAt,
+          sourceKind: 'schedule',
+          owner: occurrence.owner,
+          leaseExpiresAt: occurrence.leaseExpiresAt,
+          nextDueAt: occurrence.nextDueAt,
+        })),
+      preserveOccurrence: (processName, nextDueAt) => {
+        sqliteSyncStorageResult(
+          this.syncStorage().schedule.preserveOccurrence({
+            processName,
+            nextDueAt,
+          }),
+        );
+      },
+      attachOccurrence: (processName, runId) => {
+        const run = this.loadScheduleRunOrThrow(runId);
+        sqliteSyncStorageResult(
+          this.syncStorage().schedule.attachOccurrence({
+            processName,
+            scheduledOccurrenceAt: run.scheduledOccurrenceAt,
+            syncRunId: runId,
+            leaseOwner: run.leaseOwner,
+            leaseExpiresAt: run.leaseExpiresAt,
+          }),
+        );
+      },
+    };
+  }
+
+  private setScheduleEnabled(
+    processName: string,
+    enabled: boolean,
+  ): SyncScheduleRegistration {
+    const schedule = this.loadScheduleStorage(processName);
+    if (schedule === undefined) {
+      throw new Error(`Sync Schedule ${processName} is not registered`);
+    }
+    return executeSyncEngineSyncScheduleIntentTransition({
+      bootstrapRequired: this.isBootstrapRequired(processName),
+      currentEnabled: schedule.enabled,
+      storedBootstrapIntent: schedule.bootstrapWasEnabled,
+      requestedEnabled: enabled,
+    }, {
+      apply: (intent) => {
+        sqliteSyncStorageResult(
+          this.syncStorage().schedule.applyIntent({
+            processName,
+            bootstrapWasEnabled: intent.bootstrapWasEnabled,
+            enabled: intent.enabled,
+            revisionIncrement: intent.revisionIncrement,
+          }),
+        );
+        return this.loadScheduleOrThrow(processName);
+      },
+    });
+  }
+
+  private loadSchedule(
+    processName: string,
+  ): SyncScheduleRegistration | undefined {
+    const row = this.loadScheduleStorage(processName);
+    return row === undefined
+      ? undefined
+      : engineSyncScheduleRegistrationFromStorage(row);
+  }
+
+  private loadScheduleOrThrow(
+    processName: string,
+  ): SyncScheduleRegistration {
+    const schedule = this.loadSchedule(processName);
+    if (schedule === undefined) {
+      throw new Error(`Sync Schedule ${processName} is not registered`);
+    }
+    return schedule;
+  }
+
+  private loadScheduleStorage(
+    processName: string,
+  ): SyncScheduleStorageSnapshot | undefined {
+    const loaded = this.syncStorage().schedule.load({ processName });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous schedule storage returned a Promise');
+    }
+    return loaded.kind === 'FOUND' ? loaded.value : undefined;
+  }
+
+  private loadScheduleRun(
+    runId: string,
+  ): SyncOccurrenceStorageSnapshot | undefined {
+    const loaded = this.syncStorage().syncOccurrence.load({
+      syncRunId: runId,
+    });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous occurrence storage returned a Promise');
+    }
+    return loaded.kind === 'FOUND' ? loaded.value : undefined;
+  }
+
+  private loadScheduleRunOrThrow(
+    runId: string,
+  ): SyncOccurrenceStorageSnapshot {
+    const run = this.loadScheduleRun(runId);
+    if (run === undefined) {
+      throw new Error(`Sync Run ${runId} does not exist`);
+    }
+    return run;
+  }
+
+  private loadScheduleRunForOccurrence(
+    processName: string,
+    scheduledOccurrenceAt: string,
+  ): SyncOccurrenceStorageSnapshot | undefined {
+    const loaded = this.syncStorage().syncOccurrence.loadForOccurrence({
+      processName,
+      scheduledOccurrenceAt,
+    });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous occurrence storage returned a Promise');
+    }
+    return loaded.kind === 'FOUND' ? loaded.value : undefined;
+  }
+
+  private persistScheduleOccurrence(
+    schedule: SyncScheduleRegistration,
+    occurrence: {
+      occurrenceAt: string;
+      sourceKind: 'schedule' | 'manual';
+      identity?: EngineSyncOccurrenceIdentity;
+      owner?: string;
+      leaseExpiresAt?: string;
+      nextDueAt?: string;
+    },
+  ): SyncOccurrenceStorageSnapshot {
+    const identity = occurrence.identity ??
+      planEngineSyncOccurrenceIdentity({
+        processName: schedule.processName,
+        scheduledOccurrenceAt: occurrence.occurrenceAt,
+        sourceKind: occurrence.sourceKind,
+      });
+    const existingRun = this.loadScheduleRunForOccurrence(
+      schedule.processName,
+      occurrence.occurrenceAt,
+    );
+    if (existingRun !== undefined) {
+      return existingRun;
+    }
+    const runId = randomUUID();
+    const run = sqliteSyncStorageResult(
+      this.syncStorage().syncOccurrence.create({
+        syncRunId: runId,
+        triggerId: randomUUID(),
+        processName: schedule.processName,
+        scheduledOccurrenceAt: occurrence.occurrenceAt,
+        sourceSystem: schedule.sourceSystem,
+        eventType: schedule.eventType,
+        sourceId: identity.sourceId,
+        rawPayload: identity.rawPayload,
+        idempotencyKey: `${runId}#trigger`,
+        leaseOwner: occurrence.owner ?? null,
+        leaseExpiresAt: occurrence.leaseExpiresAt ?? null,
+      }),
+    );
+    sqliteSyncStorageResult(
+      this.syncStorage().schedule.attachOccurrence({
+        processName: schedule.processName,
+        scheduledOccurrenceAt: occurrence.occurrenceAt,
+        syncRunId: runId,
+        leaseOwner: occurrence.owner ?? null,
+        leaseExpiresAt: occurrence.leaseExpiresAt ?? null,
+        ...(occurrence.nextDueAt === undefined
+          ? {}
+          : { nextDueAt: occurrence.nextDueAt }),
+      }),
+    );
+    return run;
+  }
+
+  private toScheduleClaim(
+    row: SyncOccurrenceStorageSnapshot,
+  ): SyncRunClaim {
+    if (row.leaseOwner === null || row.leaseExpiresAt === null) {
+      throw new Error(`Sync Run ${row.syncRunId} has no active lease`);
+    }
+    return {
+      id: row.syncRunId,
+      processName: row.processName,
+      scheduledOccurrenceAt: row.scheduledOccurrenceAt,
+      triggerId: row.triggerId,
+      phase: row.phase as SyncRunClaim['phase'],
+      attempts: row.attempts,
+      leaseOwner: row.leaseOwner,
+      leaseExpiresAt: row.leaseExpiresAt,
+    };
+  }
+
+  private assertScheduleTimeZone(timeZone: string): void {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone }).format(new Date());
+    } catch (error) {
+      throw new Error(`Invalid IANA time zone "${timeZone}"`, {
+        cause: error,
+      });
+    }
+  }
+
+  private syncStorage(): SyncStorageCapabilities {
+    return getSelectedSyncStorageCapabilities(this.#persistence);
   }
 
   public advanceSyncProcess(
@@ -3803,9 +4314,7 @@ class SessionAppPersistenceOperations
 implements AsyncAppPersistenceTransaction {
   private readonly engineTar: AsyncEngineTar;
   public readonly tar: AsyncPersistenceModule<TarPersistence>;
-  public   readonly sync: AsyncPersistenceModule<
-    SyncPersistenceModule & InternalSyncSchedulePersistence
-  >;
+  public readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;
 
   public constructor(
     private readonly persistence: AppPersistence,
@@ -7533,7 +8042,7 @@ function deleteSqliteRetentionIds(
 class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public readonly driver = 'sqlite';
   public readonly tar: TarPersistence;
-  public readonly sync: SyncPersistenceModule & InternalSyncSchedulePersistence;
+  public readonly sync: SyncPersistenceModule;
   public readonly syncContext: SyncPersistenceContributionContext;
 
   public constructor(

@@ -475,6 +475,7 @@ describe.each(databaseCases)(
             syncTarMaterialization: expect.any(Object),
           });
           expect(persistence.sync).not.toHaveProperty('storageCapabilities');
+          expect('lockSyncSchedule' in persistence.sync).toBe(false);
           expect(persistence).not.toHaveProperty('storageCapabilities');
           expect(publicEngine).not.toHaveProperty(
             'getSelectedSyncStorageCapabilities',
