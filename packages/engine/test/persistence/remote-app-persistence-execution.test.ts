@@ -148,8 +148,10 @@ describe('Remote APP persistence statement adaptation', () => {
 
     await expect(runSyncStorageOperation({
       dialect: 'postgres',
-      capability: 'bootstrap',
-      name: 'loadRun',
+      operation: {
+        capability: 'bootstrap',
+        name: 'loadRun',
+      },
       execute: async () => {
         throw failure;
       },
@@ -171,8 +173,10 @@ describe('Remote APP persistence statement adaptation', () => {
     async ({ dialect, code }) => {
       await expect(runSyncStorageOperation({
         dialect,
-        capability: 'identityDesiredState',
-        name: 'persistMapping',
+        operation: {
+          capability: 'identityDesiredState',
+          name: 'persistMapping',
+        },
         conflictOnKnownDuplicate: true,
         execute: async () => {
           throw { code };

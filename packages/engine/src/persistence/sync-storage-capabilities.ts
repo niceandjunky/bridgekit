@@ -303,43 +303,42 @@ export function syncStorageMutationOutcome(input: {
 
 export function runSyncStorageOperation<Result>(input: {
   readonly dialect: SyncStorageDialect;
-  readonly capability: SyncStorageCapabilityName;
-  readonly name: string;
+  readonly operation: SyncStorageOperation;
   readonly conflictOnKnownDuplicate?: false;
-  readonly execute: () => Result | Promise<Result>;
+  readonly execute: (
+    operation: SyncStorageOperation,
+  ) => Result | Promise<Result>;
 }): Result | Promise<Result>;
 export function runSyncStorageOperation<Result>(input: {
   readonly dialect: SyncStorageDialect;
-  readonly capability: SyncStorageCapabilityName;
-  readonly name: string;
+  readonly operation: SyncStorageOperation;
   readonly conflictOnKnownDuplicate: true;
-  readonly execute: () => Result | Promise<Result>;
+  readonly execute: (
+    operation: SyncStorageOperation,
+  ) => Result | Promise<Result>;
 }): Result | Promise<Result | SyncStorageMutationOutcome>;
 export function runSyncStorageOperation<Result>(input: {
   readonly dialect: SyncStorageDialect;
-  readonly capability: SyncStorageCapabilityName;
-  readonly name: string;
+  readonly operation: SyncStorageOperation;
   readonly conflictOnKnownDuplicate?: boolean;
-  readonly execute: () => Result | Promise<Result>;
+  readonly execute: (
+    operation: SyncStorageOperation,
+  ) => Result | Promise<Result>;
 }): Result | Promise<Result | SyncStorageMutationOutcome> {
-  const operation = {
-    capability: input.capability,
-    name: input.name,
-  };
   try {
-    const result = input.execute();
+    const result = input.execute(input.operation);
     if (!isPromiseLike(result)) return result;
     return Promise.resolve(result).catch((error: unknown) =>
       storageFailure(
         input.dialect,
-        operation,
+        input.operation,
         error,
         input.conflictOnKnownDuplicate === true,
       ));
   } catch (error) {
     return storageFailure(
       input.dialect,
-      operation,
+      input.operation,
       error,
       input.conflictOnKnownDuplicate === true,
     );

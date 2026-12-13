@@ -4025,8 +4025,7 @@ function createSqliteSyncStorageCapabilities(
     schedule: {
       load: ({ processName }) => runSyncStorageOperation({
         ...operation,
-        capability: 'schedule',
-        name: 'load',
+        operation: { capability: 'schedule', name: 'load' },
         execute: () => {
           const row = persistence.prepare(`
             SELECT process_name, recurrence, time_zone, enabled, next_due_at,
@@ -4058,15 +4057,11 @@ function createSqliteSyncStorageCapabilities(
       }),
       updateRecurrence: (effect) => runSyncStorageOperation({
         ...operation,
-        capability: 'schedule',
-        name: 'updateRecurrence',
+        operation: { capability: 'schedule', name: 'updateRecurrence' },
         conflictOnKnownDuplicate: true,
-        execute: () => syncStorageMutationOutcome({
+        execute: (storageOperation) => syncStorageMutationOutcome({
           dialect: 'sqlite',
-          operation: {
-            capability: 'schedule',
-            name: 'updateRecurrence',
-          },
+          operation: storageOperation,
           affectedRows: persistence.prepare(`
             UPDATE sync_schedules
             SET recurrence = ?, time_zone = ?, next_due_at = ?,
@@ -4087,8 +4082,7 @@ function createSqliteSyncStorageCapabilities(
     syncOccurrence: {
       load: ({ syncRunId }) => runSyncStorageOperation({
         ...operation,
-        capability: 'syncOccurrence',
-        name: 'load',
+        operation: { capability: 'syncOccurrence', name: 'load' },
         execute: () => {
           const row = persistence.prepare(`
             SELECT id, phase, lease_owner, lease_expires_at, completed_at
@@ -4114,15 +4108,11 @@ function createSqliteSyncStorageCapabilities(
       }),
       claimPhase: (effect) => runSyncStorageOperation({
         ...operation,
-        capability: 'syncOccurrence',
-        name: 'claimPhase',
+        operation: { capability: 'syncOccurrence', name: 'claimPhase' },
         conflictOnKnownDuplicate: true,
-        execute: () => syncStorageMutationOutcome({
+        execute: (storageOperation) => syncStorageMutationOutcome({
           dialect: 'sqlite',
-          operation: {
-            capability: 'syncOccurrence',
-            name: 'claimPhase',
-          },
+          operation: storageOperation,
           affectedRows: persistence.prepare(`
             UPDATE sync_runs
             SET phase = ?, updated_at = CURRENT_TIMESTAMP
@@ -4144,8 +4134,10 @@ function createSqliteSyncStorageCapabilities(
     pollingReconciliation: {
       load: ({ pollingRunId }) => runSyncStorageOperation({
         ...operation,
-        capability: 'pollingReconciliation',
-        name: 'load',
+        operation: {
+          capability: 'pollingReconciliation',
+          name: 'load',
+        },
         execute: () => {
           const row = persistence.prepare(`
             SELECT id, status, completed_at, record_count, error_message
@@ -4169,15 +4161,14 @@ function createSqliteSyncStorageCapabilities(
       }),
       fail: (effect) => runSyncStorageOperation({
         ...operation,
-        capability: 'pollingReconciliation',
-        name: 'fail',
+        operation: {
+          capability: 'pollingReconciliation',
+          name: 'fail',
+        },
         conflictOnKnownDuplicate: true,
-        execute: () => syncStorageMutationOutcome({
+        execute: (storageOperation) => syncStorageMutationOutcome({
           dialect: 'sqlite',
-          operation: {
-            capability: 'pollingReconciliation',
-            name: 'fail',
-          },
+          operation: storageOperation,
           affectedRows: persistence.prepare(`
             UPDATE polling_runs
             SET status = 'FAILED', error_message = ?,
@@ -4191,8 +4182,7 @@ function createSqliteSyncStorageCapabilities(
     bootstrap: {
       load: ({ bootstrapRunId }) => runSyncStorageOperation({
         ...operation,
-        capability: 'bootstrap',
-        name: 'load',
+        operation: { capability: 'bootstrap', name: 'load' },
         execute: () => {
           const row = persistence.prepare(`
             SELECT id, process_name, status, started_at, completed_at,
@@ -4219,15 +4209,11 @@ function createSqliteSyncStorageCapabilities(
       }),
       fail: (effect) => runSyncStorageOperation({
         ...operation,
-        capability: 'bootstrap',
-        name: 'fail',
+        operation: { capability: 'bootstrap', name: 'fail' },
         conflictOnKnownDuplicate: true,
-        execute: () => syncStorageMutationOutcome({
+        execute: (storageOperation) => syncStorageMutationOutcome({
           dialect: 'sqlite',
-          operation: {
-            capability: 'bootstrap',
-            name: 'fail',
-          },
+          operation: storageOperation,
           affectedRows: persistence.prepare(`
             UPDATE sync_bootstrap_runs
             SET status = 'FAILED', error_message = ?,
@@ -4244,8 +4230,7 @@ function createSqliteSyncStorageCapabilities(
     identityDesiredState: {
       load: (input) => runSyncStorageOperation({
         ...operation,
-        capability: 'identityDesiredState',
-        name: 'load',
+        operation: { capability: 'identityDesiredState', name: 'load' },
         execute: () => {
           const row = persistence.prepare(`
             SELECT entity_id, internal_id, target_system_id,
@@ -4283,15 +4268,14 @@ function createSqliteSyncStorageCapabilities(
       }),
       clearDeliveredProjection: (effect) => runSyncStorageOperation({
         ...operation,
-        capability: 'identityDesiredState',
-        name: 'clearDeliveredProjection',
+        operation: {
+          capability: 'identityDesiredState',
+          name: 'clearDeliveredProjection',
+        },
         conflictOnKnownDuplicate: true,
-        execute: () => syncStorageMutationOutcome({
+        execute: (storageOperation) => syncStorageMutationOutcome({
           dialect: 'sqlite',
-          operation: {
-            capability: 'identityDesiredState',
-            name: 'clearDeliveredProjection',
-          },
+          operation: storageOperation,
           affectedRows: persistence.prepare(`
             UPDATE desired_projections
             SET delivered_projection = NULL, delivered_at = CURRENT_TIMESTAMP,
@@ -4313,8 +4297,10 @@ function createSqliteSyncStorageCapabilities(
     syncTarMaterialization: {
       load: ({ transactionId }) => runSyncStorageOperation({
         ...operation,
-        capability: 'syncTarMaterialization',
-        name: 'load',
+        operation: {
+          capability: 'syncTarMaterialization',
+          name: 'load',
+        },
         execute: () => {
           const row = persistence.prepare(`
             SELECT id, status, raw_payload
@@ -4337,15 +4323,14 @@ function createSqliteSyncStorageCapabilities(
       }),
       complete: ({ transactionId }) => runSyncStorageOperation({
         ...operation,
-        capability: 'syncTarMaterialization',
-        name: 'complete',
+        operation: {
+          capability: 'syncTarMaterialization',
+          name: 'complete',
+        },
         conflictOnKnownDuplicate: true,
-        execute: () => syncStorageMutationOutcome({
+        execute: (storageOperation) => syncStorageMutationOutcome({
           dialect: 'sqlite',
-          operation: {
-            capability: 'syncTarMaterialization',
-            name: 'complete',
-          },
+          operation: storageOperation,
           affectedRows: persistence.prepare(`
             UPDATE triggers
             SET status = 'processed'
