@@ -7,6 +7,8 @@ import type {
 import {
   syncScheduleDefinitionSchema,
   type SyncRunClaim,
+  type SyncScheduleAdvancementOptions,
+  type SyncScheduleAdvancementOutcome,
   type SyncScheduleDefinition,
   type SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
@@ -26,6 +28,9 @@ import {
 import {
   nextOccurrence,
 } from '../sync/schedule-recurrence.js';
+import {
+  SyncScheduleService,
+} from '../sync/schedule.js';
 import {
   executeSyncEngineSyncManualRunAdmissionTransition,
   executeSyncEngineSyncScheduleBootstrapTransition,
@@ -54,6 +59,16 @@ export class LegacySyncSchedulePersistence {
   public constructor(
     private readonly database: SynchronousScheduleDatabase,
   ) {}
+
+  public async advance(
+    definition: SyncScheduleDefinition,
+    options: SyncScheduleAdvancementOptions,
+  ): Promise<SyncScheduleAdvancementOutcome> {
+    return await new SyncScheduleService(this.database).advance(
+      definition,
+      options,
+    );
+  }
 
   public register(
     input: SyncScheduleDefinition,
