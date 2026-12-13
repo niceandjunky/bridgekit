@@ -190,9 +190,6 @@ import type {
   SyncEngineMappingPersistenceEffects,
 } from './engine-identity-state.js';
 import {
-  acquireEnginePolling,
-  assertEnginePersistedPollingEvidence,
-  assertEnginePollingEvidence,
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapPhase,
   assertEngineSyncBootstrapReport,
@@ -200,14 +197,10 @@ import {
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
-  engineSyncReconciliationPollingEvidenceRevision,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivationFreshness,
   planEngineSyncBootstrapActivation,
   type EngineSyncBootstrapActivationCompletion,
-  executeEngineSyncReconciliationHandoff,
-  planEngineSyncReconciliationHandoff,
-  planEngineSyncReconciliationHandoffFailure,
   planEngineSyncBootstrapReviewHandoff,
   resolveEngineSyncBootstrapScheduleRestoration,
   createAsyncEngineSyncLifecyclePersistenceEffects,
@@ -215,6 +208,16 @@ import {
   registerAsyncEngineSyncLifecycle,
   registerSyncEngineSyncLifecycle,
 } from './engine-sync-lifecycle.js';
+import {
+  acquireEnginePolling,
+  assertEnginePersistedPollingEvidence,
+  assertEnginePollingEvidence,
+} from './engine-sync-polling-transition.js';
+import {
+  engineSyncReconciliationPollingEvidenceRevision,
+  executeEngineSyncReconciliationTransition,
+  type EngineSyncReconciliationHandoffSnapshot,
+} from './engine-sync-reconciliation-transition.js';
 import {
   executeEngineSyncBootstrapActivationCommand,
   executeEngineSyncBootstrapActivationTransition,
@@ -1632,13 +1635,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public completeSyncClaim(
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
   ): SyncPersistenceOccurrenceResult {
-    let snapshot: ReturnType<typeof this.reconciliationHandoffSnapshot> |
-      undefined;
     try {
-      return this.#database.transaction(() => {
-        snapshot = this.reconciliationHandoffSnapshot(input);
-        const plan = planEngineSyncReconciliationHandoff(input, snapshot);
-        return executeEngineSyncReconciliationHandoff(plan, {
+      return executeEngineSyncReconciliationTransition(input, {
+        runInTransaction: (apply) => this.#database.transaction(() =>
+          apply(this.reconciliationHandoffSnapshot(input), {
           advanceSyncProcess: (advance) =>
             this.#execute({ kind: 'SET_SYNC_PROCESS_PHASE', ...advance }),
           beginReconciliation: (begin) =>
@@ -1659,54 +1659,36 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             engineSyncReconciliationPollingEvidenceRevision(
               this.reconciliationHandoffSnapshot(input),
             ),
-        });
-      })();
-    } catch (error) {
-      if (snapshot !== undefined) {
-        const failure = planEngineSyncReconciliationHandoffFailure({
-          command: input,
-          snapshot,
-          error,
-        });
-        if (failure !== undefined) {
-          try {
-            this.#database.transaction(() => {
-              if (failure.pollingRunId !== undefined) {
-                this.#persistence.failPollingRun(
-                  failure.pollingRunId,
-                  failure.message,
-                );
-              }
-              this.#persistence.beginReconciliationRun(
-                input.reconciliationRunId,
-                input.sourceSystemId,
-                input.targetSystemId,
-                input.entityId,
-              );
-              this.#persistence.failReconciliationRun(
-                input.reconciliationRunId,
+          }))(),
+        recordFailure: (failure) => {
+          this.#database.transaction(() => {
+            if (failure.pollingRunId !== undefined) {
+              this.#persistence.failPollingRun(
+                failure.pollingRunId,
                 failure.message,
               );
-            })();
-          } catch (loggingError) {
-            const loggingMessage = loggingError instanceof Error
-              ? loggingError.message
-              : String(loggingError);
-            throw new Error(
-              `${failure.message}; reconciliation failure logging failed: ` +
-                loggingMessage,
-              { cause: loggingError },
+            }
+            this.#persistence.beginReconciliationRun(
+              input.reconciliationRunId,
+              input.sourceSystemId,
+              input.targetSystemId,
+              input.entityId,
             );
-          }
-        }
-      }
+            this.#persistence.failReconciliationRun(
+              input.reconciliationRunId,
+              failure.message,
+            );
+          })();
+        },
+      });
+    } catch (error) {
       throw this.translateLeaseContention(error, input);
     }
   }
 
   private reconciliationHandoffSnapshot(
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
-  ): Parameters<typeof planEngineSyncReconciliationHandoff>[1] {
+  ): EngineSyncReconciliationHandoffSnapshot {
     const run = this.#database.prepare(`
       SELECT phase, lease_owner, lease_expires_at, completed_at
       FROM sync_runs
