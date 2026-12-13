@@ -81,17 +81,10 @@ import {
 import { normalizeRemoteTimestamp } from './remote-values.js';
 import {
   assertEngineReconciliationContributionEvidence,
-  assertEngineSyncBootstrapPhase,
-  assertEngineSyncBootstrapReport,
-  assertEngineSyncBootstrapRevision,
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
-  engineSyncBootstrapRequired,
-  planEngineSyncBootstrapActivation,
-  planEngineSyncBootstrapReviewHandoff,
-  resolveEngineSyncBootstrapScheduleRestoration,
-} from './engine-sync-lifecycle.js';
+} from './engine-sync-occurrence-transition.js';
 import {
   acquireEnginePolling,
   assertEnginePersistedPollingEvidence,
@@ -103,20 +96,27 @@ import {
   type EngineSyncReconciliationHandoffSnapshot,
 } from './engine-sync-reconciliation-transition.js';
 import {
+  engineSyncBootstrapRequired,
   executeAsyncEngineSyncManualRunAdmissionTransition,
   executeAsyncEngineSyncScheduleIntentTransition,
+  resolveEngineSyncBootstrapScheduleRestoration,
 } from './engine-sync-schedule-transition.js';
 import {
   executeEngineSyncBootstrapActivationCommand,
   executeEngineSyncBootstrapActivationTransition,
+  planEngineSyncBootstrapActivation,
 } from './engine-sync-bootstrap-activation-transition.js';
 import {
+  assertEngineSyncBootstrapPhase,
+  assertEngineSyncBootstrapReport,
+  assertEngineSyncBootstrapRevision,
   bootstrapRefreshInspection,
   executeEngineSyncBootstrapPairingReviewTransition,
   executeEngineSyncBootstrapProposalAcceptanceTransition,
   executeEngineSyncBootstrapRefreshTransition,
   executeEngineSyncBootstrapStartTransition,
   executeEngineSyncBootstrapTargetClassificationTransition,
+  planEngineSyncBootstrapReviewHandoff,
   resolveEngineSyncBootstrapOperatorCommand,
 } from './engine-sync-bootstrap-review-transition.js';
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';

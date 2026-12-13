@@ -191,18 +191,11 @@ import type {
 } from './engine-identity-state.js';
 import {
   assertEngineReconciliationContributionEvidence,
-  assertEngineSyncBootstrapPhase,
-  assertEngineSyncBootstrapReport,
-  assertEngineSyncBootstrapRevision,
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
-  engineSyncBootstrapRequired,
-  evaluateEngineSyncBootstrapActivationFreshness,
-  planEngineSyncBootstrapActivation,
-  type EngineSyncBootstrapActivationCompletion,
-  planEngineSyncBootstrapReviewHandoff,
-  resolveEngineSyncBootstrapScheduleRestoration,
+} from './engine-sync-occurrence-transition.js';
+import {
   createAsyncEngineSyncLifecyclePersistenceEffects,
   createSyncEngineSyncLifecyclePersistenceEffects,
   registerAsyncEngineSyncLifecycle,
@@ -219,18 +212,29 @@ import {
   type EngineSyncReconciliationHandoffSnapshot,
 } from './engine-sync-reconciliation-transition.js';
 import {
+  evaluateEngineSyncBootstrapActivationFreshness,
   executeEngineSyncBootstrapActivationCommand,
   executeEngineSyncBootstrapActivationTransition,
+  planEngineSyncBootstrapActivation,
+  type EngineSyncBootstrapActivationCompletion,
 } from './engine-sync-bootstrap-activation-transition.js';
 import {
+  assertEngineSyncBootstrapPhase,
+  assertEngineSyncBootstrapReport,
+  assertEngineSyncBootstrapRevision,
   bootstrapRefreshInspection,
   executeEngineSyncBootstrapPairingReviewTransition,
   executeEngineSyncBootstrapProposalAcceptanceTransition,
   executeEngineSyncBootstrapRefreshTransition,
   executeEngineSyncBootstrapStartTransition,
   executeEngineSyncBootstrapTargetClassificationTransition,
+  planEngineSyncBootstrapReviewHandoff,
   resolveEngineSyncBootstrapOperatorCommand,
 } from './engine-sync-bootstrap-review-transition.js';
+import {
+  engineSyncBootstrapRequired,
+  resolveEngineSyncBootstrapScheduleRestoration,
+} from './engine-sync-schedule-transition.js';
 import {
   getAsyncEngineRetention,
   getSyncEngineRetention,

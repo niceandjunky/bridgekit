@@ -12,7 +12,7 @@ import type {
 import {
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
-} from './engine-sync-lifecycle.js';
+} from './engine-sync-occurrence-transition.js';
 import {
   assertEnginePersistedPollingEvidence,
   type EnginePollingEvidenceRecord,
