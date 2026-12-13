@@ -12,16 +12,20 @@ import {
 import {
   isSyncPersistenceContributionRegistration,
   SyncPersistenceCommandError,
+  SyncPersistenceOperationError,
   type AcquirePollingInput,
   type BeginSyncBootstrapCommand,
   type CompleteSyncBootstrapCommand,
+  type CompleteSyncRunInput,
   type CompleteSyncTriggerProcessingInput,
   type DisableSyncScheduleInput,
   type EnableSyncScheduleInput,
+  type FailSyncRunInput,
   type FailSyncBootstrapCommand,
   type ImmediateSyncBootstrapCommand,
   type InspectSyncBootstrapInput,
   type InspectSyncScheduleInput,
+  type LockSyncRunInput,
   type ManualSyncRunRequest,
   type PersistedSyncBootstrapRun,
   type PersistedSyncBootstrapSnapshots,
@@ -30,6 +34,9 @@ import {
   type ReconciliationDesiredProjection,
   type ReconciliationMappingUpdate,
   type ReconciliationState,
+  type RegisterSyncScheduleInput,
+  type RenewSyncRunLeaseInput,
+  type RetrySyncRunInput,
   type RefreshSyncBootstrapCommand,
   type ResolvedSyncBootstrapOperatorCommand,
   type RequestManualSyncRunInput,
@@ -54,6 +61,7 @@ import {
   type SyncPersistencePollingResult,
   type SyncProcessContributionEvidence,
   type SyncScheduleInspection,
+  type SyncRunInspection,
   type UpdateSyncScheduleRecurrenceInput,
   updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
@@ -82,6 +90,7 @@ import {
   engineSyncBootstrapRequired,
   executeAsyncEngineSyncManualRunAdmissionTransition,
   executeAsyncEngineSyncScheduleIntentTransition,
+  executeAsyncEngineSyncScheduleBootstrapTransition,
   resolveEngineSyncBootstrapScheduleRestoration,
 } from './engine-sync-schedule-transition.js';
 import {
@@ -103,7 +112,11 @@ import {
   resolveEngineSyncBootstrapReviewPhase,
   resolveEngineSyncBootstrapOperatorCommand,
 } from './engine-sync-bootstrap-review-transition.js';
-import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
+import {
+  syncScheduleDefinitionSchema,
+  type SyncRunClaim,
+  type SyncScheduleRegistration,
+} from '../contracts/sync-schedule.js';
 import {
   getSelectedSyncStorageCapabilities,
   SyncStorageOperationError,
@@ -209,6 +222,393 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<SyncScheduleInspection> {
     const row = await this.requireSchedule(input.processName);
     return this.scheduleInspection(row, input.now ?? new Date());
+  }
+
+  public async registerSyncSchedule(
+    input: RegisterSyncScheduleInput,
+  ): Promise<SyncScheduleRegistration> {
+    return runAsyncSyncPersistenceOperation(
+      'REGISTER_SYNC_SCHEDULE',
+      async () => {
+        const { now, ...rawDefinition } = input;
+        const definition = syncScheduleDefinitionSchema.parse(rawDefinition);
+        assertTimeZone(definition.timeZone);
+        return this.transaction(async (database) => {
+          const storage = getSelectedSyncStorageCapabilities(database);
+          await storage.schedule.register({
+            processName: definition.processName,
+            sourceSystem: definition.sourceSystem,
+            eventType: definition.eventType,
+            bootstrapPolicy: definition.bootstrapPolicy,
+            recurrence: definition.recurrence,
+            timeZone: definition.timeZone,
+            enabled: definition.enabled,
+            nextDueAt: nextOccurrence(
+              definition.recurrence,
+              definition.timeZone,
+              now ?? new Date(),
+            ).toISOString(),
+          });
+          return await executeAsyncEngineSyncScheduleBootstrapTransition({
+            policy: definition.bootstrapPolicy,
+          }, {
+            latestBootstrapRunId: async () => {
+              const latest = await storage.bootstrap.loadLatest({
+                processName: definition.processName,
+              });
+              return latest.kind === 'FOUND'
+                ? latest.value.bootstrapRunId
+                : undefined;
+            },
+            createAwaitingBootstrap: async () => {
+              const schedule = await requireScheduleStorage(
+                database,
+                definition.processName,
+              );
+              await storage.bootstrap.create({
+                bootstrapRunId: randomUUID(),
+                processName: definition.processName,
+                sourceSystemId: definition.sourceSystem,
+                targetSystemId: null,
+                entityId: null,
+                syncRunId: randomUUID(),
+                scheduleWasEnabled: schedule.enabled,
+              });
+            },
+            bootstrapRequired: () =>
+              this.bootstrapRequired(database, definition.processName),
+            applyBootstrapGate: async (required) => {
+              await storage.schedule.applyBootstrapGate({
+                processName: definition.processName,
+                required,
+              });
+              return engineSyncScheduleRegistrationFromStorage(
+                await requireScheduleStorage(database, definition.processName),
+              );
+            },
+          });
+        });
+      },
+    );
+  }
+
+  public async inspectSyncRun(
+    syncRunId: string,
+  ): Promise<SyncRunInspection | undefined> {
+    return runAsyncSyncPersistenceOperation(
+      'INSPECT_SYNC_RUN',
+      async () => {
+        const loaded = await getSelectedSyncStorageCapabilities(
+          this.#database,
+        ).syncOccurrence.load({ syncRunId });
+        return loaded.kind === 'MISSING'
+          ? undefined
+          : remoteSyncRunInspection(loaded.value);
+      },
+    );
+  }
+
+  public async lockSyncRun(input: LockSyncRunInput): Promise<SyncRunClaim> {
+    return runAsyncSyncPersistenceOperation('LOCK_SYNC_RUN', () =>
+      this.transaction(async (database) => {
+      const storage = getSelectedSyncStorageCapabilities(database);
+      const loaded = await storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (loaded.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'NOT_FOUND',
+          `Sync Run ${input.syncRunId} was not found`,
+        );
+      }
+      const claimed = await storage.syncOccurrence.claim({
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        leaseExpiresAt: input.leaseExpiresAt,
+        now: (input.now ?? new Date()).toISOString(),
+      });
+      if (claimed.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Run ${input.syncRunId} has no claimable lease`,
+        );
+      }
+      const attached = await storage.schedule.claimLease({
+        processName: loaded.value.processName,
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        leaseExpiresAt: input.leaseExpiresAt,
+      });
+      if (attached.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Schedule for run ${input.syncRunId} rejected its lease`,
+        );
+      }
+      const refreshed = await storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (refreshed.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Run ${input.syncRunId} disappeared after claim`,
+        );
+      }
+      return remoteSyncRunClaim(refreshed.value);
+    }));
+  }
+
+  public async renewSyncRunLease(
+    input: RenewSyncRunLeaseInput,
+  ): Promise<SyncRunClaim> {
+    return runAsyncSyncPersistenceOperation('RENEW_SYNC_RUN_LEASE', () =>
+      this.transaction(async (database) => {
+      const storage = getSelectedSyncStorageCapabilities(database);
+      const loaded = await storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (loaded.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'NOT_FOUND',
+          `Sync Run ${input.syncRunId} was not found`,
+        );
+      }
+      const renewed = await storage.syncOccurrence.renewLease({
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        leaseExpiresAt: input.leaseExpiresAt,
+        now: (input.now ?? new Date()).toISOString(),
+      });
+      if (renewed.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Run ${input.syncRunId} lease is no longer active`,
+        );
+      }
+      const scheduleRenewal = await storage.schedule.renewLease({
+        processName: loaded.value.processName,
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        leaseExpiresAt: input.leaseExpiresAt,
+      });
+      if (scheduleRenewal.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Schedule for run ${input.syncRunId} did not renew its lease`,
+        );
+      }
+      const refreshed = await storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (refreshed.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Run ${input.syncRunId} disappeared after lease renewal`,
+        );
+      }
+      return remoteSyncRunClaim(refreshed.value);
+    }));
+  }
+
+  public async retrySyncRun(
+    input: RetrySyncRunInput,
+  ): Promise<SyncPersistenceOccurrenceResult> {
+    return runAsyncSyncPersistenceOperation('RETRY_SYNC_RUN', () =>
+      this.transaction(async (database) => {
+      const storage = getSelectedSyncStorageCapabilities(database);
+      const loaded = await storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (loaded.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'NOT_FOUND',
+          `Sync Run ${input.syncRunId} was not found`,
+        );
+      }
+      const released = await storage.syncOccurrence.release({
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        errorMessage: input.errorMessage,
+        ...(input.now === undefined ? {} : { now: input.now.toISOString() }),
+      });
+      if (released.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Run ${input.syncRunId} lease is no longer active`,
+        );
+      }
+      const scheduleRelease = await storage.schedule.releaseLease({
+        processName: loaded.value.processName,
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+      });
+      if (scheduleRelease.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Schedule for run ${input.syncRunId} did not release its lease`,
+        );
+      }
+      const refreshed = await storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (refreshed.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Run ${input.syncRunId} disappeared after retry`,
+        );
+      }
+      return genericResult(
+        'RETRY_SYNC_RUN',
+        'SYNC_RUN',
+        input.syncRunId,
+        refreshed.value.phase,
+        refreshed.value,
+      );
+    }));
+  }
+
+  public async completeSyncRun(
+    input: CompleteSyncRunInput,
+  ): Promise<SyncPersistenceOccurrenceResult> {
+    return runAsyncSyncPersistenceOperation('COMPLETE_SYNC_RUN', () =>
+      this.transaction(async (database) => {
+      const storage = getSelectedSyncStorageCapabilities(database);
+      const loaded = await storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (loaded.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'NOT_FOUND',
+          `Sync Run ${input.syncRunId} was not found`,
+        );
+      }
+      assertEngineSyncRunLease({
+        syncRunId: input.syncRunId,
+        phase: loaded.value.phase,
+        leaseOwner: loaded.value.leaseOwner,
+        leaseExpiresAt: loaded.value.leaseExpiresAt,
+        completedAt: loaded.value.completedAt,
+        expectedLeaseOwner: input.leaseOwner,
+        ...(input.now === undefined
+          ? {}
+          : { leaseFenceAt: input.now.toISOString() }),
+      });
+      const finalization = await storage.syncOccurrence.loadFinalization({
+        triggerId: loaded.value.triggerId,
+      });
+      if (finalization.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Run ${input.syncRunId} finalization evidence was not found`,
+        );
+      }
+      const finalized = await storage.syncOccurrence.finalize({
+        syncRunId: input.syncRunId,
+        phase: planEngineSyncOccurrenceFinalization({
+          hasPendingManualReview:
+            finalization.value.hasPendingManualReview,
+          hasIncompleteAction: finalization.value.hasIncompleteAction,
+        }),
+      });
+      if (finalized.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Run ${input.syncRunId} could not be completed`,
+        );
+      }
+      const released = await storage.schedule.completeOccurrence({
+        processName: loaded.value.processName,
+        syncRunId: input.syncRunId,
+      });
+      if (released.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Schedule for run ${input.syncRunId} did not release its run`,
+        );
+      }
+      const refreshed = await storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (refreshed.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Run ${input.syncRunId} disappeared after completion`,
+        );
+      }
+      return genericResult(
+        'COMPLETE_SYNC_RUN',
+        'SYNC_RUN',
+        input.syncRunId,
+        refreshed.value.phase,
+        refreshed.value,
+      );
+    }));
+  }
+
+  public async failSyncRun(
+    input: FailSyncRunInput,
+  ): Promise<SyncPersistenceOccurrenceResult> {
+    return runAsyncSyncPersistenceOperation('FAIL_SYNC_RUN', () =>
+      this.transaction(async (database) => {
+      const storage = getSelectedSyncStorageCapabilities(database);
+      const loaded = await storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (loaded.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'NOT_FOUND',
+          `Sync Run ${input.syncRunId} was not found`,
+        );
+      }
+      const now = (input.now ?? new Date()).toISOString();
+      assertEngineSyncRunLease({
+        syncRunId: input.syncRunId,
+        phase: loaded.value.phase,
+        leaseOwner: loaded.value.leaseOwner,
+        leaseExpiresAt: loaded.value.leaseExpiresAt,
+        completedAt: loaded.value.completedAt,
+        expectedLeaseOwner: input.leaseOwner,
+        leaseFenceAt: now,
+      });
+      const failed = await storage.syncOccurrence.fail({
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        errorMessage: input.errorMessage,
+        now,
+      });
+      if (failed.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Run ${input.syncRunId} could not be failed`,
+        );
+      }
+      const released = await storage.schedule.completeOccurrence({
+        processName: loaded.value.processName,
+        syncRunId: input.syncRunId,
+      });
+      if (released.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Schedule for run ${input.syncRunId} did not release its run`,
+        );
+      }
+      const refreshed = await storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (refreshed.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Run ${input.syncRunId} disappeared after failure`,
+        );
+      }
+      return genericResult(
+        'FAIL_SYNC_RUN',
+        'SYNC_RUN',
+        input.syncRunId,
+        refreshed.value.phase,
+        refreshed.value,
+      );
+    }));
   }
 
   public async enableSyncSchedule(
@@ -837,25 +1237,34 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   }
 
   public async lockSyncSchedule(processName: string): Promise<void> {
-    await getSelectedSyncStorageCapabilities(this.#database).schedule.lock({
-      processName,
-    });
+    return runAsyncSyncPersistenceOperation(
+      'LOCK_SYNC_SCHEDULE',
+      async () => {
+        await getSelectedSyncStorageCapabilities(
+          this.#database,
+        ).schedule.lock({ processName });
+      },
+    );
   }
 
   public async advanceSyncProcess(
     input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
   ): Promise<SyncPersistenceOccurrenceResult> {
-    return this.transaction((database) =>
-      advancePostgresSyncProcess(database, input),
+    return runAsyncSyncPersistenceOperation(
+      'ADVANCE_SYNC_PROCESS',
+      () => this.transaction((database) =>
+        advancePostgresSyncProcess(database, input)),
     );
   }
 
   public async completeSyncClaim(
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
   ): Promise<SyncPersistenceOccurrenceResult> {
-    return executeAsyncEngineSyncReconciliationTransition(input, {
-      runInTransaction: (apply) =>
-        this.transaction(async (database) => {
+    return runAsyncSyncPersistenceOperation(
+      'COMPLETE_SYNC_CLAIM',
+      () => executeAsyncEngineSyncReconciliationTransition(input, {
+        runInTransaction: (apply) =>
+          this.transaction(async (database) => {
           const storage = getSelectedSyncStorageCapabilities(
             database,
           ).pollingReconciliation;
@@ -898,8 +1307,9 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             entityId: input.entityId,
             message: failure.message,
           });
-        }),
-    });
+          }),
+      }),
+    );
   }
 
   private async reconciliationHandoffSnapshot(
@@ -2547,10 +2957,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       nextDueAt: row.nextDueAt,
       due: row.enabled &&
         Date.parse(row.nextDueAt) <= now.getTime(),
-      lastOccurrenceAt: row.lastOccurrenceAt === null
-        ? undefined
-        : row.lastOccurrenceAt,
-      activeRunId: row.activeRunId ?? undefined,
+      ...(row.lastOccurrenceAt === null
+        ? {}
+        : { lastOccurrenceAt: row.lastOccurrenceAt }),
+      ...(row.activeRunId === null
+        ? {}
+        : { activeRunId: row.activeRunId }),
       bootstrapGate: {
         policy: row.bootstrapPolicy,
         required: await this.bootstrapRequired(
@@ -2602,6 +3014,62 @@ function genericResult(
       state,
       durableState,
     }),
+  };
+}
+
+async function runAsyncSyncPersistenceOperation<Result>(
+  operation:
+    import('../contracts/sync-persistence.js').SyncPersistenceOperation,
+  execute: () => Promise<Result>,
+): Promise<Result> {
+  try {
+    return await execute();
+  } catch (error) {
+    if (
+      error instanceof SyncPersistenceCommandError ||
+      error instanceof SyncPersistenceOperationError
+    ) {
+      throw error;
+    }
+    throw new SyncPersistenceOperationError(operation, { cause: error });
+  }
+}
+
+function remoteSyncRunInspection(
+  row: import('./sync-storage-capabilities.js').SyncOccurrenceStorageSnapshot,
+): SyncRunInspection {
+  return {
+    id: row.syncRunId,
+    processName: row.processName,
+    scheduledOccurrenceAt: row.scheduledOccurrenceAt,
+    triggerId: row.triggerId,
+    phase: row.phase as SyncRunInspection['phase'],
+    attempts: row.attempts,
+    leaseOwner: row.leaseOwner,
+    leaseExpiresAt: row.leaseExpiresAt,
+    completedAt: row.completedAt,
+    errorMessage: row.errorMessage,
+  };
+}
+
+function remoteSyncRunClaim(
+  row: import('./sync-storage-capabilities.js').SyncOccurrenceStorageSnapshot,
+): SyncRunClaim {
+  if (row.leaseOwner === null || row.leaseExpiresAt === null) {
+    throw new SyncPersistenceCommandError(
+      'CORRUPT_STATE',
+      `Sync Run ${row.syncRunId} was claimed without a lease`,
+    );
+  }
+  return {
+    id: row.syncRunId,
+    processName: row.processName,
+    scheduledOccurrenceAt: row.scheduledOccurrenceAt,
+    triggerId: row.triggerId,
+    phase: row.phase as SyncRunClaim['phase'],
+    attempts: row.attempts,
+    leaseOwner: row.leaseOwner,
+    leaseExpiresAt: row.leaseExpiresAt,
   };
 }
 

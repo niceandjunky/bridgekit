@@ -592,6 +592,8 @@ describe('SyncScheduleService', () => {
       const before = await persistence.inspectSyncSchedule({
         processName: 'remote-recurrence',
       });
+      expect(before).not.toHaveProperty('lastOccurrenceAt');
+      expect(before).not.toHaveProperty('activeRunId');
 
       const after = await persistence.updateSyncScheduleRecurrence({
         processName: 'remote-recurrence',

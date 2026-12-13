@@ -230,6 +230,13 @@ export interface FinalizeSyncOccurrenceStorageEffect {
   readonly phase: 'COMPLETE' | 'PARTIAL';
 }
 
+export interface FailSyncOccurrenceStorageEffect {
+  readonly syncRunId: string;
+  readonly leaseOwner: string;
+  readonly now: string;
+  readonly errorMessage: string;
+}
+
 export interface SyncOccurrenceFinalizationStorageSnapshot {
   readonly syncRunId: string;
   readonly processName: string;
@@ -835,6 +842,9 @@ export interface SyncStorageOccurrenceCapabilities {
   ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
   finalize(
     effect: FinalizeSyncOccurrenceStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  fail(
+    effect: FailSyncOccurrenceStorageEffect,
   ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
   updateFinalPhase(
     effect: FinalizeSyncOccurrenceStorageEffect,

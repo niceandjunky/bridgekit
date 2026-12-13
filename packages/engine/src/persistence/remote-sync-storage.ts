@@ -843,6 +843,16 @@ export function createRemoteSyncStorageCapabilities(
         [effect.phase, effect.syncRunId],
         'finalize',
       ),
+      fail: (effect) => updateOccurrence(
+        'failSyncOccurrenceStorage',
+        [
+          effect.errorMessage,
+          effect.syncRunId,
+          effect.leaseOwner,
+          effect.now,
+        ],
+        'fail',
+      ),
       updateFinalPhase: (effect) => updateOccurrence(
         'updateFinalSyncOccurrenceStorage',
         [effect.phase, effect.syncRunId],

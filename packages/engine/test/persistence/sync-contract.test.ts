@@ -25,6 +25,9 @@ import {
   getSelectedSyncStorageCapabilities,
 } from '../../src/persistence/sync-storage-capabilities.js';
 import * as publicEngine from '../../src/index.js';
+import {
+  SyncPersistenceOperationError,
+} from '../../src/contracts/sync-persistence.js';
 
 const databaseCases = allAppDatabaseCases().map((testCase) =>
   testCase.driver === 'sqlite'
@@ -48,6 +51,327 @@ if (liveAppDatabaseCases().length === 0) {
 describe.each(databaseCases)(
   '$driver Sync contract',
   (testCase) => {
+    it('registers a Sync Schedule through the canonical module', async () => {
+      const persistence = await openTestAppPersistence(testCase);
+      const processName = `canonical-schedule-${randomUUID()}`;
+      try {
+        const registered = await persistence.sync.registerSyncSchedule({
+          processName,
+          sourceSystem: 'canonical-source',
+          eventType: 'canonical.sync',
+          bootstrapPolicy: 'none',
+          recurrence: { type: 'hourly', minute: 20 },
+          timeZone: 'UTC',
+          now: new Date('2030-01-01T00:00:00.000Z'),
+        });
+
+        expect(registered).toEqual({
+          processName,
+          sourceSystem: 'canonical-source',
+          eventType: 'canonical.sync',
+          bootstrapPolicy: 'none',
+          revision: '0',
+          recurrence: { type: 'hourly', minute: 20 },
+          timeZone: 'UTC',
+          enabled: true,
+          nextDueAt: '2030-01-01T00:20:00.000Z',
+        });
+        await expect(persistence.sync.inspectSyncSchedule({
+          processName,
+          now: new Date('2030-01-01T00:10:00.000Z'),
+        })).resolves.toMatchObject({
+          processName,
+          revision: '0',
+          enabled: true,
+          nextDueAt: '2030-01-01T00:20:00.000Z',
+          due: false,
+        });
+      } finally {
+        await persistence.execute(
+          'DELETE FROM sync_schedules WHERE process_name = ?',
+          [processName],
+        );
+        await closePersistenceForCase(persistence, testCase);
+      }
+    });
+
+    it('preserves infrastructure causes with semantic operation context',
+      async () => {
+        const persistence = await openTestAppPersistence(testCase);
+        await closePersistenceForCase(persistence, testCase);
+
+        const operation = persistence.sync.registerSyncSchedule({
+          processName: `closed-persistence-${randomUUID()}`,
+          sourceSystem: 'canonical-source',
+          eventType: 'canonical.sync',
+          bootstrapPolicy: 'none',
+          recurrence: { type: 'hourly', minute: 10 },
+          timeZone: 'UTC',
+        });
+
+        await expect(operation).rejects.toSatisfy((error: unknown) =>
+          error instanceof SyncPersistenceOperationError &&
+          error.operation === 'REGISTER_SYNC_SCHEDULE' &&
+          error.cause !== undefined
+        );
+      });
+
+    it('owns Sync Run lock and retry durability atomically', async () => {
+      const persistence = await openTestAppPersistence(testCase);
+      const suffix = randomUUID();
+      const processName = `canonical-run-${suffix}`;
+      let syncRunId: string | undefined;
+      let triggerId: string | undefined;
+      try {
+        await persistence.sync.registerSyncSchedule({
+          processName,
+          sourceSystem: 'canonical-source',
+          eventType: 'canonical.sync',
+          bootstrapPolicy: 'none',
+          recurrence: { type: 'hourly', minute: 20 },
+          timeZone: 'UTC',
+          now: new Date('2030-01-01T00:00:00.000Z'),
+        });
+        const request = await persistence.sync.requestManualSyncRun({
+          processName,
+          requestedAt: new Date('2030-01-01T00:21:00.000Z'),
+        });
+        if (!request.accepted) {
+          throw new Error(`Expected manual Sync Run acceptance: ${request.reason}`);
+        }
+        syncRunId = request.runId;
+        triggerId = request.triggerId;
+
+        await expect(persistence.sync.lockSyncRun({
+          syncRunId,
+          leaseOwner: 'worker-a',
+          leaseExpiresAt: '2030-01-01T00:26:00.000Z',
+          now: new Date('2030-01-01T00:21:00.000Z'),
+        })).resolves.toMatchObject({
+          id: syncRunId,
+          processName,
+          phase: 'PENDING_POLL',
+          attempts: 1,
+          leaseOwner: 'worker-a',
+          leaseExpiresAt: '2030-01-01T00:26:00.000Z',
+        });
+        await expect(persistence.sync.renewSyncRunLease({
+          syncRunId,
+          leaseOwner: 'worker-a',
+          leaseExpiresAt: '2030-01-01T00:28:00.000Z',
+          now: new Date('2030-01-01T00:21:15.000Z'),
+        })).resolves.toMatchObject({
+          id: syncRunId,
+          attempts: 1,
+          leaseOwner: 'worker-a',
+          leaseExpiresAt: '2030-01-01T00:28:00.000Z',
+        });
+        await expect(persistence.sync.lockSyncRun({
+          syncRunId,
+          leaseOwner: 'worker-b',
+          leaseExpiresAt: '2030-01-01T00:27:00.000Z',
+          now: new Date('2030-01-01T00:21:30.000Z'),
+        })).rejects.toMatchObject({
+          name: 'SyncPersistenceCommandError',
+          code: 'LEASE_LOST',
+        });
+        await expect(persistence.sync.retrySyncRun({
+          syncRunId,
+          leaseOwner: 'worker-a',
+          errorMessage: 'SOURCE_UNAVAILABLE',
+          now: new Date('2030-01-01T00:22:00.000Z'),
+        })).resolves.toMatchObject({
+          kind: 'RETRY_SYNC_RUN',
+          occurrenceType: 'SYNC_RUN',
+          occurrenceId: syncRunId,
+          state: 'PENDING_POLL',
+        });
+        await expect(persistence.sync.inspectSyncRun(syncRunId)).resolves.toEqual({
+          id: syncRunId,
+          processName,
+          scheduledOccurrenceAt: '2030-01-01T00:21:00.000Z',
+          triggerId,
+          phase: 'PENDING_POLL',
+          attempts: 1,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          completedAt: null,
+          errorMessage: 'SOURCE_UNAVAILABLE',
+        });
+        await persistence.sync.lockSyncRun({
+          syncRunId,
+          leaseOwner: 'worker-c',
+          leaseExpiresAt: '2030-01-01T00:29:00.000Z',
+          now: new Date('2030-01-01T00:22:00.000Z'),
+        });
+        await persistence.execute(`
+          UPDATE sync_schedules
+          SET active_run_id = NULL,
+              lease_owner = NULL,
+              lease_expires_at = NULL
+          WHERE process_name = ?
+        `, [processName]);
+
+        await expect(persistence.sync.retrySyncRun({
+          syncRunId,
+          leaseOwner: 'worker-c',
+          errorMessage: 'ROLLBACK_TEST',
+          now: new Date('2030-01-01T00:23:00.000Z'),
+        })).rejects.toMatchObject({
+          name: 'SyncPersistenceCommandError',
+          code: 'LEASE_LOST',
+        });
+        await expect(persistence.sync.inspectSyncRun(syncRunId)).resolves
+          .toMatchObject({
+            phase: 'PENDING_POLL',
+            leaseOwner: 'worker-c',
+            leaseExpiresAt: '2030-01-01T00:29:00.000Z',
+            errorMessage: 'SOURCE_UNAVAILABLE',
+          });
+        await expect(persistence.sync.lockSyncRun({
+          syncRunId: 'missing-run',
+          leaseOwner: 'worker-a',
+          leaseExpiresAt: '2030-01-01T00:27:00.000Z',
+          now: new Date('2030-01-01T00:22:00.000Z'),
+        })).rejects.toMatchObject({
+          name: 'SyncPersistenceCommandError',
+          code: 'NOT_FOUND',
+        });
+      } finally {
+        if (syncRunId !== undefined) {
+          await persistence.execute(
+            'DELETE FROM sync_runs WHERE id = ?',
+            [syncRunId],
+          );
+        }
+        if (triggerId !== undefined) {
+          await persistence.execute(
+            'DELETE FROM triggers WHERE id = ?',
+            [triggerId],
+          );
+        }
+        await persistence.execute(
+          'DELETE FROM sync_schedules WHERE process_name = ?',
+          [processName],
+        );
+        await closePersistenceForCase(persistence, testCase);
+      }
+    });
+
+    it('completes and fails Sync Runs with atomic schedule release', async () => {
+      const persistence = await openTestAppPersistence(testCase);
+      const suffix = randomUUID();
+      const processName = `canonical-finalization-${suffix}`;
+      const cleanupRunIds: string[] = [];
+      const cleanupTriggerIds: string[] = [];
+      try {
+        await persistence.sync.registerSyncSchedule({
+          processName,
+          sourceSystem: 'canonical-source',
+          eventType: 'canonical.sync',
+          bootstrapPolicy: 'none',
+          recurrence: { type: 'hourly', minute: 30 },
+          timeZone: 'UTC',
+          now: new Date('2030-01-01T00:00:00.000Z'),
+        });
+        const failedRequest = await persistence.sync.requestManualSyncRun({
+          processName,
+          requestedAt: new Date('2030-01-01T00:30:00.000Z'),
+        });
+        if (!failedRequest.accepted) {
+          throw new Error(`Expected failed run admission: ${failedRequest.reason}`);
+        }
+        cleanupRunIds.push(failedRequest.runId);
+        cleanupTriggerIds.push(failedRequest.triggerId);
+        await persistence.sync.lockSyncRun({
+          syncRunId: failedRequest.runId,
+          leaseOwner: 'worker-failure',
+          leaseExpiresAt: '2030-01-01T00:35:00.000Z',
+          now: new Date('2030-01-01T00:30:00.000Z'),
+        });
+
+        await expect(persistence.sync.failSyncRun({
+          syncRunId: failedRequest.runId,
+          leaseOwner: 'worker-failure',
+          errorMessage: 'SOURCE_UNAVAILABLE',
+          now: new Date('2030-01-01T00:31:00.000Z'),
+        })).resolves.toMatchObject({
+          kind: 'FAIL_SYNC_RUN',
+          occurrenceType: 'SYNC_RUN',
+          occurrenceId: failedRequest.runId,
+          state: 'FAILED',
+        });
+        await expect(persistence.sync.inspectSyncRun(
+          failedRequest.runId,
+        )).resolves.toMatchObject({
+          phase: 'FAILED',
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          errorMessage: 'SOURCE_UNAVAILABLE',
+          completedAt: expect.any(String),
+        });
+
+        const completedRequest = await persistence.sync.requestManualSyncRun({
+          processName,
+          requestedAt: new Date('2030-01-01T00:36:00.000Z'),
+        });
+        if (!completedRequest.accepted) {
+          throw new Error(
+            `Expected completed run admission: ${completedRequest.reason}`,
+          );
+        }
+        cleanupRunIds.push(completedRequest.runId);
+        cleanupTriggerIds.push(completedRequest.triggerId);
+        await persistence.sync.lockSyncRun({
+          syncRunId: completedRequest.runId,
+          leaseOwner: 'worker-completion',
+          leaseExpiresAt: '2030-01-01T00:41:00.000Z',
+          now: new Date('2030-01-01T00:36:00.000Z'),
+        });
+        await expect(persistence.sync.completeSyncRun({
+          syncRunId: completedRequest.runId,
+          leaseOwner: 'worker-completion',
+          now: new Date('2030-01-01T00:37:00.000Z'),
+        })).resolves.toMatchObject({
+          kind: 'COMPLETE_SYNC_RUN',
+          occurrenceType: 'SYNC_RUN',
+          occurrenceId: completedRequest.runId,
+          state: 'COMPLETE',
+        });
+        await expect(persistence.sync.inspectSyncRun(
+          completedRequest.runId,
+        )).resolves.toMatchObject({
+          phase: 'COMPLETE',
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          errorMessage: null,
+          completedAt: expect.any(String),
+        });
+        await expect(persistence.sync.inspectSyncSchedule({
+          processName,
+          now: new Date('2030-01-01T00:37:00.000Z'),
+        })).resolves.not.toHaveProperty('activeRunId');
+      } finally {
+        for (const syncRunId of cleanupRunIds) {
+          await persistence.execute(
+            'DELETE FROM sync_runs WHERE id = ?',
+            [syncRunId],
+          );
+        }
+        for (const triggerId of cleanupTriggerIds) {
+          await persistence.execute(
+            'DELETE FROM triggers WHERE id = ?',
+            [triggerId],
+          );
+        }
+        await persistence.execute(
+          'DELETE FROM sync_schedules WHERE process_name = ?',
+          [processName],
+        );
+        await closePersistenceForCase(persistence, testCase);
+      }
+    });
+
     it('selects one private grouped Sync storage capability set',
       async () => {
         const persistence = await openTestAppPersistence(testCase);
