@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { SyncBootstrapPairing } from '../contracts/sync-persistence.js';
+import type { SyncBootstrapPairing } from '../persistence/index.js';
 
 interface BootstrapPairingCandidate {
   reviewCaseSystemId: string;

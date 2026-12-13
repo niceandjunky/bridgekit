@@ -6,7 +6,7 @@ import {
 } from '../contracts/sync-schedule.js';
 import {
   SyncPersistenceCommandError,
-} from '../contracts/sync-persistence.js';
+} from '../persistence/index.js';
 import { errorCategory } from '../error-category.js';
 import {
   type SyncScheduleAdvancementAdapter,

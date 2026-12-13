@@ -28,7 +28,7 @@ import {
 import {
   composeSyncPersistenceContributionFactories,
   type SyncPersistenceContributionsFactory,
-} from './contracts/sync-persistence.js';
+} from './persistence/index.js';
 
 export interface WorkerContributionComposition {
   readonly entityPersistence: AsyncEntityPersistenceContribution;

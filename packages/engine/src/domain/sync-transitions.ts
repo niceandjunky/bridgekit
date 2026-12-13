@@ -6,7 +6,7 @@ import {
   type SyncBootstrapPairing,
   type SyncBootstrapProposalAcceptanceCounts,
   type SyncBootstrapReviewDecision,
-} from '../contracts/sync-persistence.js';
+} from '../persistence/index.js';
 import type {
   SyncClaimProcessResult,
   SyncRecurrence,

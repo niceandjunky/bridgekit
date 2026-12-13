@@ -4,11 +4,9 @@ import type {
   AppPersistence,
   AsyncAppPersistence,
   AsyncAppPersistenceTransaction,
-} from '../persistence/app-persistence-contract.js';
-import type {
   CompleteSyncTriggerProcessingInput,
   SyncTriggerDesireEffect,
-} from '../contracts/sync-persistence.js';
+} from '../persistence/index.js';
 import { isAppClientError, type AppClient } from './app-client.js';
 import {
   getEngineTar,
