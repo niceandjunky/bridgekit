@@ -148,11 +148,9 @@ import {
 } from '../contracts/sync-schedule.js';
 import {
   claimSyncSchedule,
-  type SyncScheduleClaimAdapter,
-} from '../sync/schedule-advancement.js';
-import {
   nextOccurrence,
-} from '../sync/schedule-recurrence.js';
+  type SyncScheduleClaimAdapter,
+} from '../domain/sync-transitions.js';
 import type {
   AppPersistence,
   AppPersistenceOptions,

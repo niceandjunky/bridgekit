@@ -66,11 +66,11 @@ import {
   type UpdateSyncScheduleRecurrenceInput,
   updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
-import { nextOccurrence } from '../sync/schedule.js';
 import {
   claimSyncSchedule,
+  nextOccurrence,
   type SyncScheduleClaimAdapter,
-} from '../sync/schedule-advancement.js';
+} from '../domain/sync-transitions.js';
 import {
   bootstrapProposalRecordKey,
 } from '../domain/sync-transitions.js';

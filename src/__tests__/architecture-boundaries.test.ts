@@ -1314,6 +1314,19 @@ describe('architecture boundaries', () => {
     expect(violations).toEqual([]);
   });
 
+  it('keeps Engine persistence independent from Sync orchestration', () => {
+    const persistenceModules = enginePackageModules.filter(({ relativePath }) =>
+      relativePath.startsWith('persistence/'));
+    const violations = persistenceModules.flatMap(({ relativePath, imports }) =>
+      imports.some((specifier) =>
+        resolveImport(relativePath, specifier)?.startsWith('sync/')
+      )
+        ? [relativePath]
+        : []);
+
+    expect(violations).toEqual([]);
+  });
+
   it('contracts the APP Sync facade to Sync Persistence', () => {
     const contractPath = path.join(
       enginePackageSourceRoot,

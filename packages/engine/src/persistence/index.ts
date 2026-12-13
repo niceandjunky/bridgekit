@@ -7,9 +7,3 @@ export type {
   OpenSyncPersistenceOptions,
   SyncPersistenceContributionsProvider,
 } from './app-persistence-contract.js';
-export {
-  executeEngineSyncOccurrenceRecoveryTransition,
-} from './engine-sync-occurrence-transition.js';
-export {
-  executeEngineSyncScheduleAdmissionTransition,
-} from './engine-sync-schedule-transition.js';
