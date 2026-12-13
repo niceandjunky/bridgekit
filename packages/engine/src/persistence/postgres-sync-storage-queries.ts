@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
+import type {
+  RemoteSyncStorageOperation,
+} from './remote-sync-storage-operation.js';
 
-const postgresSyncStorageQueries: Record<string, string> = {
+const postgresSyncStorageQueries = {
   deleteSyncBootstrapOutcomesByBootstrapRunId: `
       DELETE FROM sync_bootstrap_outcomes WHERE bootstrap_run_id = ?
     `,
@@ -927,10 +930,10 @@ const postgresSyncStorageQueries: Record<string, string> = {
     ORDER BY created_at
     LIMIT 1
   `,
-};
+} satisfies Record<RemoteSyncStorageOperation, string>;
 
 export function postgresSyncStorageSql(
-  operation: string,
+  operation: RemoteSyncStorageOperation,
   parameters: readonly unknown[],
 ): string {
   if (operation === 'markMissingDesiredProjectionsAbsent') {

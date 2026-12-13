@@ -2,8 +2,11 @@
 import {
   postgresSyncStorageSql,
 } from './postgres-sync-storage-queries.js';
+import type {
+  RemoteSyncStorageOperation,
+} from './remote-sync-storage-operation.js';
 
-const mysqlSyncStorageQueries: Record<string, string> = {
+const mysqlSyncStorageQueries = {
   registerSyncScheduleStorage: `
     INSERT INTO sync_schedules (
       process_name, source_system, event_type, bootstrap_policy, recurrence,
@@ -188,10 +191,10 @@ const mysqlSyncStorageQueries: Record<string, string> = {
         WHERE attempt.action_id = latest.action_id
       )
   `,
-};
+} satisfies Partial<Record<RemoteSyncStorageOperation, string>>;
 
 export function mysqlSyncStorageSql(
-  operation: string,
+  operation: RemoteSyncStorageOperation,
   parameters: readonly unknown[],
 ): string {
   return mysqlSyncStorageQueries[operation] ??

@@ -35,6 +35,9 @@ import {
 import {
   postgresSyncStorageSql,
 } from './postgres-sync-storage-queries.js';
+import type {
+  RemoteSyncStorageOperation,
+} from './remote-sync-storage-operation.js';
 import {
   migratePostgresAppSchemaInTransaction,
 } from './migrations/postgres-schema.js';
@@ -815,7 +818,7 @@ function executePostgresSyncStorageOperation<
   Row extends Record<string, unknown>,
 >(
   host: RemoteAppPersistenceExecutionHost,
-  operation: string,
+  operation: RemoteSyncStorageOperation,
   parameters: readonly unknown[] = [],
 ): Promise<{ rows: Row[]; affectedRows: number }> {
   return postgresSyncExecute(
