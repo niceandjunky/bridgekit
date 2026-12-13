@@ -2957,10 +2957,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       nextDueAt: row.nextDueAt,
       due: row.enabled &&
         Date.parse(row.nextDueAt) <= now.getTime(),
-      lastOccurrenceAt: row.lastOccurrenceAt === null
-        ? undefined
-        : row.lastOccurrenceAt,
-      activeRunId: row.activeRunId ?? undefined,
+      ...(row.lastOccurrenceAt === null
+        ? {}
+        : { lastOccurrenceAt: row.lastOccurrenceAt }),
+      ...(row.activeRunId === null
+        ? {}
+        : { activeRunId: row.activeRunId }),
       bootstrapGate: {
         policy: row.bootstrapPolicy,
         required: await this.bootstrapRequired(
