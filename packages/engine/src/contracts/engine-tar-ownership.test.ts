@@ -406,6 +406,7 @@ describe('Engine remaining persistence ownership', () => {
     const deepModules = [
       'src/persistence/engine-identity-state.ts',
       'src/persistence/engine-sync-lifecycle.ts',
+      'src/persistence/engine-sync-lifecycle-transitions.ts',
       'src/persistence/engine-retention.ts',
     ].map((relativePath) => path.join(packageRoot, relativePath));
     for (const deepModule of deepModules) {
