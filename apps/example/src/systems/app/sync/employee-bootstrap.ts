@@ -41,6 +41,7 @@ import type {
   SyncBootstrapActivationResult,
   SyncPersistenceContributionContext,
   SyncPersistenceConnection,
+  AsyncSyncPersistenceConnection,
 } from '@niceandjunky/bridgekit-engine';
 import {
   type EmployeeRepository,
@@ -82,10 +83,7 @@ const learningEmployeeSnapshotSchema = z.object({
 
 type EmployeeBootstrapPersistence =
   | Pick<SyncPersistenceConnection, 'sync'>
-  | Pick<
-      import('@niceandjunky/bridgekit-engine').AsyncAppPersistence,
-      'sync'
-    >;
+  | AsyncSyncPersistenceConnection;
 
 interface RunEmployeeBootstrapBaseOptions {
   appDatabase: EmployeeBootstrapPersistence;

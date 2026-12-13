@@ -76,6 +76,68 @@ it('does not open external database sockets in Mock Outbound Mode', async () => 
   })).resolves.toBe(0);
 });
 
+it('passes focused async Sync Persistence to process modules', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'bridgekit-sync-worker-'));
+  directories.push(directory);
+  const databasePath = path.join(directory, 'app.db');
+  const initialDatabase = initializeDatabase(databasePath);
+  new SyncScheduleService(initialDatabase).register(
+    definition,
+    new Date('2000-01-01T00:00:00.000Z'),
+  );
+  initialDatabase.close();
+
+  const observationsKey =
+    '__bridgekitSyncWorkerFocusedPersistenceObservations';
+  const observations = globalThis as typeof globalThis & {
+    [observationsKey]?: string[][];
+  };
+  observations[observationsKey] = [];
+  try {
+    const bootstrapProcessModule = createPersistenceObservationModule(
+      observationsKey,
+      'processSyncBootstrap',
+      'Bootstrap',
+    );
+    const syncProcessModule = createPersistenceObservationModule(
+      observationsKey,
+      'processSyncClaim',
+      'Claim',
+    );
+
+    await expect(runSyncScheduleWorker({
+      dbPath: databasePath,
+      driver: 'sqlite',
+      schedules: [definition],
+      systemConnections: {},
+      bootstrapProcessModule,
+      syncProcessModule,
+    })).resolves.toBe(0);
+
+    expect(observations[observationsKey]).toEqual([
+      ['Bootstrap', 'sync'],
+      ['Claim', 'sync'],
+    ]);
+  } finally {
+    delete observations[observationsKey];
+  }
+});
+
+function createPersistenceObservationModule(
+  observationsKey: string,
+  exportName: 'processSyncBootstrap' | 'processSyncClaim',
+  label: string,
+): string {
+  return `data:text/javascript,${encodeURIComponent(`
+    export async function ${exportName}(persistence) {
+      globalThis[${JSON.stringify(observationsKey)}].push([
+        ${JSON.stringify(label)},
+        ...Object.keys(persistence).sort(),
+      ]);
+    }
+  `)}`;
+}
+
 function createContext(): {
   database: DatabaseConnection;
   service: SyncScheduleService;

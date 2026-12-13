@@ -1521,6 +1521,27 @@ export interface SyncPersistenceModule {
   ): SyncPersistenceBootstrapInspection;
 }
 
+type AsyncSyncPersistenceMethod<Method> = Method extends
+  (...parameters: infer Parameters) => infer Result
+  ? (...parameters: Parameters) => Promise<Awaited<Result>>
+  : Method;
+
+export type AsyncSyncPersistenceModule = {
+  [Method in keyof SyncPersistenceModule]: AsyncSyncPersistenceMethod<
+    SyncPersistenceModule[Method]
+  >;
+};
+
+/**
+ * Focused persistence capability for asynchronous Client Project Sync
+ * callbacks. The Worker temporarily accepts callbacks typed with the former
+ * full APP Persistence shape and adapts them at this boundary; that bridge
+ * will be retired after Client Projects migrate.
+ */
+export interface AsyncSyncPersistenceConnection {
+  readonly sync: AsyncSyncPersistenceModule;
+}
+
 export type SyncBootstrapOperatorPersistence = {
   inspectBootstrap(
     input: InspectSyncBootstrapInput,

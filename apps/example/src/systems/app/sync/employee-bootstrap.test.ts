@@ -1144,6 +1144,7 @@ describe('employee Sync Bootstrap', () => {
 
   it('runs from production system connections in the schedule worker', async () => {
     const database = await createDatabase();
+    const callbackPersistence = createSqliteAsyncAppPersistence(database);
     const directory = mkdtempSync(
       path.join(tmpdir(), 'bridgekit-employee-bootstrap-'),
     );
@@ -1203,7 +1204,7 @@ describe('employee Sync Bootstrap', () => {
       processName: 'hr-employees-learning',
     }).enabled).toBe(false);
     await authorizeWaitingBootstrap(database);
-    await processSyncBootstrap(database, connections);
+    await processSyncBootstrap(callbackPersistence, connections);
 
     const first = database.prepare(`
       SELECT id, sync_run_id, status, report
@@ -1226,7 +1227,7 @@ describe('employee Sync Bootstrap', () => {
           completed_at = NULL
       WHERE id = ?
     `).run(first.id);
-    await processSyncBootstrap(database, connections);
+    await processSyncBootstrap(callbackPersistence, connections);
 
     expect(database.prepare(`
       SELECT id, sync_run_id, status

@@ -142,6 +142,8 @@ export type {
   SyncBootstrapActivationContribution,
   SyncPersistenceModule,
   SyncPersistenceConnection,
+  AsyncSyncPersistenceModule,
+  AsyncSyncPersistenceConnection,
   SynchronousSyncPersistenceOperations,
   AsyncSyncPersistenceOperations,
   RegisterSyncScheduleInput,

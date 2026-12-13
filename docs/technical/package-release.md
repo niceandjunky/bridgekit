@@ -57,6 +57,16 @@ module should use `openSyncPersistence`. Lower-level Engine tests should call
 the SQLite adapter or Composition seam that owns the behavior under test
 instead of restoring an internal compatibility alias.
 
+Asynchronous `processSyncClaim` and `processSyncBootstrap` callbacks should
+declare `AsyncSyncPersistenceConnection` from
+`@niceandjunky/bridgekit-engine`. That capability exposes only `sync`; it
+deliberately excludes APP-wide close, transaction, TAR, and SQL methods. The
+Worker temporarily adapts registrations typed with the former full
+`AsyncAppPersistence` shape through the focused callback boundary, so existing
+callbacks that consume supported `sync` operations continue to work. New
+templates use the narrow type. The broad callback compatibility form is
+temporary and will be removed in the later persistence-contract contraction.
+
 Repositories should execute portable, parameterized SQL through the supplied
 session rather than retain a vendor client or a synchronous SQLite callback.
 Dialect-specific SQL remains a Client Project responsibility, with the
