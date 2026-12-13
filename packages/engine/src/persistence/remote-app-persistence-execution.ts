@@ -91,4 +91,3 @@ async function runRemoteSyncTransactionCheckpoint<Result>(
     return { kind: 'ROLLED_BACK', error };
   }
 }
-
