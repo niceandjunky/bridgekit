@@ -9,6 +9,10 @@ documented in the [runtime guide](./runtime.md); use the
 [Sync CLI reference](./cli-commands.md) when the issue belongs to a registered
 Sync lifecycle rather than webhook ingestion.
 
+For the Client Project recipe for adding an Event, schema, transform, and
+delivery contribution, use the generated
+[Webhook extension guide](../client-project/common/docs/technical/webhooks.md).
+
 ## HTTP surface
 
 Current routes:

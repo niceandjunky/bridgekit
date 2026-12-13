@@ -47,6 +47,7 @@ boundaries.
 - [Installation and Linux deployment](./docs/technical/installation.md)
 - [Runtime operations](./docs/technical/runtime.md)
 - [Documentation ownership index](./docs/README.md)
+- [Generated Client Project documentation source](./docs/client-project/)
 - [Package release](./docs/technical/package-release.md)
 - [Architecture decisions](./docs/adr/README.md)
 - [Contributor guide](./CONTRIBUTING.md)
@@ -110,6 +111,11 @@ Generated-project ownership and upgrade policy are documented in the
 [installation guide](./docs/technical/installation.md)
 for deterministic flags, Debian/RHEL prerequisites, and copy-ready systemd,
 firewall, upgrade, and backup operations.
+
+The initializer distributes a self-contained, audience-oriented documentation
+set from the canonical [Client Project documentation](./docs/client-project/).
+It includes practical extension guides for Entities, Webhooks, Sync Jobs, and
+vendor adapters as well as template-specific business context.
 
 Package consumers that already own a Node.js project can install the reusable
 Engine and Baseline directly:

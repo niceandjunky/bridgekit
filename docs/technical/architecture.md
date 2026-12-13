@@ -14,6 +14,11 @@ provides reusable transport capabilities; a **Client Project** supplies the
 Systems, data contracts, processes, drivers, and policies that make an
 integration useful for one organisation.
 
+Client Project implementers should use the generated
+[extension guides](../client-project/common/docs/technical/README.md) for the
+public project-owned recipe. This page remains the Engine and package topology
+reference.
+
 The Engine deliberately does not know a Client Project's domain, vendors,
 entities, event names, schedules, matching policy, or operation names. Those
 values enter through a validated contribution. The same Engine process can

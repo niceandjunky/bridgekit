@@ -69,6 +69,9 @@ describe('packed initializer package boundary', () => {
     );
 
     expect(existsSync(path.join(targetDirectory, 'package.json'))).toBe(true);
+    expect(existsSync(
+      path.join(targetDirectory, 'docs/technical/entities.md'),
+    )).toBe(true);
   });
 
   it('contains only the reviewed executable, complete templates, and metadata', () => {
@@ -80,7 +83,6 @@ describe('packed initializer package boundary', () => {
         '@niceandjunky/create-bridgekit-project',
         '--dry-run',
         '--json',
-        '--ignore-scripts',
       ],
       {
         cwd: repositoryRoot,
@@ -93,6 +95,9 @@ describe('packed initializer package boundary', () => {
       listFiles(path.join(initializerRoot, 'templates', template))
         .map((file) => `templates/${template}/${file}`),
     );
+    const expectedDocumentationPaths = listFiles(
+      path.join(repositoryRoot, 'docs/client-project'),
+    ).map((file) => `dist/client-docs/${file}`);
 
     expect([...packedPaths].sort()).toEqual([
       'LICENSE',
@@ -111,6 +116,7 @@ describe('packed initializer package boundary', () => {
       'dist/index.d.ts.map',
       'dist/index.js',
       'dist/index.js.map',
+      ...expectedDocumentationPaths,
       ...expectedTemplatePaths,
     ].sort());
 

@@ -8,6 +8,11 @@ Bridgekit requires Node.js 22.18.0 or newer. The public path for a new Client
 Project is the initializer. Cloning the Bridgekit monorepo is a contributor
 workflow, not a prerequisite for an installed Client Project.
 
+Generated projects own a self-contained documentation set. Its canonical source
+and template composition contract live in
+[`docs/client-project`](../client-project/README.md); operators should use the
+copy included in their generated project.
+
 ## Choose an installation path
 
 | Audience | Public path |
@@ -70,7 +75,7 @@ Supported deterministic options are:
 | `--no-install` | Generate files without dependency installation or lockfile creation |
 | `--install` | Explicitly install dependencies and create the lockfile; this is the default |
 | `--git` | Initialize a local Git repository after generation; no remote is added |
-| `--force` | Replace same-named generated files in an occupied directory; unrelated files remain |
+| `--force` | Replace same-named generated non-documentation files in an occupied directory; unrelated files remain and existing generated documentation is never overwritten |
 
 Use an exact initializer release when the selected version must be recorded:
 

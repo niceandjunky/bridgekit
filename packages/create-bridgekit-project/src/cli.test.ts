@@ -88,13 +88,13 @@ describe('create Bridgekit project CLI', { concurrent: false }, () => {
     expect(outputText).toMatch(/HR\/Learning Example/u);
   });
 
-  it('overwrites generated files explicitly while preserving unrelated files', async () => {
+  it('overwrites non-documentation files explicitly while preserving unrelated files', async () => {
     const targetDirectory = path.join(
       temporaryDirectory(),
       'occupied-project',
     );
     mkdirSync(targetDirectory);
-    writeFileSync(path.join(targetDirectory, 'README.md'), 'Old README');
+    writeFileSync(path.join(targetDirectory, 'package.json'), 'old manifest');
     writeFileSync(path.join(targetDirectory, 'keep.txt'), 'keep me');
     const output = new PassThrough();
 
@@ -115,10 +115,13 @@ describe('create Bridgekit project CLI', { concurrent: false }, () => {
       output,
     });
 
-    expect(readFileSync(
-      path.join(targetDirectory, 'README.md'),
+    expect(JSON.parse(readFileSync(
+      path.join(targetDirectory, 'package.json'),
       'utf8',
-    )).toContain('# Acme Forced Project');
+    ))).toMatchObject({
+      description: 'Acme Forced Project',
+      name: '@acme/forced-project',
+    });
     expect(readFileSync(
       path.join(targetDirectory, 'keep.txt'),
       'utf8',
@@ -231,7 +234,7 @@ describe('create Bridgekit project CLI', { concurrent: false }, () => {
       temporaryDirectory(),
       'unsafe-collision',
     );
-    mkdirSync(path.join(targetDirectory, 'README.md'), { recursive: true });
+    mkdirSync(path.join(targetDirectory, 'package.json'), { recursive: true });
     writeFileSync(path.join(targetDirectory, 'LICENSE'), 'old license');
     writeFileSync(path.join(targetDirectory, 'keep.txt'), 'keep me');
 
@@ -240,7 +243,7 @@ describe('create Bridgekit project CLI', { concurrent: false }, () => {
       testRuntime(),
     )).rejects.toThrow(/Cannot overwrite non-file/u);
 
-    expect(existsSync(path.join(targetDirectory, 'package.json'))).toBe(false);
+    expect(readdirSync(path.join(targetDirectory, 'package.json'))).toEqual([]);
     expect(existsSync(path.join(targetDirectory, '.env.example'))).toBe(false);
     expect(readFileSync(
       path.join(targetDirectory, 'LICENSE'),
@@ -250,7 +253,7 @@ describe('create Bridgekit project CLI', { concurrent: false }, () => {
       path.join(targetDirectory, 'keep.txt'),
       'utf8',
     )).toBe('keep me');
-    expect(existsSync(path.join(targetDirectory, 'README.md'))).toBe(true);
+    expect(existsSync(path.join(targetDirectory, 'package.json'))).toBe(true);
   });
 
   it('preserves a replacement created during failed force rollback', async () => {
@@ -296,6 +299,7 @@ describe('create Bridgekit project CLI', { concurrent: false }, () => {
       async (...arguments_) => {
         if (
           !collisionPaused
+          && existsSync(path.join(targetDirectory, '.env.example'))
           && String(arguments_[0]) === path.join(
             targetDirectory,
             'README.md',
@@ -368,7 +372,7 @@ describe('create Bridgekit project CLI', { concurrent: false }, () => {
     const rootDirectory = temporaryDirectory();
     const targetDirectory = path.join(rootDirectory, 'rollback-failure');
     const preloadPath = path.join(rootDirectory, 'rollback-failure.mjs');
-    mkdirSync(path.join(targetDirectory, 'README.md'), { recursive: true });
+    mkdirSync(path.join(targetDirectory, 'package.json'), { recursive: true });
     writeFileSync(
       path.join(targetDirectory, 'LICENSE'),
       'old license',

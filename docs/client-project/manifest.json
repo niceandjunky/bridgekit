@@ -1,0 +1,13 @@
+{
+  "common": [
+    "common"
+  ],
+  "templates": {
+    "blank": [
+      "templates/blank"
+    ],
+    "example": [
+      "templates/example"
+    ]
+  }
+}

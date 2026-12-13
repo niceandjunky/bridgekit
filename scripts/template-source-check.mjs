@@ -17,7 +17,6 @@ const REQUIRED_TEMPLATE_FILES = [
   'gitignore',
   'LICENSE',
   'NOTICE',
-  'README.md',
   'package.json',
   'tsconfig.json',
   'vitest.config.ts',

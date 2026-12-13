@@ -53,6 +53,7 @@ export async function generateProject(
   );
   const template = parseProjectTemplate(options.template ?? 'blank');
   const templateRoot = path.join(packageRoot, `templates/${template}`);
+  const documentationRoot = clientDocumentationRoot(packageRoot);
   const targetDirectory = path.resolve(options.directory);
   const packageManifest = JSON.parse(
     await readFile(path.join(packageRoot, 'package.json'), 'utf8'),
@@ -72,6 +73,11 @@ export async function generateProject(
       force: false,
       recursive: true,
     });
+    const documentationPaths = await copyClientDocumentation(
+      documentationRoot,
+      stagingDirectory,
+      template,
+    );
     await replaceTemplateValues(stagingDirectory, {
       __BRIDGEKIT_VERSION__: packageManifest.version,
       __DISPLAY_NAME__: displayName,
@@ -92,9 +98,173 @@ export async function generateProject(
       stagingDirectory,
       targetDirectory,
       options.force === true,
+      documentationPaths,
     );
   } finally {
     await rm(stagingDirectory, { force: true, recursive: true });
+  }
+
+  function clientDocumentationRoot(packageRoot: string): string {
+    const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
+    return path.basename(moduleDirectory) === 'src'
+      ? path.resolve(packageRoot, '../../docs/client-project')
+      : path.join(packageRoot, 'dist/client-docs');
+  }
+
+  interface ClientDocumentationManifest {
+    readonly common: readonly string[];
+    readonly templates: Readonly<Record<ProjectTemplate, readonly string[]>>;
+  }
+
+  async function copyClientDocumentation(
+    documentationRoot: string,
+    stagingDirectory: string,
+    template: ProjectTemplate,
+  ): Promise<readonly string[]> {
+    const manifest = JSON.parse(
+      await readFile(path.join(documentationRoot, 'manifest.json'), 'utf8')
+        .catch((error) => {
+          throw new Error(
+            'Client documentation payload is missing its manifest',
+            { cause: error },
+          );
+        }),
+    ) as unknown;
+    if (!isClientDocumentationManifest(manifest)) {
+      throw new Error('Client documentation manifest is invalid');
+    }
+
+    const configuredDirectories = [
+      ...manifest.common,
+      ...manifest.templates[template],
+    ];
+    const sourceDirectories = await Promise.all(
+      configuredDirectories.map(async (relativeDirectory) => {
+        const sourceDirectory = path.resolve(documentationRoot, relativeDirectory);
+        const relativeSource = path.relative(documentationRoot, sourceDirectory);
+        if (
+          relativeSource.startsWith('..')
+          || path.isAbsolute(relativeSource)
+        ) {
+          throw new Error(
+            `Client documentation source escapes its payload: ${relativeDirectory}`,
+          );
+        }
+        const metadata = await stat(sourceDirectory).catch((error) => {
+          throw new Error(
+            `Missing client documentation folder: ${relativeDirectory}`,
+            { cause: error },
+          );
+        });
+        if (!metadata.isDirectory()) {
+          throw new Error(
+            `Client documentation source is not a folder: ${relativeDirectory}`,
+          );
+        }
+        const files = await listFiles(sourceDirectory);
+        if (files.length === 0) {
+          throw new Error(
+            `Client documentation folder is empty: ${relativeDirectory}`,
+          );
+        }
+        return { files, sourceDirectory };
+      }),
+    );
+
+    const documentationPaths = new Set<string>();
+    for (const { files } of sourceDirectories) {
+      for (const relativePath of files) {
+        if (documentationPaths.has(relativePath)) {
+          throw new Error(
+            `Client documentation collision for generated path: ${relativePath}`,
+          );
+        }
+        documentationPaths.add(relativePath);
+      }
+    }
+    for (const relativePath of documentationPaths) {
+      if (await pathExists(path.join(stagingDirectory, relativePath))) {
+        throw new Error(
+          `Client documentation collides with template path: ${relativePath}`,
+        );
+      }
+    }
+    for (const { sourceDirectory } of sourceDirectories) {
+      await copyDirectoryContents(sourceDirectory, stagingDirectory);
+    }
+    return [...documentationPaths].sort();
+  }
+
+  async function copyDirectoryContents(
+    sourceDirectory: string,
+    targetDirectory: string,
+  ): Promise<void> {
+    for (const entry of await readdir(sourceDirectory, { withFileTypes: true })) {
+      const source = path.join(sourceDirectory, entry.name);
+      const target = path.join(targetDirectory, entry.name);
+      if (entry.isDirectory()) {
+        await mkdir(target, { recursive: true });
+        await copyDirectoryContents(source, target);
+      } else if (entry.isFile()) {
+        await cp(source, target, {
+          errorOnExist: true,
+          force: false,
+        });
+      } else {
+        throw new Error(`Unsupported client documentation entry: ${source}`);
+      }
+    }
+  }
+
+  function isClientDocumentationManifest(
+    value: unknown,
+  ): value is ClientDocumentationManifest {
+    if (value === null || typeof value !== 'object') {
+      return false;
+    }
+    const candidate = value as {
+      common?: unknown;
+      templates?: unknown;
+    };
+    if (
+      !isStringArray(candidate.common)
+      || candidate.common.length === 0
+      || candidate.templates === null
+      || typeof candidate.templates !== 'object'
+    ) {
+      return false;
+    }
+    const templates = candidate.templates as Record<string, unknown>;
+    return isStringArray(templates.blank)
+      && templates.blank.length > 0
+      && isStringArray(templates.example)
+      && templates.example.length > 0;
+  }
+
+  function isStringArray(value: unknown): value is string[] {
+    return Array.isArray(value)
+      && value.every((entry) => typeof entry === 'string' && entry.length > 0);
+  }
+
+  async function listFiles(directory: string): Promise<string[]> {
+    const files: string[] = [];
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const entryPath = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Unsupported client documentation symlink: ${entryPath}`);
+      }
+      if (entry.isDirectory()) {
+        files.push(
+          ...(await listFiles(entryPath))
+            .map((file) => path.join(entry.name, file)),
+        );
+      } else if (entry.isFile()) {
+        files.push(entry.name);
+      } else {
+        throw new Error(`Unsupported client documentation entry: ${entryPath}`);
+      }
+    }
+    return files;
   }
 }
 
@@ -304,9 +474,17 @@ async function publishProject(
   stagingDirectory: string,
   targetDirectory: string,
   force: boolean,
+  documentationPaths: readonly string[],
 ): Promise<void> {
   const targetExists = await pathExists(targetDirectory);
   if (targetExists) {
+    for (const relativePath of documentationPaths) {
+      if (await pathExists(path.join(targetDirectory, relativePath))) {
+        throw new Error(
+          `Refusing to overwrite existing generated documentation: ${relativePath}`,
+        );
+      }
+    }
     const targetEntries = await readdir(targetDirectory);
     if (targetEntries.length > 0 && !force) {
       throw new Error(
