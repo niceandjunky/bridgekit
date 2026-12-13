@@ -1525,11 +1525,11 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       if (delivery instanceof Promise) {
         throw new Error('Synchronous SQLite TAR storage returned a Promise');
       }
-      const status = delivery.successCount === delivery.actionCount
-        ? 'SUCCESS'
-        : delivery.failedCount > 0
-          ? 'FAILED'
-          : 'PENDING';
+      const status = delivery.failedCount > 0
+        ? 'FAILED'
+        : delivery.pendingCount > 0
+          ? 'PENDING'
+          : 'SUCCESS';
       const update = storage.bootstrap.updateDeliveryStatus({
         bootstrapRunId: transactionId,
         status,
