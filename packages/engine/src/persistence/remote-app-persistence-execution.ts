@@ -33,18 +33,25 @@ import {
 import type {
   PersistedSyncLog,
   ReconciliationState,
+  SyncBootstrapOutcome,
+  SyncBootstrapReviewDecision,
+} from '../contracts/sync-persistence.js';
+import {
+  SyncPersistenceCommandError,
 } from '../contracts/sync-persistence.js';
 import {
   normalizeSyncStorageBoolean,
   normalizeSyncStorageNumber,
   normalizeSyncStorageTimestamp,
   parseSyncStorageJsonObject,
+  parseSyncStorageJsonStringArray,
   registerSelectedSyncStorageCapabilities,
   runSyncStorageOperation,
   syncStorageMutationOutcome,
   syncStorageSnapshot,
   type SyncStorageCapabilities,
   type SyncStorageMutationOutcome,
+  type SyncBootstrapStorageRun,
   type SyncPollingEvidenceStorageSnapshot,
   type SyncPollingStorageSnapshot,
   type SyncReconciliationStorageSnapshot,
@@ -86,6 +93,53 @@ interface RemoteSyncLogRow extends Record<string, unknown> {
   readonly transfer_projection: string | Record<string, unknown>;
   readonly observation_metadata: string | Record<string, unknown> | null;
   readonly polling_run_id: string;
+}
+
+interface RemoteBootstrapStorageRow extends Record<string, unknown> {
+  readonly id: string;
+  readonly process_name: string;
+  readonly status: SyncBootstrapStorageRun['status'];
+  readonly sync_run_id: string;
+  readonly started_at: string | Date;
+  readonly completed_at: string | Date | null;
+  readonly error_message: string | null;
+  readonly source_system_id: string;
+  readonly target_system_id: string | null;
+  readonly entity_id: string | null;
+  readonly source_polling_run_id: string | null;
+  readonly target_polling_run_id: string | null;
+  readonly schedule_was_enabled: number | boolean | null;
+  readonly delivery_status: 'PENDING' | 'SUCCESS' | 'FAILED' | null;
+  readonly report: string | Record<string, unknown> | null;
+}
+
+function remoteBootstrapStorageRun(
+  row: RemoteBootstrapStorageRow,
+): SyncBootstrapStorageRun {
+  return {
+    bootstrapRunId: row.id,
+    processName: row.process_name,
+    status: row.status,
+    syncRunId: row.sync_run_id,
+    startedAt: requireTimestamp(row.started_at),
+    completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+    errorMessage: row.error_message,
+    sourceSystemId: row.source_system_id,
+    targetSystemId: row.target_system_id,
+    entityId: row.entity_id,
+    sourcePollingRunId: row.source_polling_run_id,
+    targetPollingRunId: row.target_polling_run_id,
+    scheduleWasEnabled: row.schedule_was_enabled === null
+      ? null
+      : normalizeSyncStorageBoolean(row.schedule_was_enabled),
+    deliveryStatus: row.delivery_status,
+    report: row.report === null
+      ? null
+      : parseSyncStorageJsonObject(
+          row.report,
+          `Bootstrap run ${row.id} report`,
+        ),
+  };
 }
 
 interface RemoteReconciliationRow extends Record<string, unknown> {
@@ -1221,6 +1275,156 @@ export function createRemoteSyncStorageCapabilities(
       }),
     },
     bootstrap: {
+      inspect: (input) => runSyncStorageOperation({
+        operation: { dialect, capability: 'bootstrap', name: 'inspect' },
+        execute: async () => {
+          const run = (await read<{
+            id: string;
+            process_name: string;
+            status: SyncBootstrapStorageRun['status'];
+            sync_run_id: string;
+            started_at: string | Date;
+            completed_at: string | Date | null;
+            error_message: string | null;
+            source_system_id: string;
+            target_system_id: string | null;
+            entity_id: string | null;
+            source_polling_run_id: string | null;
+            target_polling_run_id: string | null;
+            schedule_was_enabled: number | boolean | null;
+            delivery_status: 'PENDING' | 'SUCCESS' | 'FAILED' | null;
+            report: string | Record<string, unknown> | null;
+          }>(
+            input.bootstrapRunId === undefined
+              ? 'selectLatestBootstrapRun'
+              : 'selectBootstrapRunById',
+            [input.bootstrapRunId ?? input.processName],
+          )).rows[0];
+          if (run === undefined) return syncStorageSnapshot(undefined);
+          const reviewCases = (await read<{
+            id: string;
+            bootstrap_run_id: string;
+            system_id: string;
+            external_id: string;
+            reason: string;
+            outcome: string | null;
+            state: 'OPEN' | 'RESOLVED';
+            candidate_ids: string | string[];
+            snapshot_status: string;
+            proposal: string | Record<string, unknown>;
+            updated_at: string | Date | null;
+          }>(
+            'selectBootstrapInspectionReviewCases',
+            [run.id],
+          )).rows.map((reviewCase) => {
+            let candidateRecordIds: readonly string[];
+            let proposal: Readonly<Record<string, unknown>>;
+            try {
+              candidateRecordIds = parseSyncStorageJsonStringArray(
+                reviewCase.candidate_ids,
+                `Bootstrap review case ${reviewCase.id} candidates`,
+              );
+              proposal = parseSyncStorageJsonObject(
+                reviewCase.proposal,
+                `Bootstrap review case ${reviewCase.id} proposal`,
+              );
+            } catch (error) {
+              throw new SyncPersistenceCommandError(
+                'CORRUPT_STATE',
+                `Sync Bootstrap review case ${reviewCase.id} ` +
+                  'contains malformed data',
+                { cause: error },
+              );
+            }
+            return {
+              id: reviewCase.id,
+              bootstrapRunId: reviewCase.bootstrap_run_id,
+              systemId: reviewCase.system_id,
+              externalId: reviewCase.external_id,
+              reason: reviewCase.reason,
+              outcome: reviewCase.outcome,
+              state: reviewCase.state,
+              candidateRecordIds,
+              snapshotStatus: reviewCase.snapshot_status,
+              proposal,
+              updatedAt: normalizeSyncStorageTimestamp(
+                reviewCase.updated_at,
+              ),
+            };
+          });
+          const schedule = (await read<{
+            enabled: number | boolean;
+            next_due_at: string | Date;
+          }>(
+            'selectScheduleInspectionState',
+            [input.processName],
+          )).rows[0];
+          const activation = (await read<{
+            id: string;
+            action_count: number | string;
+            pending_count: number | string;
+            processing_count: number | string;
+            success_count: number | string;
+            failed_count: number | string;
+          }>(
+            'selectBootstrapActivationActionCounts',
+            [run.id],
+          )).rows[0];
+          return syncStorageSnapshot({
+            run: {
+              bootstrapRunId: run.id,
+              processName: run.process_name,
+              status: run.status,
+              syncRunId: run.sync_run_id,
+              startedAt: requireTimestamp(run.started_at),
+              completedAt: normalizeSyncStorageTimestamp(run.completed_at),
+              errorMessage: run.error_message,
+              sourceSystemId: run.source_system_id,
+              targetSystemId: run.target_system_id,
+              entityId: run.entity_id,
+              sourcePollingRunId: run.source_polling_run_id,
+              targetPollingRunId: run.target_polling_run_id,
+              scheduleWasEnabled: run.schedule_was_enabled === null
+                ? null
+                : normalizeSyncStorageBoolean(run.schedule_was_enabled),
+              deliveryStatus: run.delivery_status,
+              report: run.report === null
+                ? null
+                : parseSyncStorageJsonObject(
+                    run.report,
+                    `Bootstrap run ${run.id} report`,
+                  ),
+            },
+            reviewCases,
+            schedule: schedule === undefined
+              ? undefined
+              : {
+                  enabled: normalizeSyncStorageBoolean(schedule.enabled),
+                  nextDueAt: requireTimestamp(schedule.next_due_at),
+                },
+            activation: activation === undefined
+              ? undefined
+              : {
+                  triggerId: activation.id,
+                  actionCount: normalizeSyncStorageNumber(
+                    activation.action_count,
+                  ),
+                  pendingCount: normalizeSyncStorageNumber(
+                    activation.pending_count,
+                  ),
+                  processingCount: normalizeSyncStorageNumber(
+                    activation.processing_count,
+                  ),
+                  successCount: normalizeSyncStorageNumber(
+                    activation.success_count,
+                  ),
+                  failedCount: normalizeSyncStorageNumber(
+                    activation.failed_count,
+                  ),
+                },
+          });
+        },
+      }),
       load: ({ bootstrapRunId }) => runSyncStorageOperation({
         operation: { dialect, capability: 'bootstrap', name: 'load' },
         execute: async () => {
@@ -1242,6 +1446,676 @@ export function createRemoteSyncStorageCapabilities(
             startedAt: requireTimestamp(row.started_at),
             completedAt: normalizeSyncStorageTimestamp(row.completed_at),
             errorMessage: row.error_message,
+          });
+        },
+      }),
+      loadLatest: ({ processName }) => runSyncStorageOperation({
+        operation: { dialect, capability: 'bootstrap', name: 'loadLatest' },
+        execute: async () => {
+          const row = (await read<RemoteBootstrapStorageRow>(
+            'selectLatestBootstrapRun',
+            [processName],
+          )).rows[0];
+          return syncStorageSnapshot(
+            row === undefined ? undefined : remoteBootstrapStorageRun(row),
+          );
+        },
+      }),
+      loadLatestForUpdate: ({ processName }) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'loadLatestForUpdate',
+        },
+        execute: async () => {
+          const row = (await read<RemoteBootstrapStorageRow>(
+            'selectSyncBootstrapRunsByProcessNameForUpdate',
+            [processName],
+          )).rows[0];
+          return syncStorageSnapshot(
+            row === undefined ? undefined : remoteBootstrapStorageRun(row),
+          );
+        },
+      }),
+      loadForUpdate: ({ bootstrapRunId }) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'loadForUpdate',
+        },
+        execute: async () => {
+          const row = (await read<RemoteBootstrapStorageRow>(
+            'selectSyncBootstrapRunByIdForUpdate',
+            [bootstrapRunId],
+          )).rows[0];
+          return syncStorageSnapshot(
+            row === undefined ? undefined : remoteBootstrapStorageRun(row),
+          );
+        },
+      }),
+      loadSnapshots: ({ bootstrapRunId }) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'loadSnapshots',
+        },
+        execute: async () => {
+          const row = (await read<{
+            source_polling_run_id: string | null;
+            target_polling_run_id: string | null;
+          }>(
+            'selectBootstrapSnapshots',
+            [bootstrapRunId],
+          )).rows[0];
+          return syncStorageSnapshot(
+            row === undefined ||
+              row.source_polling_run_id === null ||
+              row.target_polling_run_id === null
+              ? undefined
+              : {
+                  sourcePollingRunId: row.source_polling_run_id,
+                  targetPollingRunId: row.target_polling_run_id,
+                },
+          );
+        },
+      }),
+      loadRequirement: ({ processName }) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'loadRequirement',
+        },
+        execute: async () => {
+          const latest = (await read<{ status: string }>(
+            'selectLatestBootstrapStatus',
+            [processName],
+          )).rows[0];
+          const schedule = (await read<{
+            bootstrap_policy: 'none' | 'required-once';
+          }>(
+            'selectBootstrapPolicy',
+            [processName],
+          )).rows[0];
+          const successful = (await read(
+            'selectSuccessfulBootstrapRun',
+            [processName],
+          )).rows[0];
+          return {
+            policy: schedule?.bootstrap_policy,
+            latestStatus: latest?.status as
+              | SyncBootstrapStorageRun['status']
+              | undefined,
+            hasSuccessfulRun: successful !== undefined,
+          };
+        },
+      }),
+      begin: (effect) => runSyncStorageOperation({
+        operation: { dialect, capability: 'bootstrap', name: 'begin' },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'insertSyncBootstrapRunsOnConflict',
+            [
+              effect.bootstrapRunId,
+              effect.processName,
+              effect.sourceSystemId,
+              effect.targetSystemId,
+              effect.entityId,
+              effect.syncRunId,
+              effect.scheduleWasEnabled === null
+                ? null
+                : Number(effect.scheduleWasEnabled),
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      admit: (effect) => runSyncStorageOperation({
+        operation: { dialect, capability: 'bootstrap', name: 'admit' },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'insertSyncBootstrapRuns',
+            [
+              effect.bootstrapRunId,
+              effect.processName,
+              effect.sourceSystemId,
+              effect.targetSystemId,
+              effect.entityId,
+              effect.syncRunId,
+              effect.scheduleWasEnabled === null
+                ? null
+                : Number(effect.scheduleWasEnabled),
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      start: ({ bootstrapRunId }) => runSyncStorageOperation({
+        operation: { dialect, capability: 'bootstrap', name: 'start' },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'startBootstrapRun',
+            [bootstrapRunId],
+          )).affectedRows,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+      loadProposalEvidence: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'loadProposalEvidence',
+        },
+        execute: async () => {
+          const outcomes = (await read<{
+            system_id: string;
+            external_id: string;
+            outcome: SyncBootstrapOutcome;
+            reason: string;
+            candidate_ids: string | unknown;
+            evidence: string | Record<string, unknown>;
+            proposal: string | Record<string, unknown>;
+          }>(
+            'selectBootstrapProposalOutcomesForUpdate',
+            [input.bootstrapRunId],
+          )).rows.map((outcome) => ({
+            identity: {
+              systemId: outcome.system_id,
+              externalId: outcome.external_id,
+            },
+            outcome: outcome.outcome,
+            reason: outcome.reason,
+            candidateRecordIds: parseSyncStorageJsonStringArray(
+              outcome.candidate_ids,
+              `Bootstrap outcome ${outcome.system_id}:` +
+                `${outcome.external_id} candidates`,
+            ),
+            evidence: parseSyncStorageJsonObject(
+              outcome.evidence,
+              `Bootstrap outcome ${outcome.system_id}:` +
+                `${outcome.external_id} evidence`,
+            ),
+            proposal: parseSyncStorageJsonObject(
+              outcome.proposal,
+              `Bootstrap outcome ${outcome.system_id}:` +
+                `${outcome.external_id} proposal`,
+            ),
+          }));
+          const reviewCases = (await read<{
+            id: string;
+            system_id: string;
+            external_id: string;
+            outcome: SyncBootstrapOutcome | null;
+            reason: string;
+            candidate_ids: string | unknown;
+            evidence: string | Record<string, unknown>;
+            proposal: string | Record<string, unknown>;
+            state: 'OPEN' | 'RESOLVED';
+            decision: SyncBootstrapReviewDecision | null;
+            decision_reason: string | null;
+            reviewer: string | null;
+            decided_at: string | Date | null;
+            approved_source_polling_run_id: string | null;
+            approved_target_polling_run_id: string | null;
+            approval_valid: number | boolean;
+          }>(
+            input.requiredForActivationOnly
+              ? 'selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate'
+              : 'selectBootstrapProposalReviewCasesForUpdate',
+            [input.bootstrapRunId],
+          )).rows.map((reviewCase) => ({
+            reviewCaseId: reviewCase.id,
+            identity: {
+              systemId: reviewCase.system_id,
+              externalId: reviewCase.external_id,
+            },
+            outcome: reviewCase.outcome,
+            reason: reviewCase.reason,
+            candidateRecordIds: parseSyncStorageJsonStringArray(
+              reviewCase.candidate_ids,
+              `Bootstrap review case ${reviewCase.id} candidates`,
+            ),
+            evidence: parseSyncStorageJsonObject(
+              reviewCase.evidence,
+              `Bootstrap review case ${reviewCase.id} evidence`,
+            ),
+            proposal: parseSyncStorageJsonObject(
+              reviewCase.proposal,
+              `Bootstrap review case ${reviewCase.id} proposal`,
+            ),
+            state: reviewCase.state,
+            operatorDecision: reviewCase.decision === null
+              ? undefined
+              : {
+                  decision: reviewCase.decision,
+                  reason: reviewCase.decision_reason,
+                  reviewer: reviewCase.reviewer,
+                  decidedAt: normalizeSyncStorageTimestamp(
+                    reviewCase.decided_at,
+                  ),
+                  sourcePollingRunId:
+                    reviewCase.approved_source_polling_run_id,
+                  targetPollingRunId:
+                    reviewCase.approved_target_polling_run_id,
+                  approvalValid: normalizeSyncStorageBoolean(
+                    reviewCase.approval_valid,
+                  ),
+                },
+          }));
+          return { outcomes, reviewCases };
+        },
+      }),
+      persistOutcomeProposal: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'persistOutcomeProposal',
+        },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId',
+            [
+              JSON.stringify(effect.proposal),
+              effect.bootstrapRunId,
+              effect.identity.systemId,
+              effect.identity.externalId,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      persistReviewDecision: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'persistReviewDecision',
+        },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'recordBootstrapPairingDecision',
+            [
+              effect.state,
+              effect.decision,
+              effect.reason,
+              effect.reviewer,
+              effect.reviewedAt,
+              effect.sourcePollingRunId,
+              effect.targetPollingRunId,
+              Number(effect.approvalValid),
+              JSON.stringify(effect.proposal),
+              effect.reviewedAt,
+              effect.reviewCaseId,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      classifyTargetOnly: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'classifyTargetOnly',
+        },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'classifyBootstrapTargetOnly',
+            [
+              effect.reason,
+              effect.reviewer,
+              effect.reviewedAt,
+              JSON.stringify(effect.proposal),
+              effect.sourcePollingRunId,
+              effect.targetPollingRunId,
+              effect.reviewedAt,
+              effect.reviewCaseId,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      insertAcceptedReviewCase: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'insertAcceptedReviewCase',
+        },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'insertAcceptedBootstrapReviewCase',
+            [
+              effect.reviewCaseId,
+              effect.bootstrapRunId,
+              effect.identity.systemId,
+              effect.identity.externalId,
+              effect.reason,
+              JSON.stringify(effect.candidateRecordIds),
+              JSON.stringify(effect.evidence),
+              JSON.stringify(effect.proposal),
+              effect.outcome,
+              Number(effect.requiredForActivation),
+              effect.decision,
+              effect.decisionReason,
+              effect.reviewer,
+              effect.decidedAt,
+              effect.sourcePollingRunId,
+              effect.targetPollingRunId,
+              effect.decidedAt,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      updateAcceptedReviewCase: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'updateAcceptedReviewCase',
+        },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'updateAcceptedBootstrapReviewCase',
+            [
+              effect.decision,
+              effect.decisionReason,
+              effect.reviewer,
+              effect.decidedAt,
+              effect.sourcePollingRunId,
+              effect.targetPollingRunId,
+              JSON.stringify(effect.proposal),
+              effect.decidedAt,
+              effect.reviewCaseId,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      loadRefreshEvidence: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'loadRefreshEvidence',
+        },
+        execute: async () => {
+          const priorReviews = (await read<{
+            system_id: string;
+            external_id: string;
+            evidence: string | Record<string, unknown>;
+            proposal: string | Record<string, unknown>;
+            decision: SyncBootstrapReviewDecision | null;
+            decision_reason: string | null;
+            reviewer: string | null;
+            decided_at: string | Date | null;
+            approved_source_polling_run_id: string | null;
+            approved_target_polling_run_id: string | null;
+            approval_valid: number | boolean;
+          }>(
+            'selectBootstrapReviewDecisions',
+            [input.bootstrapRunId],
+          )).rows.map((review) => ({
+            identity: {
+              systemId: review.system_id,
+              externalId: review.external_id,
+            },
+            evidence: parseSyncStorageJsonObject(
+              review.evidence,
+              `Bootstrap review retention ${review.system_id}:` +
+                `${review.external_id} evidence`,
+            ),
+            proposal: parseSyncStorageJsonObject(
+              review.proposal,
+              `Bootstrap review retention ${review.system_id}:` +
+                `${review.external_id} proposal`,
+            ),
+            decision: review.decision,
+            decisionReason: review.decision_reason,
+            reviewer: review.reviewer,
+            decidedAt: normalizeSyncStorageTimestamp(review.decided_at),
+            sourcePollingRunId: review.approved_source_polling_run_id,
+            targetPollingRunId: review.approved_target_polling_run_id,
+            approvalValid: normalizeSyncStorageBoolean(
+              review.approval_valid,
+            ),
+          }));
+          const logs = (await read<{
+            id: string;
+            system_id: string;
+            external_id: string;
+            identity_projection: string | Record<string, unknown>;
+            transfer_projection: string | Record<string, unknown>;
+            polling_run_id: string;
+          }>(
+            'selectSyncLogsByPollingRunId',
+            [input.sourcePollingRunId, input.targetPollingRunId],
+          )).rows.map((log) => ({
+            id: log.id,
+            systemId: log.system_id,
+            externalId: log.external_id,
+            identityProjection: parseSyncStorageJsonObject(
+              log.identity_projection,
+              'Bootstrap evidence identity projection',
+            ),
+            transferProjection: parseSyncStorageJsonObject(
+              log.transfer_projection,
+              'Bootstrap evidence transfer projection',
+            ),
+            pollingRunId: log.polling_run_id,
+          }));
+          return { priorReviews, logs };
+        },
+      }),
+      loadActivationReviewState: ({ bootstrapRunId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'bootstrap',
+            name: 'loadActivationReviewState',
+          },
+          execute: async () =>
+            (await read<{
+              state: string;
+              snapshot_status: string;
+              decision: string | null;
+              approval_valid: number | boolean;
+              approved_source_polling_run_id: string | null;
+              approved_target_polling_run_id: string | null;
+            }>(
+              'selectBootstrapActivationReviewState',
+              [bootstrapRunId],
+            )).rows.map((reviewCase) => ({
+              state: reviewCase.state,
+              snapshotStatus: reviewCase.snapshot_status,
+              decision: reviewCase.decision,
+              approvalValid: normalizeSyncStorageBoolean(
+                reviewCase.approval_valid,
+              ),
+              sourcePollingRunId:
+                reviewCase.approved_source_polling_run_id,
+              targetPollingRunId:
+                reviewCase.approved_target_polling_run_id,
+            })),
+        }),
+      loadActivationEvidence: ({ bootstrapRunId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'bootstrap',
+            name: 'loadActivationEvidence',
+          },
+          execute: async () => {
+            const run = (await read<{
+              source_system_id: string;
+              target_system_id: string | null;
+              entity_id: string | null;
+              source_polling_run_id: string | null;
+              target_polling_run_id: string | null;
+            }>(
+              'selectBootstrapActivationEvidence',
+              [bootstrapRunId],
+            )).rows[0];
+            if (
+              run === undefined ||
+              run.target_system_id === null ||
+              run.entity_id === null ||
+              run.source_polling_run_id === null ||
+              run.target_polling_run_id === null
+            ) return syncStorageSnapshot(undefined);
+            const outcomes = (await read<{
+              system_id: string;
+              external_id: string;
+              outcome: SyncBootstrapOutcome;
+              proposal: string | Record<string, unknown>;
+            }>(
+              'selectSyncBootstrapOutcomesByBootstrapRunId',
+              [bootstrapRunId],
+            )).rows.map((outcome) => ({
+              identity: {
+                systemId: outcome.system_id,
+                externalId: outcome.external_id,
+              },
+              outcome: outcome.outcome,
+              proposal: parseSyncStorageJsonObject(
+                outcome.proposal,
+                `Bootstrap activation outcome ${outcome.system_id}:` +
+                  `${outcome.external_id} proposal`,
+              ),
+            }));
+            return syncStorageSnapshot({
+              sourceSystemId: run.source_system_id,
+              targetSystemId: run.target_system_id,
+              entityId: run.entity_id,
+              sourcePollingRunId: run.source_polling_run_id,
+              targetPollingRunId: run.target_polling_run_id,
+              outcomes,
+            });
+          },
+        }),
+      persistRefresh: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'persistRefresh',
+        },
+        execute: async (operation) => {
+          const updated = await write(
+            'updateSyncBootstrapRunsSetSourcePollingRunIdById',
+            [
+              effect.sourcePollingRunId,
+              effect.targetPollingRunId,
+              effect.status,
+              JSON.stringify(effect.report),
+              effect.bootstrapRunId,
+            ],
+          );
+          syncStorageMutationOutcome({
+            operation,
+            affectedRows: updated.affectedRows,
+            expectedRows: 1,
+          });
+          await write(
+            'deleteSyncBootstrapOutcomesByBootstrapRunId',
+            [effect.bootstrapRunId],
+          );
+          await write(
+            'updateSyncBootstrapReviewCasesSetRequiredForActivationByBootstrapRunId',
+            [effect.bootstrapRunId],
+          );
+          for (const outcome of effect.outcomes) {
+            await write(
+              'insertSyncBootstrapOutcomes',
+              [
+                effect.bootstrapRunId,
+                outcome.identity.systemId,
+                outcome.identity.externalId,
+                outcome.outcome,
+                outcome.reason,
+                JSON.stringify(outcome.candidateRecordIds),
+                JSON.stringify(outcome.evidence),
+                JSON.stringify(outcome.proposal),
+              ],
+            );
+          }
+          for (const reviewCase of effect.reviewCases) {
+            await write(
+              'insertSyncBootstrapReviewCasesOnConflict',
+              [
+                reviewCase.reviewCaseId,
+                effect.bootstrapRunId,
+                reviewCase.identity.systemId,
+                reviewCase.identity.externalId,
+                reviewCase.reason,
+                JSON.stringify(reviewCase.candidateRecordIds),
+                JSON.stringify(reviewCase.evidence),
+                JSON.stringify(reviewCase.proposal),
+                reviewCase.outcome,
+                Number(reviewCase.requiredForActivation),
+                reviewCase.state,
+                reviewCase.decision,
+                reviewCase.decisionReason,
+                reviewCase.reviewer,
+                reviewCase.decidedAt,
+                reviewCase.sourcePollingRunId,
+                reviewCase.targetPollingRunId,
+                Number(reviewCase.approvalValid),
+              ],
+            );
+          }
+          const open = (await read(
+            'selectOpenBootstrapReviewCase',
+            [effect.bootstrapRunId],
+          )).rows[0];
+          await write(
+            'advanceBootstrapRunPhase',
+            [
+              open === undefined ? 'AWAITING_ACTIVATION' : 'AWAITING_REVIEW',
+              effect.bootstrapRunId,
+            ],
+          );
+          return { kind: 'APPLIED' as const, affectedRows: 1 };
+        },
+      }),
+      advanceIfReady: ({ bootstrapRunId }) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'advanceIfReady',
+        },
+        execute: async (operation) => {
+          const run = (await read<{
+            source_polling_run_id: string | null;
+            target_polling_run_id: string | null;
+          }>(
+            'selectBootstrapSnapshots',
+            [bootstrapRunId],
+          )).rows[0];
+          if (
+            run === undefined ||
+            run.source_polling_run_id === null ||
+            run.target_polling_run_id === null
+          ) {
+            return { kind: 'NO_CHANGE' as const, affectedRows: 0 };
+          }
+          const open = (await read(
+            'selectOpenBootstrapReviewCase',
+            [bootstrapRunId],
+          )).rows[0];
+          return syncStorageMutationOutcome({
+            operation,
+            affectedRows: (await write(
+              'advanceBootstrapRunPhase',
+              [
+                open === undefined ? 'AWAITING_ACTIVATION' : 'AWAITING_REVIEW',
+                bootstrapRunId,
+              ],
+            )).affectedRows,
+            expectedRows: 1,
           });
         },
       }),
