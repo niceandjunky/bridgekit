@@ -107,7 +107,11 @@ export function shouldEngineAwaitSyncBootstrapStart(input: {
     input.latestBootstrapRunId === undefined;
 }
 
-export interface EngineSyncScheduleIntentTransitionEffects<Result> {
+export interface SyncEngineSyncScheduleIntentTransitionEffects<Result> {
+  apply(intent: EngineSyncScheduleIntent): Result;
+}
+
+export interface AsyncEngineSyncScheduleIntentTransitionEffects<Result> {
   apply(intent: EngineSyncScheduleIntent): EngineSyncScheduleTransitionMethod<
     Result
   >;
@@ -115,19 +119,26 @@ export interface EngineSyncScheduleIntentTransitionEffects<Result> {
 
 export function executeSyncEngineSyncScheduleIntentTransition<Result>(
   input: Parameters<typeof planEngineSyncScheduleIntent>[0],
-  effects: EngineSyncScheduleIntentTransitionEffects<Result>,
+  effects: SyncEngineSyncScheduleIntentTransitionEffects<Result>,
 ): Result {
-  return effects.apply(planEngineSyncScheduleIntent(input)) as Result;
+  return effects.apply(planEngineSyncScheduleIntent(input));
 }
 
 export async function executeAsyncEngineSyncScheduleIntentTransition<Result>(
   input: Parameters<typeof planEngineSyncScheduleIntent>[0],
-  effects: EngineSyncScheduleIntentTransitionEffects<Result>,
+  effects: AsyncEngineSyncScheduleIntentTransitionEffects<Result>,
 ): Promise<Result> {
   return await effects.apply(planEngineSyncScheduleIntent(input));
 }
 
-export interface EngineSyncScheduleBootstrapTransitionEffects<Result> {
+export interface SyncEngineSyncScheduleBootstrapTransitionEffects<Result> {
+  latestBootstrapRunId(): string | undefined;
+  createAwaitingBootstrap(): void;
+  bootstrapRequired(): boolean;
+  applyBootstrapGate(required: boolean): Result;
+}
+
+export interface AsyncEngineSyncScheduleBootstrapTransitionEffects<Result> {
   latestBootstrapRunId(): EngineSyncScheduleTransitionMethod<
     string | undefined
   >;
@@ -142,39 +153,24 @@ export function executeSyncEngineSyncScheduleBootstrapTransition<Result>(
   input: {
     readonly policy: 'none' | 'required-once';
   },
-  effects: EngineSyncScheduleBootstrapTransitionEffects<Result>,
+  effects: SyncEngineSyncScheduleBootstrapTransitionEffects<Result>,
 ): Result {
   const latestBootstrapRunId = effects.latestBootstrapRunId();
-  if (latestBootstrapRunId instanceof Promise) {
-    throw new Error(
-      'Synchronous schedule transition returned a Promise',
-    );
-  }
   if (shouldEngineAwaitSyncBootstrapStart({
     policy: input.policy,
     latestBootstrapRunId,
   })) {
-    const created = effects.createAwaitingBootstrap();
-    if (created instanceof Promise) {
-      throw new Error(
-        'Synchronous schedule transition returned a Promise',
-      );
-    }
+    effects.createAwaitingBootstrap();
   }
   const required = effects.bootstrapRequired();
-  if (required instanceof Promise) {
-    throw new Error(
-      'Synchronous schedule transition returned a Promise',
-    );
-  }
-  return effects.applyBootstrapGate(required) as Result;
+  return effects.applyBootstrapGate(required);
 }
 
 export async function executeAsyncEngineSyncScheduleBootstrapTransition<Result>(
   input: {
     readonly policy: 'none' | 'required-once';
   },
-  effects: EngineSyncScheduleBootstrapTransitionEffects<Result>,
+  effects: AsyncEngineSyncScheduleBootstrapTransitionEffects<Result>,
 ): Promise<Result> {
   if (shouldEngineAwaitSyncBootstrapStart({
     policy: input.policy,
@@ -195,7 +191,14 @@ export interface EngineSyncManualRunOccurrence {
   readonly identity: EngineSyncOccurrenceIdentity;
 }
 
-export interface EngineSyncManualRunAdmissionTransitionEffects {
+export interface SyncEngineSyncManualRunAdmissionTransitionEffects {
+  create(occurrence: EngineSyncManualRunOccurrence): {
+    readonly runId: string;
+    readonly triggerId: string;
+  };
+}
+
+export interface AsyncEngineSyncManualRunAdmissionTransitionEffects {
   create(occurrence: EngineSyncManualRunOccurrence):
     EngineSyncScheduleTransitionMethod<{
       readonly runId: string;
@@ -218,22 +221,17 @@ interface EngineSyncManualRunAdmissionInput
 
 export function executeSyncEngineSyncManualRunAdmissionTransition(
   input: EngineSyncManualRunAdmissionInput,
-  effects: EngineSyncManualRunAdmissionTransitionEffects,
+  effects: SyncEngineSyncManualRunAdmissionTransitionEffects,
 ): ManualSyncRunRequest {
   const plan = planEngineSyncManualRunAdmission(input);
   if (plan.kind === 'REJECTED') return plan.result;
   const created = effects.create(plan.occurrence);
-  if (created instanceof Promise) {
-    throw new Error(
-      'Synchronous manual run transition returned a Promise',
-    );
-  }
   return acceptedManualRun(plan.occurrence, created);
 }
 
 export async function executeAsyncEngineSyncManualRunAdmissionTransition(
   input: EngineSyncManualRunAdmissionInput,
-  effects: EngineSyncManualRunAdmissionTransitionEffects,
+  effects: AsyncEngineSyncManualRunAdmissionTransitionEffects,
 ): Promise<ManualSyncRunRequest> {
   const plan = planEngineSyncManualRunAdmission(input);
   if (plan.kind === 'REJECTED') return plan.result;
