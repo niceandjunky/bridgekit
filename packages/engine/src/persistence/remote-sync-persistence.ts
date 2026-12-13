@@ -18,6 +18,7 @@ import {
   type CompleteSyncBootstrapCommand,
   type CompleteSyncRunInput,
   type CompleteSyncTriggerProcessingInput,
+  type ClaimSyncScheduleInput,
   type DisableSyncScheduleInput,
   type EnableSyncScheduleInput,
   type FailSyncRunInput,
@@ -66,6 +67,9 @@ import {
   updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
 import { nextOccurrence } from '../sync/schedule.js';
+import {
+  AsyncSyncScheduleService,
+} from '../sync/async-schedule.js';
 import {
   bootstrapProposalRecordKey,
 } from '../sync/bootstrap-proposal-acceptance.js';
@@ -1244,6 +1248,35 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           this.#database,
         ).schedule.lock({ processName });
       },
+    );
+  }
+
+  public async loadSyncSchedule(
+    processName: string,
+  ): Promise<SyncScheduleRegistration | undefined> {
+    return runAsyncSyncPersistenceOperation(
+      'LOAD_SYNC_SCHEDULE',
+      async () => await new AsyncSyncScheduleService(this).getSchedule(
+        processName,
+      ),
+    );
+  }
+
+  public async claimSyncSchedule(
+    input: ClaimSyncScheduleInput,
+  ): Promise<SyncRunClaim | undefined> {
+    return runAsyncSyncPersistenceOperation(
+      'CLAIM_SYNC_SCHEDULE',
+      async () => await new AsyncSyncScheduleService(this).claimSchedule(
+        input.processName,
+        {
+          owner: input.leaseOwner,
+          ...(input.now === undefined ? {} : { now: input.now }),
+          ...(input.leaseDurationMs === undefined
+            ? {}
+            : { leaseDurationMs: input.leaseDurationMs }),
+        },
+      ),
     );
   }
 

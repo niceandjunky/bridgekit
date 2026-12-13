@@ -553,7 +553,7 @@ describe('SyncScheduleService', () => {
     );
     const now = new Date('2026-01-10T10:30:00.000Z');
 
-    new SyncScheduleService(database).register(definition, now);
+    new SyncScheduleService({ sync: database.sync }).register(definition, now);
 
     expect(register).toHaveBeenCalledWith({
       ...definition,
@@ -566,6 +566,7 @@ describe('SyncScheduleService', () => {
       const database = initializeDatabase(':memory:');
       databases.push(database);
       const lockSchedule = vi.spyOn(database.sync, 'lockSyncSchedule');
+      const claimSchedule = vi.spyOn(database.sync, 'claimSyncSchedule');
       const retryRun = vi.spyOn(database.sync, 'retrySyncRun');
       const definition = createAdvancementDefinition(
         'canonical-advancement-delegation',
@@ -583,6 +584,12 @@ describe('SyncScheduleService', () => {
       });
 
       expect(lockSchedule).toHaveBeenCalledWith(definition.processName);
+      expect(claimSchedule).toHaveBeenCalledWith({
+        processName: definition.processName,
+        leaseOwner: 'worker-a',
+        now: new Date('2026-01-10T11:00:00.000Z'),
+        leaseDurationMs: 300_000,
+      });
       expect(retryRun).toHaveBeenCalledWith({
         syncRunId: expect.any(String),
         leaseOwner: 'worker-a',

@@ -48,6 +48,19 @@ interface ScheduleClaimOptions {
 export class AsyncSyncScheduleService {
   public constructor(private readonly database: AsyncAppPersistence) {}
 
+  public async getSchedule(
+    processName: string,
+  ): Promise<SyncScheduleRegistration | undefined> {
+    return await this.loadSchedule(this.database, processName);
+  }
+
+  public async claimSchedule(
+    processName: string,
+    options: ScheduleClaimOptions,
+  ): Promise<SyncRunClaim | undefined> {
+    return await this.claimDue(processName, options);
+  }
+
   public async register(
     input: SyncScheduleDefinition,
     now = new Date(),

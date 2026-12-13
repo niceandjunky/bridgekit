@@ -57,28 +57,6 @@ interface SynchronousScheduleDatabase extends AppPersistence {
   prepare(sql: string): PersistenceStatement;
 }
 
-const legacySyncSchedulePersistences = new WeakMap<
-  object,
-  LegacySyncSchedulePersistence
->();
-
-export function registerLegacySyncSchedulePersistence(
-  module: object,
-  persistence: LegacySyncSchedulePersistence,
-): void {
-  legacySyncSchedulePersistences.set(module, persistence);
-}
-
-export function getLegacySyncSchedulePersistence(
-  module: object,
-): LegacySyncSchedulePersistence {
-  const persistence = legacySyncSchedulePersistences.get(module);
-  if (persistence === undefined) {
-    throw new Error('Sync Persistence has no legacy schedule adapter');
-  }
-  return persistence;
-}
-
 export class LegacySyncSchedulePersistence {
   public constructor(
     private readonly database: SynchronousScheduleDatabase,
@@ -164,7 +142,7 @@ export class LegacySyncSchedulePersistence {
     );
   }
 
-  private claimDue(
+  public claimDue(
     processName: string,
     options: SyncScheduleClaimOptions,
   ): SyncRunClaim | undefined {
