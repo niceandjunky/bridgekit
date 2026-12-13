@@ -26,10 +26,12 @@ import {
   normalizeSyncStorageNumber,
   normalizeSyncStorageTimestamp,
   parseSyncStorageJsonObject,
+  registerSelectedSyncStorageCapabilities,
   runSyncStorageOperation,
   syncStorageMutationOutcome,
   syncStorageSnapshot,
   type SyncStorageCapabilities,
+  type SyncStorageMutationOutcome,
 } from './sync-storage-capabilities.js';
 
 export type {
@@ -51,7 +53,7 @@ export function createRemoteSyncPersistenceDatabase(
   execution: RemoteAppPersistenceExecution,
   host: RemoteAppPersistenceExecutionHost,
 ): RemoteSyncPersistenceDatabase {
-  return {
+  const database: RemoteSyncPersistenceDatabase = {
     identity: createAsyncEngineIdentityState(
       createRemoteAppPersistenceIdentityEffects(execution, host),
     ),
@@ -86,10 +88,18 @@ export function createRemoteSyncPersistenceDatabase(
       })),
     ),
   };
+  registerSelectedSyncStorageCapabilities(
+    database,
+    createRemoteSyncStorageCapabilities(execution, host),
+  );
+  return database;
 }
 
 export function createRemoteSyncStorageCapabilities(
-  execution: RemoteAppPersistenceExecution,
+  execution: Pick<
+    RemoteAppPersistenceExecution,
+    'dialect' | 'syncStatements'
+  >,
   host: RemoteAppPersistenceExecutionHost,
 ): SyncStorageCapabilities {
   const dialect = execution.dialect;
@@ -103,16 +113,54 @@ export function createRemoteSyncStorageCapabilities(
   ) => execution.syncStatements.write(host, operation, parameters);
   return {
     schedule: {
+      register: (effect) => runSyncStorageOperation({
+        operation: { dialect, capability: 'schedule', name: 'register' },
+        conflictOnKnownDuplicate: true,
+        execute: async (operation) => {
+          await write(
+            'registerSyncScheduleStorage',
+            [
+              effect.processName,
+              effect.sourceSystem,
+              effect.eventType,
+              effect.bootstrapPolicy,
+              JSON.stringify(effect.recurrence),
+              effect.timeZone,
+              Number(effect.enabled),
+              effect.nextDueAt,
+            ],
+          );
+          return syncStorageMutationOutcome({
+            operation,
+            affectedRows: (await write(
+              'updateSyncSchedulePolicyStorage',
+              [
+                effect.bootstrapPolicy,
+                effect.bootstrapPolicy,
+                effect.processName,
+              ],
+            )).affectedRows,
+            expectedRows: 1,
+          });
+        },
+      }),
       load: ({ processName }) => runSyncStorageOperation({
         operation: { dialect, capability: 'schedule', name: 'load' },
         execute: async () => {
           const row = (await read<{
             process_name: string;
+            source_system: string;
+            event_type: string;
+            bootstrap_policy: 'none' | 'required-once';
             recurrence: string | Record<string, unknown>;
             time_zone: string;
             enabled: number | boolean;
             next_due_at: string | Date;
+            last_occurrence_at: string | Date | null;
             active_run_id: string | null;
+            bootstrap_was_enabled: number | boolean | null;
+            lease_owner: string | null;
+            lease_expires_at: string | Date | null;
             revision: number | string;
           }>(
             'selectSyncSchedule',
@@ -120,6 +168,9 @@ export function createRemoteSyncStorageCapabilities(
           )).rows[0];
           return syncStorageSnapshot(row === undefined ? undefined : {
             processName: row.process_name,
+            sourceSystem: row.source_system,
+            eventType: row.event_type,
+            bootstrapPolicy: row.bootstrap_policy,
             recurrence: parseSyncStorageJsonObject(
               row.recurrence,
               'Sync Schedule recurrence',
@@ -127,8 +178,74 @@ export function createRemoteSyncStorageCapabilities(
             timeZone: row.time_zone,
             enabled: normalizeSyncStorageBoolean(row.enabled),
             nextDueAt: requireTimestamp(row.next_due_at),
+            lastOccurrenceAt: normalizeSyncStorageTimestamp(
+              row.last_occurrence_at,
+            ),
             activeRunId: row.active_run_id,
+            bootstrapWasEnabled: row.bootstrap_was_enabled === null
+              ? null
+              : normalizeSyncStorageBoolean(row.bootstrap_was_enabled),
+            leaseOwner: row.lease_owner,
+            leaseExpiresAt: normalizeSyncStorageTimestamp(
+              row.lease_expires_at,
+            ),
             revision: normalizeSyncStorageNumber(row.revision),
+          });
+        },
+      }),
+      lock: ({ processName }) => runSyncStorageOperation({
+        operation: { dialect, capability: 'schedule', name: 'lock' },
+        execute: async () => {
+          await read('lockSyncSchedulePresence', [processName]);
+        },
+      }),
+      applyBootstrapGate: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'schedule',
+          name: 'applyBootstrapGate',
+        },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'applySyncScheduleBootstrapGateStorage',
+            [
+              Number(effect.required),
+              Number(effect.required),
+              effect.processName,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      applyIntent: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'schedule',
+          name: 'applyIntent',
+        },
+        execute: async (operation) => {
+          const updated = await write(
+            'updateSyncSchedulesSetBootstrapWasEnabledByProcessName',
+            [
+              effect.bootstrapWasEnabled === null
+                ? null
+                : Number(effect.bootstrapWasEnabled),
+              Number(effect.enabled),
+              effect.revisionIncrement,
+              effect.processName,
+            ],
+          );
+          if (effect.nextDueAt !== undefined) {
+            await write(
+              'updateSyncSchedulesSetNextDueAtByProcessName',
+              [effect.nextDueAt, effect.processName],
+            );
+          }
+          return syncStorageMutationOutcome({
+            operation,
+            affectedRows: updated.affectedRows,
+            expectedRows: 1,
           });
         },
       }),
@@ -155,26 +272,223 @@ export function createRemoteSyncStorageCapabilities(
           zero: 'CONFLICT',
         }),
       }),
+      attachOccurrence: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'schedule',
+          name: 'attachOccurrence',
+        },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'attachSyncScheduleOccurrenceStorage',
+            [
+              effect.nextDueAt ?? null,
+              effect.scheduledOccurrenceAt,
+              effect.syncRunId,
+              effect.leaseOwner,
+              effect.leaseExpiresAt,
+              effect.processName,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      preserveOccurrence: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'schedule',
+          name: 'preserveOccurrence',
+        },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'preserveSyncScheduleOccurrenceStorage',
+            [effect.nextDueAt, effect.processName],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      claimLease: (effect) => updateScheduleLease(
+        'claimSyncScheduleLeaseStorage',
+        [
+          effect.leaseOwner,
+          effect.leaseExpiresAt,
+          effect.processName,
+          effect.syncRunId,
+        ],
+        'claimLease',
+      ),
+      renewLease: (effect) => updateScheduleLease(
+        'renewSyncScheduleLeaseStorage',
+        [
+          effect.leaseExpiresAt,
+          effect.processName,
+          effect.syncRunId,
+          effect.leaseOwner,
+        ],
+        'renewLease',
+      ),
+      releaseLease: (effect) => updateScheduleLease(
+        'releaseSyncScheduleLeaseStorage',
+        [effect.processName, effect.syncRunId, effect.leaseOwner],
+        'releaseLease',
+      ),
+      completeOccurrence: (effect) => updateScheduleLease(
+        'completeSyncScheduleOccurrenceStorage',
+        [effect.processName, effect.syncRunId],
+        'completeOccurrence',
+      ),
     },
     syncOccurrence: {
+      lock: ({ syncRunId }) => runSyncStorageOperation({
+        operation: { dialect, capability: 'syncOccurrence', name: 'lock' },
+        execute: async () => {
+          await read('selectSyncRunsByIdForUpdate', [syncRunId]);
+        },
+      }),
       load: ({ syncRunId }) => runSyncStorageOperation({
         operation: { dialect, capability: 'syncOccurrence', name: 'load' },
         execute: async () => {
-          const row = await execution.syncLifecycle.loadRunForUpdate(
-            host,
-            syncRunId,
+          const row = (await read<RemoteOccurrenceRow>(
+            'selectSyncOccurrenceStorage',
+            [syncRunId],
+          )).rows[0];
+          return syncStorageSnapshot(
+            row === undefined
+              ? undefined
+              : normalizeRemoteOccurrence(row),
           );
+        },
+      }),
+      loadForOccurrence: ({ processName, scheduledOccurrenceAt }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'syncOccurrence',
+            name: 'loadForOccurrence',
+          },
+          execute: async () => {
+            const row = (await read<RemoteOccurrenceRow>(
+              'selectSyncOccurrenceStorageBySchedule',
+              [processName, scheduledOccurrenceAt],
+            )).rows[0];
+            return syncStorageSnapshot(
+              row === undefined ? undefined : normalizeRemoteOccurrence(row),
+            );
+          },
+        }),
+      loadFinalization: ({ triggerId }) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'syncOccurrence',
+          name: 'loadFinalization',
+        },
+        execute: async () => {
+          const row = (await read<{
+            id: string;
+            process_name: string;
+            lease_owner: string | null;
+            completed_at: string | Date | null;
+            has_pending_manual_review: number | boolean;
+            has_incomplete_action: number | boolean;
+          }>(
+            'selectSyncOccurrenceFinalizationStorage',
+            [triggerId, triggerId],
+          )).rows[0];
           return syncStorageSnapshot(row === undefined ? undefined : {
-            syncRunId,
-            phase: row.phase,
+            syncRunId: row.id,
+            processName: row.process_name,
             leaseOwner: row.lease_owner,
-            leaseExpiresAt: normalizeSyncStorageTimestamp(
-              row.lease_expires_at,
-            ),
             completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+            hasPendingManualReview: normalizeSyncStorageBoolean(
+              row.has_pending_manual_review,
+            ),
+            hasIncompleteAction: normalizeSyncStorageBoolean(
+              row.has_incomplete_action,
+            ),
           });
         },
       }),
+      create: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'syncOccurrence',
+          name: 'create',
+        },
+        execute: async () => {
+          const existingTrigger = (await read<{ id: string }>(
+            'selectSyncOccurrenceTriggerStorage',
+            [effect.sourceSystem, effect.sourceId],
+          )).rows[0];
+          const triggerId = existingTrigger?.id ?? effect.triggerId;
+          if (existingTrigger === undefined) {
+            await write(
+              'insertTriggers',
+              [
+                effect.triggerId,
+                effect.sourceSystem,
+                effect.eventType,
+                effect.sourceId,
+                JSON.stringify(effect.rawPayload),
+                effect.idempotencyKey,
+              ],
+            );
+          }
+          await write(
+            'createSyncOccurrenceStorage',
+            [
+              effect.syncRunId,
+              effect.processName,
+              effect.scheduledOccurrenceAt,
+              triggerId,
+              effect.leaseOwner === null ? 0 : 1,
+              effect.leaseOwner,
+              effect.leaseExpiresAt,
+            ],
+          );
+          const created = (await read<RemoteOccurrenceRow>(
+            'selectSyncOccurrenceStorage',
+            [effect.syncRunId],
+          )).rows[0];
+          if (created === undefined) {
+            throw new Error(`Sync Run ${effect.syncRunId} was not created`);
+          }
+          return normalizeRemoteOccurrence(created);
+        },
+      }),
+      claim: (effect) => updateOccurrence(
+        'claimSyncOccurrenceStorage',
+        [
+          effect.leaseOwner,
+          effect.leaseExpiresAt,
+          effect.syncRunId,
+          effect.now,
+        ],
+        'claim',
+        'CLAIMED',
+      ),
+      renewLease: (effect) => updateOccurrence(
+        'renewSyncOccurrenceStorage',
+        [
+          effect.leaseExpiresAt,
+          effect.syncRunId,
+          effect.leaseOwner,
+          effect.now,
+        ],
+        'renewLease',
+      ),
+      release: (effect) => updateOccurrence(
+        'releaseSyncOccurrenceStorage',
+        [
+          effect.errorMessage,
+          effect.syncRunId,
+          effect.leaseOwner,
+          effect.now ?? null,
+          effect.now ?? null,
+        ],
+        'release',
+      ),
       claimPhase: (effect) => runSyncStorageOperation({
         operation: {
           dialect,
@@ -184,15 +498,31 @@ export function createRemoteSyncStorageCapabilities(
         conflictOnKnownDuplicate: true,
         execute: async (operation) => syncStorageMutationOutcome({
           operation,
-          affectedRows: await execution.syncLifecycle.updateRunPhase(
-            host,
-            effect,
-          ),
+          affectedRows: (await write(
+            'updateSyncRunsSetPhaseByIdAndLeaseOwner',
+            [
+              effect.phase,
+              effect.syncRunId,
+              effect.leaseOwner,
+              effect.leaseFenceAt,
+              effect.leaseFenceAt,
+            ],
+          )).affectedRows,
           expectedRows: 1,
           success: 'CLAIMED',
           zero: 'CONFLICT',
         }),
       }),
+      finalize: (effect) => updateOccurrence(
+        'finalizeSyncOccurrenceStorage',
+        [effect.phase, effect.syncRunId],
+        'finalize',
+      ),
+      updateFinalPhase: (effect) => updateOccurrence(
+        'updateFinalSyncOccurrenceStorage',
+        [effect.phase, effect.syncRunId],
+        'updateFinalPhase',
+      ),
     },
     pollingReconciliation: {
       load: ({ pollingRunId }) => runSyncStorageOperation({
@@ -378,6 +708,87 @@ export function createRemoteSyncStorageCapabilities(
         }),
       }),
     },
+  };
+
+  function updateScheduleLease(
+    operationName:
+      | 'claimSyncScheduleLeaseStorage'
+      | 'renewSyncScheduleLeaseStorage'
+      | 'releaseSyncScheduleLeaseStorage'
+      | 'completeSyncScheduleOccurrenceStorage',
+    parameters: readonly unknown[],
+    name: string,
+  ): SyncStorageMutationOutcome | Promise<SyncStorageMutationOutcome> {
+    return runSyncStorageOperation({
+      operation: { dialect, capability: 'schedule', name },
+      conflictOnKnownDuplicate: true,
+      execute: async (operation) => syncStorageMutationOutcome({
+        operation,
+        affectedRows: (await write(
+          operationName,
+          parameters,
+        )).affectedRows,
+        expectedRows: 1,
+        zero: 'CONFLICT',
+      }),
+    });
+  }
+
+  function updateOccurrence(
+    operationName:
+      | 'claimSyncOccurrenceStorage'
+      | 'renewSyncOccurrenceStorage'
+      | 'releaseSyncOccurrenceStorage'
+      | 'finalizeSyncOccurrenceStorage'
+      | 'updateFinalSyncOccurrenceStorage',
+    parameters: readonly unknown[],
+    name: string,
+    success?: 'CLAIMED',
+  ): SyncStorageMutationOutcome | Promise<SyncStorageMutationOutcome> {
+    return runSyncStorageOperation({
+      operation: { dialect, capability: 'syncOccurrence', name },
+      conflictOnKnownDuplicate: true,
+      execute: async (operation) => syncStorageMutationOutcome({
+        operation,
+        affectedRows: (await write(
+          operationName,
+          parameters,
+        )).affectedRows,
+        expectedRows: 1,
+        success: success,
+        zero: 'CONFLICT',
+      }),
+    });
+  }
+}
+
+interface RemoteOccurrenceRow extends Record<string, unknown> {
+  readonly id: string;
+  readonly process_name: string;
+  readonly scheduled_occurrence_at: string | Date;
+  readonly trigger_id: string;
+  readonly phase: string;
+  readonly attempts: number | string;
+  readonly lease_owner: string | null;
+  readonly lease_expires_at: string | Date | null;
+  readonly completed_at: string | Date | null;
+  readonly error_message: string | null;
+}
+
+function normalizeRemoteOccurrence(
+  row: RemoteOccurrenceRow,
+): import('./sync-storage-capabilities.js').SyncOccurrenceStorageSnapshot {
+  return {
+    syncRunId: row.id,
+    processName: row.process_name,
+    scheduledOccurrenceAt: requireTimestamp(row.scheduled_occurrence_at),
+    triggerId: row.trigger_id,
+    phase: row.phase,
+    attempts: normalizeSyncStorageNumber(row.attempts),
+    leaseOwner: row.lease_owner,
+    leaseExpiresAt: normalizeSyncStorageTimestamp(row.lease_expires_at),
+    completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+    errorMessage: row.error_message,
   };
 }
 

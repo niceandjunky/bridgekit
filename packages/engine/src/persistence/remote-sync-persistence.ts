@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   EntityPersistenceRegistry,
   emptyAsyncEntityPersistenceContribution,
+  type AsyncEntityPersistenceDatabase,
   type AsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import {
@@ -84,6 +85,7 @@ import {
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
+  planEngineSyncOccurrenceFinalization,
 } from './engine-sync-occurrence-transition.js';
 import {
   acquireEnginePolling,
@@ -120,6 +122,15 @@ import {
   resolveEngineSyncBootstrapOperatorCommand,
 } from './engine-sync-bootstrap-review-transition.js';
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
+import {
+  hasSelectedSyncStorageCapabilities,
+  getSelectedSyncStorageCapabilities,
+  registerSelectedSyncStorageCapabilities,
+  type SyncScheduleStorageSnapshot,
+} from './sync-storage-capabilities.js';
+import {
+  createRemoteSyncStorageCapabilities,
+} from './remote-app-persistence-execution.js';
 import type {
   AsyncPersistenceModule,
   CompleteSyncClaimCommand,
@@ -142,21 +153,6 @@ import {
 type SyncDatabase = RemoteSyncPersistenceDatabase;
 
 type Row = Record<string, unknown>;
-
-interface ScheduleRow extends Row {
-  process_name: string;
-  source_system: string;
-  event_type: string;
-  bootstrap_policy: 'none' | 'required-once';
-  recurrence: string;
-  time_zone: string;
-  enabled: number | boolean;
-  next_due_at: string | Date;
-  last_occurrence_at: string | Date | null;
-  active_run_id: string | null;
-  bootstrap_was_enabled: number | boolean | null;
-  revision: number;
-}
 
 interface BootstrapRunRow extends Row {
   id: string;
@@ -226,6 +222,30 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     contributions?: SyncPersistenceContributionsProvider,
   ) {
     this.#database = database;
+    if (!hasSelectedSyncStorageCapabilities(database)) {
+      const host = {
+        database,
+        transaction: <Result>(
+          operation: (
+            transactionDatabase: AsyncEntityPersistenceDatabase,
+          ) => Promise<Result>,
+        ): Promise<Result> => database.transaction(
+          (transaction) => operation(transaction),
+        ),
+      };
+      registerSelectedSyncStorageCapabilities(
+        database,
+        createRemoteSyncStorageCapabilities({
+          dialect: 'postgres',
+          syncStatements: {
+            read: (_host, operation, parameters = []) =>
+              database.execute(operation, parameters),
+            write: (_host, operation, parameters = []) =>
+              database.execute(operation, parameters),
+          },
+        }, host),
+      );
+    }
     const isEntityPersistence =
       'asynchronous' in entityPersistenceOrOptions &&
       entityPersistenceOrOptions.asynchronous === true;
@@ -291,40 +311,36 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     now = new Date(),
   ): Promise<SyncScheduleRegistration> {
     return this.transaction(async (database) => {
-      const current = await requireOne<ScheduleRow>(
+      const storage = getSelectedSyncStorageCapabilities(database);
+      await storage.schedule.lock({ processName });
+      const current = await requireScheduleStorage(
         database,
-        remoteSyncStatements.lockSyncSchedule,
-        [processName],
-        `Sync Schedule ${processName} was not found`,
+        processName,
       );
       const required = await this.bootstrapRequired(database, processName);
       return await executeAsyncEngineSyncScheduleIntentTransition({
         bootstrapRequired: required,
-        currentEnabled: booleanValue(current.enabled),
-        storedBootstrapIntent: current.bootstrap_was_enabled === null
-          ? null
-          : booleanValue(current.bootstrap_was_enabled),
+        currentEnabled: current.enabled,
+        storedBootstrapIntent: current.bootstrapWasEnabled,
         requestedEnabled: enabled,
       }, {
         apply: async (intent) => {
-          await execute(database, remoteSyncStatements.updateSyncSchedulesSetBootstrapWasEnabledByProcessName, [
-            intent.bootstrapWasEnabled === null
-              ? null
-              : Number(intent.bootstrapWasEnabled),
-            Number(intent.enabled),
-            intent.revisionIncrement,
+          await storage.schedule.applyIntent({
             processName,
-          ]);
-          if (enabled && current.active_run_id === null) {
-            const recurrence = parseJsonObject(
-              current.recurrence,
-              'schedule recurrence',
-            ) as SyncScheduleRegistration['recurrence'];
-            await execute(database, remoteSyncStatements.updateSyncSchedulesSetNextDueAtByProcessName, [
-              nextOccurrence(recurrence, current.time_zone, now).toISOString(),
-              processName,
-            ]);
-          }
+            bootstrapWasEnabled: intent.bootstrapWasEnabled,
+            enabled: intent.enabled,
+            revisionIncrement: intent.revisionIncrement,
+            ...(enabled && current.activeRunId === null
+              ? {
+                  nextDueAt: nextOccurrence(
+                    current.recurrence as
+                      SyncScheduleRegistration['recurrence'],
+                    current.timeZone,
+                    now,
+                  ).toISOString(),
+                }
+              : {}),
+          });
           return scheduleRegistration(
             await this.requireScheduleIn(database, processName),
           );
@@ -340,30 +356,38 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     assertTimeZone(command.timeZone);
     const now = command.now ?? new Date();
     return this.transaction(async (database) => {
-      const row = await requireOne<ScheduleRow>(
-        database,
-        remoteSyncStatements.lockSyncSchedule,
-        [command.processName],
-        `Sync Schedule ${command.processName} was not found`,
-      );
-      if (scheduleRevision(row) !== command.expectedRevision) {
+      const storage = getSelectedSyncStorageCapabilities(database);
+      await storage.schedule.lock({ processName: command.processName });
+      const row = await requireScheduleStorage(database, command.processName);
+      if (String(row.revision) !== command.expectedRevision) {
         throw new SyncPersistenceCommandError(
           'STALE_REVISION',
           `Sync Schedule ${command.processName} has a stale revision`,
         );
       }
       if (
-        row.recurrence === JSON.stringify(command.recurrence) &&
-        row.time_zone === command.timeZone
+        JSON.stringify(row.recurrence) === JSON.stringify(command.recurrence) &&
+        row.timeZone === command.timeZone
       ) {
         return this.scheduleInspection(row, now);
       }
-      await execute(database, remoteSyncStatements.updateSyncSchedulesSetRecurrenceByProcessName, [
-        JSON.stringify(command.recurrence),
-        command.timeZone,
-        nextOccurrence(command.recurrence, command.timeZone, now).toISOString(),
-        command.processName,
-      ]);
+      const mutation = await storage.schedule.updateRecurrence({
+        processName: command.processName,
+        recurrence: command.recurrence,
+        timeZone: command.timeZone,
+        nextDueAt: nextOccurrence(
+          command.recurrence,
+          command.timeZone,
+          now,
+        ).toISOString(),
+        expectedRevision: row.revision,
+      });
+      if (mutation.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'STALE_REVISION',
+          `Sync Schedule ${command.processName} has a stale revision`,
+        );
+      }
       const updated = await this.requireScheduleIn(
         database,
         command.processName,
@@ -376,35 +400,37 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     input: RequestManualSyncRunInput,
   ): Promise<ManualSyncRunRequest> {
     return this.transaction(async (database) => {
-      const schedule = await selectOne<ScheduleRow>(
-        database,
-        remoteSyncStatements.lockSyncSchedule,
-        [input.processName],
-      );
+      const storage = getSelectedSyncStorageCapabilities(database);
+      await storage.schedule.lock({ processName: input.processName });
+      const loaded = await storage.schedule.load({
+        processName: input.processName,
+      });
+      const schedule = loaded.kind === 'FOUND' ? loaded.value : undefined;
       const requestedAt = input.requestedAt ?? new Date();
       const occurrenceAt = requestedAt.toISOString();
       const existing = schedule === undefined
         ? undefined
-        : await selectOne<{ id: string }>(
-        database,
-        remoteSyncStatements.selectSyncRunsByProcessNameAndScheduledOccurrenceAt,
-        [input.processName, occurrenceAt],
-      );
+        : await storage.syncOccurrence.loadForOccurrence({
+          processName: input.processName,
+          scheduledOccurrenceAt: occurrenceAt,
+        });
       return await executeAsyncEngineSyncManualRunAdmissionTransition({
         processName: input.processName,
         requestedAt,
         schedule: schedule === undefined ? undefined : {
-          enabled: booleanValue(schedule.enabled),
-          ...(schedule.active_run_id === null
+          enabled: schedule.enabled,
+          ...(schedule.activeRunId === null
             ? {}
-            : { activeRunId: schedule.active_run_id }),
-          sourceSystem: schedule.source_system,
-          eventType: schedule.event_type,
+            : { activeRunId: schedule.activeRunId }),
+          sourceSystem: schedule.sourceSystem,
+          eventType: schedule.eventType,
         },
         bootstrapRequired: schedule === undefined
           ? false
           : await this.bootstrapRequired(database, input.processName),
-        existingRunId: existing?.id,
+        existingRunId: existing?.kind === 'FOUND'
+          ? existing.value.syncRunId
+          : undefined,
       }, {
         create: async (occurrence) => {
           if (schedule === undefined) {
@@ -414,26 +440,27 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           }
           const runId = randomUUID();
           const triggerId = randomUUID();
-          await execute(database, remoteSyncStatements.insertTriggers, [
+          const created = await storage.syncOccurrence.create({
+            syncRunId: runId,
             triggerId,
-            occurrence.sourceSystem,
-            occurrence.eventType,
-            occurrence.identity.sourceId,
-            JSON.stringify(occurrence.identity.rawPayload),
-            `${triggerId}#trigger`,
-          ]);
-          await execute(database, remoteSyncStatements.insertSyncRuns, [
-            runId,
-            input.processName,
-            occurrence.scheduledOccurrenceAt,
-            triggerId,
-          ]);
-          await execute(
-            database,
-            remoteSyncStatements.updateSyncSchedulesSetActiveRunIdByProcessName,
-            [runId, input.processName],
-          );
-          return { runId, triggerId };
+            processName: input.processName,
+            scheduledOccurrenceAt: occurrence.scheduledOccurrenceAt,
+            sourceSystem: occurrence.sourceSystem,
+            eventType: occurrence.eventType,
+            sourceId: occurrence.identity.sourceId,
+            rawPayload: occurrence.identity.rawPayload,
+            idempotencyKey: `${triggerId}#trigger`,
+            leaseOwner: null,
+            leaseExpiresAt: null,
+          });
+          await storage.schedule.attachOccurrence({
+            processName: input.processName,
+            scheduledOccurrenceAt: occurrence.scheduledOccurrenceAt,
+            syncRunId: runId,
+            leaseOwner: null,
+            leaseExpiresAt: null,
+          });
+          return { runId: created.syncRunId, triggerId: created.triggerId };
         },
       });
     });
@@ -969,37 +996,27 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       if (trigger !== undefined && Number(trigger.pending ?? 0) === 0) {
         await execute(database, remoteSyncStatements.updateTriggerStatusFromActionResult, [trigger.trigger_status, transactionId]);
       }
-      const syncRun = await selectOne<{ id: string }>(
-        database,
-        remoteSyncStatements.selectSyncRunsByTriggerIdAndPhase,
-        [transactionId],
-      );
-      if (syncRun !== undefined) {
-        const aggregate = await selectOne<{
-          has_review: number | boolean;
-          has_incomplete_action: number | boolean;
-        }>(
-          database,
-          remoteSyncStatements.selectSyncLogsBySyncRunIdAndTransactionId,
-          [syncRun.id, transactionId],
-        );
-        await execute(database, remoteSyncStatements.updateSyncRunsSetPhaseById, [
-          booleanValue(aggregate?.has_review) ||
-          booleanValue(aggregate?.has_incomplete_action)
-            ? 'PARTIAL'
-            : 'COMPLETE',
-          syncRun.id,
-        ]);
+      const occurrence =
+        await getSelectedSyncStorageCapabilities(database)
+          .syncOccurrence.loadFinalization({ triggerId: transactionId });
+      if (occurrence.kind === 'FOUND') {
+        await getSelectedSyncStorageCapabilities(database)
+          .syncOccurrence.updateFinalPhase({
+            syncRunId: occurrence.value.syncRunId,
+            phase: planEngineSyncOccurrenceFinalization({
+              hasPendingManualReview:
+                occurrence.value.hasPendingManualReview,
+              hasIncompleteAction: occurrence.value.hasIncompleteAction,
+            }),
+          });
       }
     });
   }
 
   public async lockSyncSchedule(processName: string): Promise<void> {
-    await selectOne(
-      this.#database,
-      remoteSyncStatements.lockSyncSchedulePresence,
-      [processName],
-    );
+    await getSelectedSyncStorageCapabilities(this.#database).schedule.lock({
+      processName,
+    });
   }
 
   public async advanceSyncProcess(
@@ -1075,7 +1092,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
   ): Promise<EngineSyncReconciliationHandoffSnapshot> {
-    const run = await database.syncLifecycle.loadRunForUpdate(input.syncRunId);
+    const storage = getSelectedSyncStorageCapabilities(database).syncOccurrence;
+    await storage.lock({ syncRunId: input.syncRunId });
+    const loaded = await storage.load({ syncRunId: input.syncRunId });
+    const run = loaded.kind === 'FOUND' ? loaded.value : undefined;
     const polling = await selectOne<{
       id: string;
       status: string;
@@ -1115,17 +1135,9 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         ? undefined
         : {
             phase: run.phase,
-            lease_owner: run.lease_owner,
-            lease_expires_at:
-              run.lease_expires_at === null ||
-              run.lease_expires_at === undefined
-                ? run.lease_expires_at
-                : timestamp(run.lease_expires_at),
-            completed_at:
-              run.completed_at === null ||
-              run.completed_at === undefined
-                ? run.completed_at
-                : timestamp(run.completed_at),
+            leaseOwner: run.leaseOwner,
+            leaseExpiresAt: run.leaseExpiresAt,
+            completedAt: run.completedAt,
           },
       currentPollingRunId: current?.id,
       polling: polling === undefined
@@ -1407,7 +1419,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             ? null
             : Number(booleanValue(schedule.enabled)),
         ]);
-        await execute(database, remoteSyncStatements.disableSyncScheduleForBootstrap, [command.processName]);
+        await getSelectedSyncStorageCapabilities(database)
+          .schedule.applyBootstrapGate({
+            processName: command.processName,
+            required: true,
+          });
         return this.inspectBootstrapIn(database, command);
       }
       if (
@@ -1843,30 +1859,27 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       'process_name' | 'schedule_was_enabled'
     >,
   ): Promise<void> {
-    const schedule = await selectOne<{
-      bootstrap_was_enabled: number | boolean | null;
-      enabled: number | boolean;
-    }>(
-      database,
-      remoteSyncStatements.lockBootstrapScheduleIntent,
-      [run.process_name],
-    );
-    if (schedule === undefined) return;
+    const storage = getSelectedSyncStorageCapabilities(database);
+    await storage.schedule.lock({ processName: run.process_name });
+    const loaded = await storage.schedule.load({
+      processName: run.process_name,
+    });
+    if (loaded.kind === 'MISSING') return;
+    const schedule = loaded.value;
     const restoreEnabled = resolveEngineSyncBootstrapScheduleRestoration({
-      storedBootstrapIntent: schedule.bootstrap_was_enabled === null
-        ? null
-        : booleanValue(schedule.bootstrap_was_enabled),
+      storedBootstrapIntent: schedule.bootstrapWasEnabled,
       scheduleWasEnabledBeforeBootstrap:
         run.schedule_was_enabled === null
           ? undefined
           : booleanValue(run.schedule_was_enabled),
-      currentEnabled: booleanValue(schedule.enabled),
+      currentEnabled: schedule.enabled,
     });
-    await execute(
-      database,
-      remoteSyncStatements.restoreSyncScheduleAfterBootstrap,
-      [Number(restoreEnabled), run.process_name],
-    );
+    await storage.schedule.applyIntent({
+      processName: run.process_name,
+      bootstrapWasEnabled: null,
+      enabled: restoreEnabled,
+      revisionIncrement: 0,
+    });
   }
 
   private async activateBootstrapIn(
@@ -2436,8 +2449,25 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     transactionId: string,
   ): Promise<void> {
-    await execute(database, remoteSyncStatements.updateSyncRunsSetPhaseByTriggerId, [transactionId]);
-    await execute(database, remoteSyncStatements.updateSyncSchedulesSetActiveRunIdByActiveRunIdAndTriggerId, [transactionId]);
+    const storage = getSelectedSyncStorageCapabilities(database);
+    const occurrence =
+      await storage.syncOccurrence.loadFinalization({
+        triggerId: transactionId,
+      });
+    if (occurrence.kind === 'MISSING') return;
+    const phase = planEngineSyncOccurrenceFinalization({
+      hasPendingManualReview:
+        occurrence.value.hasPendingManualReview,
+      hasIncompleteAction: occurrence.value.hasIncompleteAction,
+    });
+    await storage.syncOccurrence.finalize({
+      syncRunId: occurrence.value.syncRunId,
+      phase,
+    });
+    await storage.schedule.completeOccurrence({
+      processName: occurrence.value.processName,
+      syncRunId: occurrence.value.syncRunId,
+    });
   }
 
   private async finalizeDesiredAbsence(input: {
@@ -3259,45 +3289,41 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     });
   }
 
-  private async requireSchedule(processName: string): Promise<ScheduleRow> {
+  private async requireSchedule(
+    processName: string,
+  ): Promise<SyncScheduleStorageSnapshot> {
     return this.requireScheduleIn(this.#database, processName);
   }
 
   private async requireScheduleIn(
     database: SyncDatabase,
     processName: string,
-  ): Promise<ScheduleRow> {
-    return requireOne(
-      database,
-      remoteSyncStatements.selectSyncSchedule,
-      [processName],
-      `Sync Schedule ${processName} was not found`,
-    );
+  ): Promise<SyncScheduleStorageSnapshot> {
+    return requireScheduleStorage(database, processName);
   }
 
   private async scheduleInspection(
-    row: ScheduleRow,
+    row: SyncScheduleStorageSnapshot,
     now: Date,
   ): Promise<SyncScheduleInspection> {
     return {
-      processName: row.process_name,
-      revision: scheduleRevision(row),
-      enabled: booleanValue(row.enabled),
-      recurrence: parseJsonObject(row.recurrence, 'schedule recurrence') as
-        SyncScheduleInspection['recurrence'],
-      timeZone: row.time_zone,
-      nextDueAt: timestamp(row.next_due_at),
-      due: booleanValue(row.enabled) &&
-        Date.parse(timestamp(row.next_due_at)) <= now.getTime(),
-      lastOccurrenceAt: row.last_occurrence_at === null
+      processName: row.processName,
+      revision: String(row.revision),
+      enabled: row.enabled,
+      recurrence: row.recurrence as SyncScheduleInspection['recurrence'],
+      timeZone: row.timeZone,
+      nextDueAt: row.nextDueAt,
+      due: row.enabled &&
+        Date.parse(row.nextDueAt) <= now.getTime(),
+      lastOccurrenceAt: row.lastOccurrenceAt === null
         ? undefined
-        : timestamp(row.last_occurrence_at),
-      activeRunId: row.active_run_id ?? undefined,
+        : row.lastOccurrenceAt,
+      activeRunId: row.activeRunId ?? undefined,
       bootstrapGate: {
-        policy: row.bootstrap_policy,
+        policy: row.bootstrapPolicy,
         required: await this.bootstrapRequired(
           this.#database,
-          row.process_name,
+          row.processName,
         ),
       },
     };
@@ -3409,24 +3435,27 @@ async function advancePostgresSyncProcess(
   database: SyncDatabase,
   input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
 ): Promise<SyncPersistenceOccurrenceResult> {
-  const run = await database.syncLifecycle.loadRunForUpdate(input.syncRunId);
+  const storage = getSelectedSyncStorageCapabilities(database).syncOccurrence;
+  await storage.lock({ syncRunId: input.syncRunId });
+  const loaded = await storage.load({ syncRunId: input.syncRunId });
+  const run = loaded.kind === 'FOUND' ? loaded.value : undefined;
   assertEngineSyncRunLease({
     syncRunId: input.syncRunId,
     phase: run?.phase,
-    leaseOwner: run?.lease_owner,
-    leaseExpiresAt: run?.lease_expires_at === null ||
-        run?.lease_expires_at === undefined
-      ? run?.lease_expires_at
-      : timestamp(run.lease_expires_at),
-    completedAt: run?.completed_at === null ||
-        run?.completed_at === undefined
-      ? run?.completed_at
-      : timestamp(run.completed_at),
+    leaseOwner: run?.leaseOwner,
+    leaseExpiresAt: run?.leaseExpiresAt,
+    completedAt: run?.completedAt,
     expectedLeaseOwner: input.leaseOwner,
     ...(input.leaseFenceAt === undefined
       ? {}
       : { leaseFenceAt: input.leaseFenceAt }),
   });
+  if (run === undefined) {
+    throw new SyncPersistenceCommandError(
+      'INVALID_PHASE',
+      `Sync Run ${input.syncRunId} was not found`,
+    );
+  }
   const polling = input.phase === 'RECONCILING'
     ? await selectOne(
       database,
@@ -3454,13 +3483,13 @@ async function advancePostgresSyncProcess(
     pollingComplete: polling !== undefined,
     reconciliationComplete: reconciliation !== undefined,
   });
-  const affectedRows = await database.syncLifecycle.updateRunPhase({
+  const claimed = await storage.claimPhase({
     syncRunId: input.syncRunId,
-    phase: input.phase,
     leaseOwner: input.leaseOwner,
-    leaseFenceAt: input.leaseFenceAt,
+    leaseFenceAt: input.leaseFenceAt ?? null,
+    phase: input.phase,
   });
-  if (affectedRows !== 1) {
+  if (claimed.kind === 'CONFLICT') {
     throw new SyncPersistenceCommandError(
       input.leaseFenceAt === undefined ? 'INVALID_PHASE' : 'LEASE_LOST',
       `Sync Run ${input.syncRunId} has no active lease for ` +
@@ -3480,27 +3509,38 @@ function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-function scheduleRevision(row: ScheduleRow): string {
-  return String(row.revision);
+function scheduleRegistration(
+  row: SyncScheduleStorageSnapshot,
+): SyncScheduleRegistration {
+  return {
+    processName: row.processName,
+    sourceSystem: row.sourceSystem,
+    eventType: row.eventType,
+    bootstrapPolicy: row.bootstrapPolicy,
+    revision: String(row.revision),
+    recurrence: row.recurrence as SyncScheduleRegistration['recurrence'],
+    timeZone: row.timeZone,
+    enabled: row.enabled,
+    nextDueAt: row.nextDueAt,
+    lastOccurrenceAt: row.lastOccurrenceAt === null
+      ? undefined
+      : row.lastOccurrenceAt,
+    activeRunId: row.activeRunId ?? undefined,
+  };
 }
 
-function scheduleRegistration(row: ScheduleRow): SyncScheduleRegistration {
-  return {
-    processName: row.process_name,
-    sourceSystem: row.source_system,
-    eventType: row.event_type,
-    bootstrapPolicy: row.bootstrap_policy,
-    revision: scheduleRevision(row),
-    recurrence: parseJsonObject(row.recurrence, 'schedule recurrence') as
-      SyncScheduleRegistration['recurrence'],
-    timeZone: row.time_zone,
-    enabled: booleanValue(row.enabled),
-    nextDueAt: timestamp(row.next_due_at),
-    lastOccurrenceAt: row.last_occurrence_at === null
-      ? undefined
-      : timestamp(row.last_occurrence_at),
-    activeRunId: row.active_run_id ?? undefined,
-  };
+async function requireScheduleStorage(
+  database: SyncDatabase,
+  processName: string,
+): Promise<SyncScheduleStorageSnapshot> {
+  const loaded =
+    await getSelectedSyncStorageCapabilities(database).schedule.load({
+      processName,
+    });
+  if (loaded.kind === 'MISSING') {
+    throw new Error(`Sync Schedule ${processName} was not found`);
+  }
+  return loaded.value;
 }
 
 function rejectedObservation(generation: number): DesireObservationResult {

@@ -92,6 +92,13 @@ export const remoteSyncStatements = {
   selectSyncLogsBySyncRunIdAndTransactionId: 'selectSyncLogsBySyncRunIdAndTransactionId',
   selectSyncRunsByTriggerIdAndPhase: 'selectSyncRunsByTriggerIdAndPhase',
   selectSyncRunsByIdForUpdate: 'selectSyncRunsByIdForUpdate',
+  selectSyncOccurrenceStorage: 'selectSyncOccurrenceStorage',
+  selectSyncOccurrenceStorageBySchedule:
+    'selectSyncOccurrenceStorageBySchedule',
+  selectSyncOccurrenceFinalizationStorage:
+    'selectSyncOccurrenceFinalizationStorage',
+  selectSyncOccurrenceTriggerStorage:
+    'selectSyncOccurrenceTriggerStorage',
   selectSyncRunsByProcessNameAndScheduledOccurrenceAt: 'selectSyncRunsByProcessNameAndScheduledOccurrenceAt',
   lockEffectiveScheduleEnabled: 'lockEffectiveScheduleEnabled',
   selectScheduleInspectionState: 'selectScheduleInspectionState',
@@ -145,6 +152,26 @@ export const remoteSyncStatements = {
   updateSyncSchedulesSetActiveRunIdByProcessName: 'updateSyncSchedulesSetActiveRunIdByProcessName',
   updateSyncSchedulesSetBootstrapWasEnabledByProcessName: 'updateSyncSchedulesSetBootstrapWasEnabledByProcessName',
   updateSyncSchedulesSetNextDueAtByProcessName: 'updateSyncSchedulesSetNextDueAtByProcessName',
+  registerSyncScheduleStorage: 'registerSyncScheduleStorage',
+  updateSyncSchedulePolicyStorage: 'updateSyncSchedulePolicyStorage',
+  applySyncScheduleBootstrapGateStorage:
+    'applySyncScheduleBootstrapGateStorage',
+  applySyncScheduleIntentStorage: 'applySyncScheduleIntentStorage',
+  attachSyncScheduleOccurrenceStorage:
+    'attachSyncScheduleOccurrenceStorage',
+  preserveSyncScheduleOccurrenceStorage:
+    'preserveSyncScheduleOccurrenceStorage',
+  claimSyncScheduleLeaseStorage: 'claimSyncScheduleLeaseStorage',
+  renewSyncScheduleLeaseStorage: 'renewSyncScheduleLeaseStorage',
+  releaseSyncScheduleLeaseStorage: 'releaseSyncScheduleLeaseStorage',
+  completeSyncScheduleOccurrenceStorage:
+    'completeSyncScheduleOccurrenceStorage',
+  claimSyncOccurrenceStorage: 'claimSyncOccurrenceStorage',
+  renewSyncOccurrenceStorage: 'renewSyncOccurrenceStorage',
+  releaseSyncOccurrenceStorage: 'releaseSyncOccurrenceStorage',
+  finalizeSyncOccurrenceStorage: 'finalizeSyncOccurrenceStorage',
+  updateFinalSyncOccurrenceStorage: 'updateFinalSyncOccurrenceStorage',
+  createSyncOccurrenceStorage: 'createSyncOccurrenceStorage',
   updateTriggerStatusFromActionResult: 'updateTriggerStatusFromActionResult',
   updateTriggersSetRawPayloadById: 'updateTriggersSetRawPayloadById',
   completeBootstrapActivationTrigger: 'completeBootstrapActivationTrigger',
@@ -719,6 +746,34 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
      FROM sync_runs
      WHERE id = ?
      FOR UPDATE`,
+  selectSyncOccurrenceStorage: `SELECT id, process_name,
+       scheduled_occurrence_at, trigger_id, phase, attempts, lease_owner,
+       lease_expires_at, completed_at, error_message
+     FROM sync_runs
+     WHERE id = ?`,
+  selectSyncOccurrenceStorageBySchedule: `SELECT id, process_name,
+       scheduled_occurrence_at, trigger_id, phase, attempts, lease_owner,
+       lease_expires_at, completed_at, error_message
+     FROM sync_runs
+     WHERE process_name = ? AND scheduled_occurrence_at = ?`,
+  selectSyncOccurrenceTriggerStorage: `SELECT id
+    FROM triggers
+    WHERE source_system = ? AND source_id = ?`,
+  selectSyncOccurrenceFinalizationStorage: `SELECT
+      sync_runs.id, sync_runs.process_name, sync_runs.lease_owner,
+      sync_runs.completed_at,
+      EXISTS (
+        SELECT 1 FROM sync_logs
+        WHERE sync_logs.sync_run_id = sync_runs.id
+          AND sync_logs.reconciliation_state = 'PENDING_MANUAL_REVIEW'
+      ) AS has_pending_manual_review,
+      EXISTS (
+        SELECT 1 FROM actions
+        WHERE actions.transaction_id = ?
+          AND actions.status != 'SUCCESS'
+      ) AS has_incomplete_action
+    FROM sync_runs
+    WHERE sync_runs.trigger_id = ?`,
   selectSyncRunsByProcessNameAndScheduledOccurrenceAt: `SELECT id FROM sync_runs
          WHERE process_name = ? AND scheduled_occurrence_at = ?`,
   lockEffectiveScheduleEnabled: `SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
@@ -1041,6 +1096,145 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           UPDATE sync_schedules
           SET next_due_at = ?, updated_at = CURRENT_TIMESTAMP
           WHERE process_name = ?
+        `,
+        registerSyncScheduleStorage: `
+          INSERT INTO sync_schedules (
+            process_name, source_system, event_type, bootstrap_policy, recurrence,
+            time_zone, enabled, next_due_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(process_name) DO NOTHING
+        `,
+        updateSyncSchedulePolicyStorage: `
+          UPDATE sync_schedules
+          SET bootstrap_policy = ?,
+              revision = revision + CASE WHEN bootstrap_policy != ? THEN 1 ELSE 0 END,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `,
+        applySyncScheduleBootstrapGateStorage: `
+          UPDATE sync_schedules
+          SET bootstrap_was_enabled = CASE
+                WHEN ? THEN COALESCE(bootstrap_was_enabled, enabled)
+                ELSE NULL
+              END,
+              enabled = CASE
+                WHEN ? THEN 0
+                ELSE COALESCE(bootstrap_was_enabled, enabled)
+              END,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `,
+        applySyncScheduleIntentStorage: `
+          UPDATE sync_schedules
+          SET bootstrap_was_enabled = ?,
+              enabled = ?,
+              next_due_at = COALESCE(?, next_due_at),
+              revision = revision + ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `,
+        attachSyncScheduleOccurrenceStorage: `
+          UPDATE sync_schedules
+          SET next_due_at = COALESCE(?, next_due_at),
+              last_occurrence_at = ?,
+              active_run_id = ?,
+              lease_owner = ?,
+              lease_expires_at = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `,
+        preserveSyncScheduleOccurrenceStorage: `
+          UPDATE sync_schedules
+          SET next_due_at = ?,
+              active_run_id = NULL,
+              lease_owner = NULL,
+              lease_expires_at = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `,
+        claimSyncScheduleLeaseStorage: `
+          UPDATE sync_schedules
+          SET lease_owner = ?,
+              lease_expires_at = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ? AND active_run_id = ?
+        `,
+        renewSyncScheduleLeaseStorage: `
+          UPDATE sync_schedules
+          SET lease_expires_at = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+            AND active_run_id = ?
+            AND lease_owner = ?
+        `,
+        releaseSyncScheduleLeaseStorage: `
+          UPDATE sync_schedules
+          SET lease_owner = NULL,
+              lease_expires_at = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+            AND active_run_id = ?
+            AND lease_owner = ?
+        `,
+        completeSyncScheduleOccurrenceStorage: `
+          UPDATE sync_schedules
+          SET active_run_id = NULL,
+              lease_owner = NULL,
+              lease_expires_at = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ? AND active_run_id = ?
+        `,
+        claimSyncOccurrenceStorage: `
+          UPDATE sync_runs
+          SET lease_owner = ?,
+              lease_expires_at = ?,
+              attempts = attempts + 1,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+            AND completed_at IS NULL
+            AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+        `,
+        renewSyncOccurrenceStorage: `
+          UPDATE sync_runs
+          SET lease_expires_at = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+            AND completed_at IS NULL
+            AND lease_owner = ?
+            AND lease_expires_at > ?
+        `,
+        releaseSyncOccurrenceStorage: `
+          UPDATE sync_runs
+          SET phase = 'PENDING_POLL',
+              error_message = ?,
+              lease_owner = NULL,
+              lease_expires_at = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+            AND completed_at IS NULL
+            AND lease_owner = ?
+            AND (? IS NULL OR lease_expires_at > ?)
+        `,
+        finalizeSyncOccurrenceStorage: `
+          UPDATE sync_runs
+          SET phase = ?,
+              error_message = NULL,
+              completed_at = CURRENT_TIMESTAMP,
+              lease_owner = NULL,
+              lease_expires_at = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND completed_at IS NULL AND lease_owner IS NOT NULL
+        `,
+        updateFinalSyncOccurrenceStorage: `
+          UPDATE sync_runs
+          SET phase = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `,
+        createSyncOccurrenceStorage: `
+          INSERT INTO sync_runs (
+            id, process_name, scheduled_occurrence_at, trigger_id, phase,
+            attempts, lease_owner, lease_expires_at
+          ) VALUES (?, ?, ?, ?, 'PENDING_POLL', ?, ?, ?)
         `,
   updateTriggerStatusFromActionResult: `
           UPDATE triggers SET status = ? WHERE id = ?

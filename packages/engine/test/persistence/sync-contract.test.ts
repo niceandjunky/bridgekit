@@ -148,8 +148,16 @@ describe.each(databaseCases)(
           }))).resolves.toMatchObject({
             kind: 'FOUND',
             value: {
+              processName,
+              sourceSystem: 'storage-source',
+              eventType: 'storage.sync',
+              bootstrapPolicy: 'none',
               recurrence: { type: 'hourly', minute: 20 },
               timeZone: 'Europe/Berlin',
+              enabled: true,
+              nextDueAt: '2030-01-01T01:20:00.000Z',
+              lastOccurrenceAt: null,
+              activeRunId: null,
               revision: initial.value.revision + 1,
             },
           });
@@ -162,6 +170,98 @@ describe.each(databaseCases)(
           } finally {
             await closePersistenceForCase(persistence, testCase);
           }
+        }
+      });
+
+    it('normalizes occurrence claim, failure, and history storage',
+      async () => {
+        const persistence = await openTestAppPersistence(testCase);
+        const suffix = randomUUID();
+        const processName = `storage-occurrence-${suffix}`;
+        const syncRunId = `sync-run-${suffix}`;
+        const triggerId = `trigger-${suffix}`;
+        try {
+          await new AsyncSyncScheduleService(persistence).register({
+            processName,
+            sourceSystem: 'storage-source',
+            eventType: 'storage.sync',
+            bootstrapPolicy: 'none',
+            recurrence: { type: 'hourly', minute: 15 },
+            timeZone: 'UTC',
+          }, new Date('2030-01-01T00:00:00.000Z'));
+          const storage = getSelectedSyncStorageCapabilities(persistence);
+          await persistence.transaction(async (transaction) => {
+            const transactionStorage =
+              getSelectedSyncStorageCapabilities(transaction);
+            await Promise.resolve(transactionStorage.syncOccurrence.create({
+              syncRunId,
+              triggerId,
+              processName,
+              scheduledOccurrenceAt: '2030-01-01T01:15:00.000Z',
+              sourceSystem: 'storage-source',
+              eventType: 'storage.sync',
+              sourceId: `schedule:${processName}:2030-01-01T01:15:00.000Z`,
+              rawPayload: {
+                processName,
+                scheduledOccurrenceAt: '2030-01-01T01:15:00.000Z',
+              },
+              idempotencyKey: `${triggerId}#trigger`,
+              leaseOwner: 'worker-a',
+              leaseExpiresAt: '2030-01-01T01:20:00.000Z',
+            }));
+            await Promise.resolve(
+              transactionStorage.schedule.attachOccurrence({
+                processName,
+                scheduledOccurrenceAt: '2030-01-01T01:15:00.000Z',
+                syncRunId,
+                leaseOwner: 'worker-a',
+                leaseExpiresAt: '2030-01-01T01:20:00.000Z',
+              }),
+            );
+          });
+          await expect(Promise.resolve(storage.syncOccurrence.claimPhase({
+            syncRunId,
+            leaseOwner: 'worker-a',
+            leaseFenceAt: '2030-01-01T01:16:00.000Z',
+            phase: 'POLLING',
+          }))).resolves.toEqual({ kind: 'CLAIMED', affectedRows: 1 });
+          await expect(Promise.resolve(storage.syncOccurrence.release({
+            syncRunId,
+            leaseOwner: 'worker-a',
+            now: '2030-01-01T01:16:30.000Z',
+            errorMessage: 'SOURCE_UNAVAILABLE',
+          }))).resolves.toEqual({ kind: 'APPLIED', affectedRows: 1 });
+          await expect(Promise.resolve(storage.syncOccurrence.load({
+            syncRunId,
+          }))).resolves.toMatchObject({
+            kind: 'FOUND',
+            value: {
+              syncRunId,
+              processName,
+              scheduledOccurrenceAt: '2030-01-01T01:15:00.000Z',
+              triggerId,
+              phase: 'PENDING_POLL',
+              attempts: 1,
+              leaseOwner: null,
+              leaseExpiresAt: null,
+              completedAt: null,
+              errorMessage: 'SOURCE_UNAVAILABLE',
+            },
+          });
+        } finally {
+          await persistence.execute(
+            'DELETE FROM sync_runs WHERE id = ?',
+            [syncRunId],
+          );
+          await persistence.execute(
+            'DELETE FROM triggers WHERE id = ?',
+            [triggerId],
+          );
+          await persistence.execute(
+            'DELETE FROM sync_schedules WHERE process_name = ?',
+            [processName],
+          );
+          await closePersistenceForCase(persistence, testCase);
         }
       });
 
@@ -214,7 +314,7 @@ describe.each(databaseCases)(
               .schedule.load({
                 processName,
               });
-          expect(storageSchedule).toEqual({
+          expect(storageSchedule).toMatchObject({
             kind: 'FOUND',
             value: {
               processName,

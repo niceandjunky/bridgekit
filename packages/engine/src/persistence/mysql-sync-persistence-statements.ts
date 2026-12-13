@@ -7,6 +7,12 @@ import {
 const mysqlSyncSql: Partial<
   Record<RemoteSyncPersistenceStatement, string>
 > = {
+  registerSyncScheduleStorage: `
+    INSERT IGNORE INTO sync_schedules (
+      process_name, source_system, event_type, bootstrap_policy, recurrence,
+      time_zone, enabled, next_due_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `,
   upsertBootstrapActivationAction: `
         INSERT INTO actions (
           id, transaction_id, action_index, target_system,

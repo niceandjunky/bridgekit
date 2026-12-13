@@ -448,13 +448,20 @@ describe.each([
             return {
               rows: [{
                 process_name: 'process-1',
+                source_system: 'source-1',
+                event_type: 'sync',
+                bootstrap_policy: 'none',
                 recurrence: '{"type":"hourly","minute":15}',
                 time_zone: 'UTC',
                 enabled: dialect === 'postgres' ? true : 1,
                 next_due_at: dialect === 'postgres'
                   ? new Date('2030-01-01T02:00:00.000Z')
                   : '2030-01-01 02:00:00.000000',
+                last_occurrence_at: null,
                 active_run_id: null,
+                bootstrap_was_enabled: dialect === 'postgres' ? true : 1,
+                lease_owner: null,
+                lease_expires_at: null,
                 revision: dialect === 'postgres' ? 7 : '7',
               }],
               affectedRows: 1,
@@ -506,11 +513,18 @@ describe.each([
             kind: 'FOUND',
             value: {
               processName: 'process-1',
+              sourceSystem: 'source-1',
+              eventType: 'sync',
+              bootstrapPolicy: 'none',
               recurrence: { type: 'hourly', minute: 15 },
               timeZone: 'UTC',
               enabled: true,
               nextDueAt: '2030-01-01T02:00:00.000Z',
+              lastOccurrenceAt: null,
               activeRunId: null,
+              bootstrapWasEnabled: true,
+              leaseOwner: null,
+              leaseExpiresAt: null,
               revision: 7,
             },
           });
