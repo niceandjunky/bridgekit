@@ -693,6 +693,89 @@ describe('architecture boundaries', () => {
     ).map((statement) => statement.getText(sourceFile))).toEqual([]);
   });
 
+  it('keeps entity persistence contracts behind a persistence-local facade', () => {
+    const canonicalContract = 'contracts/entity-persistence.ts';
+    const localFacade = 'persistence/contracts/entity-persistence.ts';
+    const protectedTypes = new Set([
+      'AsyncEntityPersistenceDatabase',
+      'AsyncEntityPersistenceSession',
+    ]);
+    const persistenceModules = enginePackageModules.filter((module) =>
+      module.relativePath.startsWith('persistence/'));
+
+    const directImportViolations = persistenceModules.flatMap((module) => {
+      if (module.relativePath === localFacade) return [];
+      const sourceFile = ts.createSourceFile(
+        module.relativePath,
+        module.contents,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TS,
+      );
+
+      return sourceFile.statements.flatMap((statement) => {
+        if (
+          !ts.isImportDeclaration(statement)
+          || !ts.isStringLiteral(statement.moduleSpecifier)
+          || resolveImport(
+            module.relativePath,
+            statement.moduleSpecifier.text,
+          ) !== canonicalContract
+          || statement.importClause?.namedBindings === undefined
+          || !ts.isNamedImports(statement.importClause.namedBindings)
+        ) {
+          return [];
+        }
+
+        return statement.importClause.namedBindings.elements
+          .map((element) =>
+            element.propertyName?.text ?? element.name.text)
+          .filter((name) => protectedTypes.has(name))
+          .map((name) =>
+            `${module.relativePath} imports ${name} from the canonical contract`);
+      });
+    });
+
+    expect(directImportViolations).toEqual([]);
+
+    const facade = persistenceModules.find(
+      (module) => module.relativePath === localFacade,
+    );
+    expect(facade).toBeDefined();
+    const facadeSource = ts.createSourceFile(
+      localFacade,
+      facade?.contents ?? '',
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS,
+    );
+    const facadeExports = facadeSource.statements.filter(
+      ts.isExportDeclaration,
+    );
+    expect(facadeExports).toHaveLength(1);
+    expect(facadeExports[0]?.isTypeOnly).toBe(true);
+    expect(
+      facadeExports[0]?.moduleSpecifier
+        && ts.isStringLiteral(facadeExports[0].moduleSpecifier)
+        && resolveImport(
+          localFacade,
+          facadeExports[0].moduleSpecifier.text,
+        ),
+    ).toBe(canonicalContract);
+    expect(
+      facadeExports[0]?.exportClause
+        && ts.isNamedExports(facadeExports[0].exportClause)
+        ? facadeExports[0].exportClause.elements.map((element) =>
+          element.propertyName?.text ?? element.name.text)
+        : [],
+    ).toEqual([...protectedTypes]);
+    expect(
+      enginePackageModules.find((module) => module.relativePath === 'index.ts')
+        ?.imports.some((specifier) =>
+          specifier.includes('persistence/contracts/entity-persistence')),
+    ).toBe(false);
+  });
+
   it('keeps the APP Persistence graph acyclic and locally removable', () => {
     const modulesByPath = new Map(
       enginePackageModules.map((module) => [module.relativePath, module]),

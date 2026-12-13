@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   AsyncEntityPersistenceContribution,
+} from '../contracts/entity-persistence.js';
+import type {
   AsyncEntityPersistenceDatabase,
   AsyncEntityPersistenceSession,
-} from '../contracts/entity-persistence.js';
+} from './contracts/entity-persistence.js';
 import type {
   ActionLifecycleStatus,
   ActionDefinition,

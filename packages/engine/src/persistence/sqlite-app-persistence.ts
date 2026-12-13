@@ -132,8 +132,11 @@ import {
   EntityPersistenceRegistry,
   runAsyncEntityPersistenceMigrations,
   type AsyncEntityPersistenceContribution,
-  type AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
+import type {
+  AsyncEntityPersistenceDatabase,
+  AsyncEntityPersistenceSession,
+} from './contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
 import type {
   SyncRunClaim,
