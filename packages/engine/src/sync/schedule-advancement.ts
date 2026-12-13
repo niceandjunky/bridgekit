@@ -19,62 +19,68 @@ export interface SyncScheduleAdvancementRun {
   triggerId: string;
 }
 
+type SyncScheduleAdvancementResult<Result> = Result | Promise<Result>;
+
 export interface SyncScheduleAdvancementAdapter {
   register(
     definition: SyncScheduleDefinition,
     now: Date,
-  ): unknown;
+  ): SyncScheduleAdvancementResult<unknown>;
   loadSchedule(
     processName: string,
-  ): SyncScheduleRegistration;
-  isBootstrapRequired(processName: string): boolean;
+  ): SyncScheduleAdvancementResult<SyncScheduleRegistration>;
+  isBootstrapRequired(
+    processName: string,
+  ): SyncScheduleAdvancementResult<boolean>;
   loadActiveRun(
     runId: string,
     processName: string,
-  ): SyncScheduleAdvancementRun;
+  ): SyncScheduleAdvancementResult<SyncScheduleAdvancementRun>;
   resumeActiveRun(
     runId: string,
     owner: string,
     now: Date,
     leaseExpiresAt: string,
     processName: string,
-  ): SyncRunClaim | undefined;
+  ): SyncScheduleAdvancementResult<SyncRunClaim | undefined>;
   claimDue(
     processName: string,
     owner: string,
     now: Date,
     leaseDurationMs: number,
-  ): SyncRunClaim | undefined;
+  ): SyncScheduleAdvancementResult<SyncRunClaim | undefined>;
   advanceToPolling(
     runId: string,
     owner: string,
     now: Date,
-  ): SyncRunClaim;
+  ): SyncScheduleAdvancementResult<SyncRunClaim>;
   renewLease(
     runId: string,
     owner: string,
     now: Date,
     leaseDurationMs: number,
-  ): void;
+  ): SyncScheduleAdvancementResult<void>;
   completeClaim(
     runId: string,
     owner: string,
     processing: SyncClaimProcessResult,
     now: Date,
-  ): void;
+  ): SyncScheduleAdvancementResult<void>;
   releaseForRetry(
     runId: string,
     owner: string,
     error: unknown,
     now: Date,
-  ): boolean;
+  ): SyncScheduleAdvancementResult<boolean>;
 }
 
 export function advanceSyncSchedule(
   adapter: SyncScheduleAdvancementAdapter,
   definition: SyncScheduleDefinition,
   options: SyncScheduleAdvancementOptions,
-): SyncScheduleAdvancementOutcome | Promise<SyncScheduleAdvancementOutcome> {
+):
+  SyncScheduleAdvancementOutcome |
+  Promise<SyncScheduleAdvancementOutcome> {
   const clock = options.clock ?? (() => options.now ?? new Date());
   const now = clock();
   if (options.owner.trim().length === 0) {
@@ -85,44 +91,85 @@ export function advanceSyncSchedule(
     throw new Error('Schedule lease duration must be positive');
   }
 
-  adapter.register(definition, now);
-  const schedule = adapter.loadSchedule(definition.processName);
-  let claim: SyncRunClaim | undefined;
-  if (adapter.isBootstrapRequired(definition.processName)) {
-    return {
-      status: 'BOOTSTRAP_GATED',
-      processName: definition.processName,
-    };
-  }
-  if (schedule.activeRunId !== undefined) {
-    const activeRun = adapter.loadActiveRun(
-      schedule.activeRunId,
-      schedule.processName,
-    );
-    if (activeRun.phase === 'ACTIONS_READY') {
-      return {
-        status: 'DOWNSTREAM_ACTIVE',
-        processName: schedule.processName,
-        runId: activeRun.id,
-        scheduledOccurrenceAt: activeRun.scheduledOccurrenceAt,
-        triggerId: activeRun.triggerId,
-      };
-    }
-    claim = adapter.resumeActiveRun(
-      activeRun.id,
-      options.owner,
-      now,
-      new Date(now.getTime() + leaseDurationMs).toISOString(),
-      schedule.processName,
-    );
-  } else {
-    claim = adapter.claimDue(
-      definition.processName,
-      options.owner,
-      now,
-      leaseDurationMs,
-    );
-  }
+  return flatMapResult(
+    adapter.register(definition, now),
+    () => flatMapResult(
+      adapter.loadSchedule(definition.processName),
+      (schedule) => flatMapResult(
+        adapter.isBootstrapRequired(definition.processName),
+        (bootstrapRequired) => {
+          if (bootstrapRequired) {
+            return {
+              status: 'BOOTSTRAP_GATED',
+              processName: definition.processName,
+            };
+          }
+          if (schedule.activeRunId !== undefined) {
+            return flatMapResult(
+              adapter.loadActiveRun(
+                schedule.activeRunId,
+                schedule.processName,
+              ),
+              (activeRun) => {
+                if (activeRun.phase === 'ACTIONS_READY') {
+                  return {
+                    status: 'DOWNSTREAM_ACTIVE',
+                    processName: schedule.processName,
+                    runId: activeRun.id,
+                    scheduledOccurrenceAt: activeRun.scheduledOccurrenceAt,
+                    triggerId: activeRun.triggerId,
+                  };
+                }
+                return flatMapResult(
+                  adapter.resumeActiveRun(
+                    activeRun.id,
+                    options.owner,
+                    now,
+                    new Date(now.getTime() + leaseDurationMs).toISOString(),
+                    schedule.processName,
+                  ),
+                  (claim) => advanceClaim(
+                    adapter,
+                    definition,
+                    options,
+                    clock,
+                    leaseDurationMs,
+                    claim,
+                  ),
+                );
+              },
+            );
+          }
+          return flatMapResult(
+            adapter.claimDue(
+              definition.processName,
+              options.owner,
+              now,
+              leaseDurationMs,
+            ),
+            (claim) => advanceClaim(
+              adapter,
+              definition,
+              options,
+              clock,
+              leaseDurationMs,
+              claim,
+            ),
+          );
+        },
+      ),
+    ),
+  );
+}
+
+function advanceClaim(
+  adapter: SyncScheduleAdvancementAdapter,
+  definition: SyncScheduleDefinition,
+  options: SyncScheduleAdvancementOptions,
+  clock: () => Date,
+  leaseDurationMs: number,
+  claim: SyncRunClaim | undefined,
+): SyncScheduleAdvancementOutcome | Promise<SyncScheduleAdvancementOutcome> {
   if (claim === undefined) {
     return {
       status: 'IDLE',
@@ -130,7 +177,8 @@ export function advanceSyncSchedule(
     };
   }
 
-  let pollingClaim: SyncRunClaim;
+  let pollingClaim:
+    SyncScheduleAdvancementResult<SyncRunClaim>;
   try {
     pollingClaim = adapter.advanceToPolling(
       claim.id,
@@ -138,14 +186,21 @@ export function advanceSyncSchedule(
       clock(),
     );
   } catch (error) {
-    if (isLeaseLost(error)) {
-      return {
-        status: 'LEASE_LOST',
-        processName: definition.processName,
-        runId: claim.id,
-      };
-    }
-    throw error;
+    return pollingFailure(definition, claim, error);
+  }
+  if (isPromiseLike(pollingClaim)) {
+    return pollingClaim.then(
+      (resolvedClaim) => processClaim(
+        adapter,
+        definition,
+        options,
+        clock,
+        leaseDurationMs,
+        claim,
+        resolvedClaim,
+      ),
+      (error: unknown) => pollingFailure(definition, claim, error),
+    );
   }
   return processClaim(
     adapter,
@@ -156,6 +211,21 @@ export function advanceSyncSchedule(
     claim,
     pollingClaim,
   );
+}
+
+function pollingFailure(
+  definition: SyncScheduleDefinition,
+  claim: SyncRunClaim,
+  error: unknown,
+): SyncScheduleAdvancementOutcome {
+  if (isLeaseLost(error)) {
+    return {
+      status: 'LEASE_LOST',
+      processName: definition.processName,
+      runId: claim.id,
+    };
+  }
+  throw error;
 }
 
 async function processClaim(
@@ -280,4 +350,19 @@ async function processClaim(
 function isLeaseLost(error: unknown): boolean {
   return error instanceof SyncPersistenceCommandError
     && error.code === 'LEASE_LOST';
+}
+
+function flatMapResult<Result, Next>(
+  result: SyncScheduleAdvancementResult<Result>,
+  next: (value: Result) => SyncScheduleAdvancementResult<Next>,
+): SyncScheduleAdvancementResult<Next> {
+  return isPromiseLike(result) ? result.then(next) : next(result);
+}
+
+function isPromiseLike<Result>(
+  value: SyncScheduleAdvancementResult<Result>,
+): value is Promise<Result> {
+  return value !== null
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as Promise<Result>).then === 'function';
 }
