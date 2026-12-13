@@ -54,7 +54,7 @@ import {
 } from '../contracts/desire-generation.js';
 import {
   bootstrapProposalRecordKey,
-} from '../sync/bootstrap-proposal-acceptance.js';
+} from '../domain/sync-transitions.js';
 import type {
   BeginSyncBootstrapCommand,
   BeginSyncBootstrapInput,

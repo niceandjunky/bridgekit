@@ -73,7 +73,7 @@ import {
 } from '../sync/schedule-advancement.js';
 import {
   bootstrapProposalRecordKey,
-} from '../sync/bootstrap-proposal-acceptance.js';
+} from '../domain/sync-transitions.js';
 import {
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncOccurrenceTransition,

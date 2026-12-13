@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
+import { readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
 import {
   decodeBootstrapProposalAcceptanceEvidence,
   type BootstrapProposalOutcomeRow,
   type BootstrapProposalReviewCaseRow,
 } from '../../src/persistence/bootstrap-proposal-acceptance-storage.js';
 import {
+  bootstrapProposalRecordKey,
   planBootstrapProposalAcceptance,
   type BootstrapProposalRecord,
   type BootstrapProposalReviewEvidence,
@@ -16,6 +19,22 @@ const sourceSystemId = 'orders';
 const targetSystemId = 'fulfillment';
 const sourcePollingRunId = 'poll-source';
 const targetPollingRunId = 'poll-target';
+
+const persistenceRoot = new URL(
+  '../../src/persistence/',
+  import.meta.url,
+);
+
+function sourceFiles(directory: URL): URL[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const child = new URL(
+      `${entry.name}${entry.isDirectory() ? '/' : ''}`,
+      directory,
+    );
+    if (entry.isDirectory()) return sourceFiles(child);
+    return entry.name.endsWith('.ts') ? [child] : [];
+  });
+}
 
 function proposal(
   systemId: string,
@@ -74,6 +93,13 @@ function plan(input: {
 }
 
 describe('Bootstrap proposal acceptance planner', () => {
+  it('preserves the persisted proposal record key encoding', () => {
+    expect(bootstrapProposalRecordKey({
+      systemId: 'source:"orders"',
+      externalId: 'record\\42',
+    })).toBe('["source:\\"orders\\"","record\\\\42"]');
+  });
+
   it('emits a stable domain plan independent of storage row order', () => {
     const autoSource = proposal(
       sourceSystemId,
@@ -325,6 +351,16 @@ describe('Bootstrap proposal acceptance planner', () => {
     expect(() => plan({ proposals })).toThrow(
       expect.objectContaining({ code: 'CORRUPT_STATE' }),
     );
+  });
+
+  it('keeps persistence independent of the Sync acceptance module', () => {
+    for (const sourceFile of sourceFiles(persistenceRoot)) {
+      const source = readFileSync(sourceFile, 'utf8');
+      expect(
+        source,
+        path.basename(sourceFile.pathname),
+      ).not.toContain('../sync/bootstrap-proposal-acceptance.js');
+    }
   });
 });
 
