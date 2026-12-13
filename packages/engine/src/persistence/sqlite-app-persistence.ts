@@ -4616,7 +4616,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                       AND sync_bootstrap_runs.status = 'SUCCESS'
                   ) AS hasSuccessfulBootstrap
                 FROM triggers AS candidate
-                WHERE julianday(candidate.created_at) <= julianday(?)
+                WHERE julianday(candidate.created_at) < julianday(?)
               `).all(
                 selection.cutoffAt,
                 selection.cutoffAt,
@@ -4811,7 +4811,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                   0 AS hasDesiredProjectionReference`}
                 FROM polling_runs AS candidate
                 WHERE candidate.completed_at IS NOT NULL
-                  AND julianday(candidate.completed_at) <= julianday(?)
+                  AND julianday(candidate.completed_at) < julianday(?)
               `).all(
                 selection.cutoffAt,
                 selection.cutoffAt,
@@ -4897,7 +4897,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                   ) AS hasSuccessfulBootstrap
                 FROM sync_runs AS candidate
                 WHERE candidate.completed_at IS NOT NULL
-                  AND julianday(candidate.completed_at) <= julianday(?)
+                  AND julianday(candidate.completed_at) < julianday(?)
               `).all(
                 selection.cutoffAt,
                 selection.cutoffAt,

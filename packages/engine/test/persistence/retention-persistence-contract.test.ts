@@ -8,6 +8,7 @@ import {
 } from '../../src/contracts/entity-persistence.js';
 import {
   classifyEngineSyncHistory,
+  classifyEngineTarSyncHistory,
 } from '../../src/persistence/engine-sync-lifecycle.js';
 import {
   classifyEngineSyncRunRetentionCandidate,
@@ -83,10 +84,15 @@ function eligibleTarCandidate(
   id: string,
   overrides: Record<string, unknown> = {},
 ) {
-  return {
-    id,
-    expired: true,
-    hasPendingDelivery: false,
+  const syncFactKeys = [
+    'hasActiveRun',
+    'hasSnapshot',
+    'hasBootstrapEvidence',
+    'hasFailedBootstrap',
+    'hasActiveBootstrapReview',
+    'hasSuccessfulBootstrap',
+  ] as const;
+  const values = {
     hasActiveRun: false,
     hasSnapshot: false,
     hasBootstrapEvidence: false,
@@ -94,6 +100,43 @@ function eligibleTarCandidate(
     hasActiveBootstrapReview: false,
     hasSuccessfulBootstrap: false,
     ...overrides,
+  };
+  for (const key of syncFactKeys) {
+    if (!Object.hasOwn(overrides, key)) continue;
+    const value = overrides[key];
+    if (value === undefined) {
+      return {
+        id,
+        expired: overrides.expired ?? true,
+        hasPendingDelivery: overrides.hasPendingDelivery ?? false,
+        syncHistory: undefined,
+      };
+    }
+  }
+  const malformedValue = syncFactKeys
+    .map((key) => values[key])
+    .find((value) =>
+      typeof value !== 'boolean'
+      && value !== 0
+      && value !== 1
+      && value !== '0'
+      && value !== '1'
+      && value !== 'true'
+      && value !== 'false'
+    );
+  if (malformedValue !== undefined) {
+    return {
+      id,
+      expired: overrides.expired ?? true,
+      hasPendingDelivery: overrides.hasPendingDelivery ?? false,
+      syncHistory: malformedValue,
+    };
+  }
+  return {
+    id,
+    expired: overrides.expired ?? true,
+    hasPendingDelivery: overrides.hasPendingDelivery ?? false,
+    syncHistory: classifyEngineTarSyncHistory(values),
   };
 }
 
@@ -541,64 +584,58 @@ describe('registered Engine Retention persistence contract', () => {
                 id: 'tar-delete',
                 expired: true,
                 hasPendingDelivery: false,
-                hasActiveRun: false,
-                hasSnapshot: false,
-                hasBootstrapEvidence: false,
-                hasFailedBootstrap: false,
-                hasActiveBootstrapReview: false,
-                hasSuccessfulBootstrap: false,
+                syncHistory: classifyEngineSyncHistory({
+                  historical: true,
+                }),
               }, {
                 id: 'tar-pending-delivery',
                 expired: true,
                 hasPendingDelivery: true,
-                hasActiveRun: false,
-                hasSnapshot: false,
-                hasBootstrapEvidence: false,
+                syncHistory: classifyEngineSyncHistory({
+                  historical: true,
+                }),
               }, {
                 id: 'tar-active-run',
                 expired: true,
                 hasPendingDelivery: false,
-                hasActiveRun: true,
-                hasSnapshot: false,
-                hasBootstrapEvidence: false,
+                syncHistory: classifyEngineSyncHistory({
+                  current: true,
+                }),
               }, {
                 id: 'tar-retained-snapshot',
                 expired: true,
                 hasPendingDelivery: false,
-                hasActiveRun: false,
-                hasSnapshot: true,
-                hasBootstrapEvidence: false,
+                syncHistory: classifyEngineSyncHistory({
+                  current: true,
+                }),
               }, {
                 id: 'tar-recoverable-failure',
                 expired: true,
                 hasPendingDelivery: false,
-                hasActiveRun: false,
-                hasSnapshot: false,
-                hasBootstrapEvidence: true,
-                hasFailedBootstrap: true,
+                syncHistory: classifyEngineSyncHistory({
+                  failedRecoverable: true,
+                }),
               }, {
                 id: 'tar-active-review',
                 expired: true,
                 hasPendingDelivery: false,
-                hasActiveRun: false,
-                hasSnapshot: false,
-                hasBootstrapEvidence: true,
-                hasActiveBootstrapReview: true,
+                syncHistory: classifyEngineSyncHistory({
+                  activeReview: true,
+                }),
               }, {
                 id: 'tar-activating-bootstrap',
                 expired: true,
                 hasPendingDelivery: false,
-                hasActiveRun: false,
-                hasSnapshot: false,
-                hasBootstrapEvidence: true,
+                syncHistory: classifyEngineSyncHistory({
+                  activating: true,
+                }),
               }, {
                 id: 'tar-successful-bootstrap',
                 expired: true,
                 hasPendingDelivery: false,
-                hasActiveRun: false,
-                hasSnapshot: false,
-                hasBootstrapEvidence: true,
-                hasSuccessfulBootstrap: true,
+                syncHistory: classifyEngineSyncHistory({
+                  successful: true,
+                }),
               }],
               deleteResults: async () => 0,
               deleteDeliveryAttempts: async () => 0,
@@ -636,12 +673,7 @@ describe('registered Engine Retention persistence contract', () => {
                 id: 'tar-malformed',
                 expired: true,
                 hasPendingDelivery: false,
-                hasActiveRun: { unsupported: true },
-                hasSnapshot: false,
-                hasBootstrapEvidence: false,
-                hasFailedBootstrap: false,
-                hasActiveBootstrapReview: false,
-                hasSuccessfulBootstrap: false,
+                syncHistory: { unsupported: true },
               }],
               deleteResults: async () => 0,
               deleteDeliveryAttempts: async () => 0,
@@ -664,10 +696,10 @@ describe('registered Engine Retention persistence contract', () => {
         kind: 'TAR',
         id: 'tar-malformed',
         disposition: 'INDETERMINATE',
-        reason: 'MALFORMED_FACTS',
+        reason: 'UNSUPPORTED_FACTS',
         factIssues: [{
-          fact: 'hasActiveRun',
-          reason: 'MALFORMED',
+          fact: 'syncHistory',
+          reason: 'UNSUPPORTED',
         }],
       }]);
     });
@@ -1002,24 +1034,45 @@ describe('registered Engine Retention persistence contract', () => {
 });
 
 describe('Engine retention persistence contract', () => {
-  it('preserves malformed adapter facts for fail-closed classification', () => {
-    const candidate = normalizeTarRetentionCandidate({
-      id: 'tar-malformed-normalized',
+  it('does not fall back from pre-classified Sync history to legacy TAR facts', () => {
+    const candidate = {
+      id: 'tar-legacy-facts-only',
       expired: true,
       hasPendingDelivery: false,
-      hasActiveRun: null,
+      hasActiveRun: false,
       hasSnapshot: false,
       hasBootstrapEvidence: false,
       hasFailedBootstrap: false,
       hasActiveBootstrapReview: false,
       hasSuccessfulBootstrap: false,
+    };
+
+    expect(classifyEngineTarRetentionCandidate(candidate)).toEqual({
+      kind: 'TAR',
+      id: 'tar-legacy-facts-only',
+      disposition: 'INDETERMINATE',
+      reason: 'MISSING_FACTS',
+      factIssues: [{
+        fact: 'syncHistory',
+        reason: 'MISSING',
+      }],
+    });
+    expect(selectEngineTarRetentionIds([candidate])).toEqual([]);
+  });
+
+  it('preserves malformed adapter facts for fail-closed classification', () => {
+    const candidate = normalizeTarRetentionCandidate({
+      id: 'tar-malformed-normalized',
+      expired: true,
+      hasPendingDelivery: false,
+      syncHistory: null,
     });
 
     expect(classifyEngineTarRetentionCandidate(candidate)).toMatchObject({
       disposition: 'INDETERMINATE',
       reason: 'MALFORMED_FACTS',
       factIssues: [{
-        fact: 'hasActiveRun',
+        fact: 'syncHistory',
         reason: 'MALFORMED',
       }],
     });
@@ -1298,19 +1351,14 @@ describe('Engine retention persistence contract', () => {
       id: 'tar-unsupported',
       expired: true,
       hasPendingDelivery: false,
-      hasActiveRun: false,
-      hasSnapshot: false,
-      hasBootstrapEvidence: false,
-      hasFailedBootstrap: false,
-      hasActiveBootstrapReview: false,
-      hasSuccessfulBootstrap: 'unsupported',
+      syncHistory: 'unsupported',
     })).toEqual({
       kind: 'TAR',
       id: 'tar-unsupported',
       disposition: 'INDETERMINATE',
       reason: 'UNSUPPORTED_FACTS',
       factIssues: [{
-        fact: 'hasSuccessfulBootstrap',
+        fact: 'syncHistory',
         reason: 'UNSUPPORTED',
       }],
     });
@@ -1318,12 +1366,7 @@ describe('Engine retention persistence contract', () => {
       id: 'tar-unsupported',
       expired: true,
       hasPendingDelivery: false,
-      hasActiveRun: false,
-      hasSnapshot: false,
-      hasBootstrapEvidence: false,
-      hasFailedBootstrap: false,
-      hasActiveBootstrapReview: false,
-      hasSuccessfulBootstrap: 'unsupported',
+      syncHistory: 'unsupported',
     }])).toEqual([]);
   });
 

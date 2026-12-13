@@ -5,6 +5,9 @@ import type {
   EngineSyncRunRetentionCandidate,
   EngineSyncSnapshotRetentionCandidate,
 } from './engine-retention.js';
+import {
+  classifyEngineTarSyncHistory,
+} from './engine-sync-lifecycle.js';
 
 type RetentionCandidateRow =
   & { readonly id: string }
@@ -66,7 +69,47 @@ const retentionFlagSchema = z.union([
 export function normalizeTarRetentionCandidate(
   candidate: RetentionCandidateRow,
 ): EngineTarRetentionCandidate {
-  return tarRetentionCandidateSchema.parse(candidate);
+  const normalized = tarRetentionCandidateSchema.parse(candidate);
+  const syncHistoryFacts = [
+    'hasActiveRun',
+    'hasSnapshot',
+    'hasBootstrapEvidence',
+    'hasFailedBootstrap',
+    'hasActiveBootstrapReview',
+    'hasSuccessfulBootstrap',
+  ] as const;
+  const syncHistoryInput = Object.hasOwn(normalized, 'syncHistory')
+    ? normalized.syncHistory
+    : undefined;
+  if (syncHistoryInput !== undefined) {
+    return {
+      id: normalized.id,
+      expired: normalized.expired,
+      hasPendingDelivery: normalized.hasPendingDelivery,
+      syncHistory: syncHistoryInput as EngineTarRetentionCandidate['syncHistory'],
+    };
+  }
+  if (syncHistoryFacts.some((fact) =>
+    !Object.hasOwn(normalized, fact)
+  )) return {
+    id: normalized.id,
+    expired: normalized.expired,
+    hasPendingDelivery: normalized.hasPendingDelivery,
+  };
+  const allFactsNormalized = syncHistoryFacts.every((fact) =>
+    typeof normalized[fact] === 'boolean'
+  );
+  if (!allFactsNormalized) return {
+    id: normalized.id,
+    expired: normalized.expired,
+    hasPendingDelivery: normalized.hasPendingDelivery,
+  };
+  return {
+    id: normalized.id,
+    expired: normalized.expired,
+    hasPendingDelivery: normalized.hasPendingDelivery,
+    syncHistory: classifyEngineTarSyncHistory(normalized),
+  };
 }
 
 export function normalizeSyncSnapshotRetentionCandidate(

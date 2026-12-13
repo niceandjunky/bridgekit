@@ -9,7 +9,6 @@ import type {
   EngineSyncHistorySemantics,
 } from './engine-sync-lifecycle.js';
 import {
-  classifyEngineTarSyncHistory,
   classifyEngineSyncRunHistory,
   classifyEngineSyncSnapshotHistory,
 } from './engine-sync-lifecycle.js';
@@ -70,12 +69,6 @@ export interface EngineTarRetentionCandidate extends Record<string, unknown> {
   readonly id: string;
   readonly expired?: EngineRetentionFlag;
   readonly hasPendingDelivery?: EngineRetentionFlag;
-  readonly hasActiveRun?: EngineRetentionFlag;
-  readonly hasSnapshot?: EngineRetentionFlag;
-  readonly hasBootstrapEvidence?: EngineRetentionFlag;
-  readonly hasFailedBootstrap?: EngineRetentionFlag;
-  readonly hasActiveBootstrapReview?: EngineRetentionFlag;
-  readonly hasSuccessfulBootstrap?: EngineRetentionFlag;
   readonly syncHistory?: EngineSyncHistorySemantics;
 }
 
@@ -698,38 +691,28 @@ function retentionCandidateSyncHistoryDecision(
   readonly issues: readonly EngineRetentionFactIssue[];
 } {
   const historyValue = retentionCandidateFact(candidate, 'syncHistory');
-  if (historyValue !== undefined) {
-    const parsed = engineSyncHistorySchema.safeParse(historyValue);
-    if (parsed.success) {
-      return {
-        history: parsed.data,
-        issues: [],
-      };
-    }
+  if (historyValue === undefined) {
     return {
       history: undefined,
-      issues: [{
-        fact: 'syncHistory',
-        reason: typeof historyValue === 'object' && historyValue !== null
-          ? 'UNSUPPORTED'
-          : 'MALFORMED',
-      }],
+      issues: [{ fact: 'syncHistory', reason: 'MISSING' }],
     };
   }
-  const normalized = normalizeRetentionFacts(candidate, [
-    'hasActiveRun',
-    'hasSnapshot',
-    'hasBootstrapEvidence',
-    'hasFailedBootstrap',
-    'hasActiveBootstrapReview',
-    'hasSuccessfulBootstrap',
-  ]);
-  if (normalized.issues.length > 0) {
-    return { history: undefined, issues: normalized.issues };
+  const parsed = engineSyncHistorySchema.safeParse(historyValue);
+  if (parsed.success) {
+    return {
+      history: parsed.data,
+      issues: [],
+    };
   }
   return {
-    history: classifyEngineTarSyncHistory(normalized.facts),
-    issues: [],
+    history: undefined,
+    issues: [{
+      fact: 'syncHistory',
+      reason: typeof historyValue === 'string'
+        || (typeof historyValue === 'object' && historyValue !== null)
+        ? 'UNSUPPORTED'
+        : 'MALFORMED',
+    }],
   };
 }
 

@@ -244,12 +244,10 @@ describe('Remote APP persistence statement adaptation', () => {
         id: 'tar-candidate',
         expired: true,
         hasPendingDelivery: false,
-        hasActiveRun: false,
-        hasSnapshot: false,
-        hasBootstrapEvidence: false,
-        hasFailedBootstrap: false,
-        hasActiveBootstrapReview: false,
-        hasSuccessfulBootstrap: false,
+        syncHistory: {
+          classification: 'HISTORICAL',
+          protected: false,
+        },
       }]);
     },
   );

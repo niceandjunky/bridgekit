@@ -732,7 +732,7 @@ function createMysqlEngineRetentionPersistenceEffects(
                 AND sync_bootstrap_runs.status = 'SUCCESS'
             ) AS hasSuccessfulBootstrap
           FROM triggers AS candidate
-          WHERE candidate.created_at <=
+          WHERE candidate.created_at <
             CAST(? AS DATETIME(6))
         `, [selection.cutoffAt, selection.cutoffAt])).rows;
             return candidateRows.map(normalizeTarRetentionCandidate);
@@ -781,7 +781,7 @@ function createMysqlEngineRetentionPersistenceEffects(
     },
     sync: createRemoteSyncRetentionPersistenceEffects(
       host,
-      'candidate.completed_at <= CAST(? AS DATETIME(6))',
+      'candidate.completed_at < CAST(? AS DATETIME(6))',
       'candidate.completed_at < CAST(? AS DATETIME(6))',
       `SELECT EXISTS (
         SELECT 1

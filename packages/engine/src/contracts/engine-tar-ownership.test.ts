@@ -396,7 +396,8 @@ describe('Engine remaining persistence ownership', () => {
       packageRoot,
       'src/persistence/engine-retention.ts',
     ), 'utf8');
-    expect(retentionSource).toContain('classifyEngineTarSyncHistory(');
+    expect(retentionSource).toContain("'syncHistory'");
+    expect(retentionSource).not.toContain('classifyEngineTarSyncHistory(');
     expect(retentionSource).toContain('classifyEngineSyncSnapshotHistory(');
     expect(retentionSource).toContain('classifyEngineSyncRunHistory(');
   });
