@@ -176,6 +176,9 @@ beforeAll(() => {
     // @ts-expect-error The legacy synchronous migration runner is removed.
     import { runEntityPersistenceMigrations } from
       '@niceandjunky/bridgekit-engine';
+    // @ts-expect-error The synchronous APP persistence compatibility opener is removed.
+    import { initializeAppPersistence } from
+      '@niceandjunky/bridgekit-engine';
 
     const contribution = defineHostContribution({
       systems: [{

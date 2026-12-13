@@ -636,15 +636,14 @@ describe('architecture boundaries', () => {
     );
     const productionConsumers = enginePackageModules.filter(
       (module) =>
-        module.relativePath !== 'persistence/database.ts' &&
-        module.relativePath !== 'persistence/app-persistence-compatibility.ts',
+        module.relativePath !== 'persistence/database.ts',
     );
 
     const facadeViolations = productionConsumers.flatMap((module) => {
       return module.imports.some((specifier) =>
         resolveImport(module.relativePath, specifier) ===
           'persistence/database.ts')
-        ? [`${module.relativePath} imports the compatibility facade`]
+        ? [`${module.relativePath} imports the persistence database facade`]
         : [];
     });
     expect(facadeViolations).toEqual([]);
@@ -676,7 +675,7 @@ describe('architecture boundaries', () => {
     }
   });
 
-  it('keeps the APP Persistence compatibility facade export-only', () => {
+  it('keeps the APP Persistence database facade export-only', () => {
     const facadePath = path.join(
       enginePackageSourceRoot,
       'persistence/database.ts',
@@ -708,9 +707,6 @@ describe('architecture boundaries', () => {
     const sqliteAdapter = modulesByPath.get(
       'persistence/sqlite-app-persistence.ts',
     );
-    const compatibility = modulesByPath.get(
-      'persistence/app-persistence-compatibility.ts',
-    );
     const facade = modulesByPath.get('persistence/database.ts');
     const dialectAdapters = [
       'persistence/sqlite-app-persistence.ts',
@@ -727,7 +723,6 @@ describe('architecture boundaries', () => {
       modulesByPath.get(relativePath)?.imports.filter(
         (specifier) =>
           specifier === './app-persistence.js' ||
-          specifier === './app-persistence-compatibility.js' ||
           specifier === './database.js',
       ) ?? [],
     )).toEqual([]);
@@ -751,11 +746,9 @@ describe('architecture boundaries', () => {
     );
     const upperLayers = [
       composition?.relativePath,
-      compatibility?.relativePath,
       facade?.relativePath,
     ].filter((entry): entry is string => entry !== undefined);
     const topLayers = [
-      compatibility?.relativePath,
       facade?.relativePath,
     ].filter((entry): entry is string => entry !== undefined);
 

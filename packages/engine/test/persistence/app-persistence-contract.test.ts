@@ -374,7 +374,7 @@ describe('APP Persistence composition', () => {
       });
     });
 
-  it('keeps compatibility opener exports delegated to composition', () => {
+  it('re-exports the composed persistence openers without adaptation', () => {
     expect(openAsyncAppPersistence).toBe(openComposedAppPersistence);
     expect(openReadOnlySyncBootstrapInspection)
       .toBe(openComposedReadOnlySyncBootstrapInspection);

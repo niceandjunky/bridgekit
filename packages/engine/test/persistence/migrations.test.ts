@@ -16,8 +16,8 @@ import fs from 'fs';
 import { createDatabaseAdapter } from '@niceandjunky/bridgekit-baseline';
 import {
   createAsyncAppPersistence,
-  initializeAppPersistence,
   initializeDatabase as initializeDatabaseWithContribution,
+  openAsyncAppPersistence,
 } from '../../src/persistence/database.js';
 import { addTriggerProcessingClaim } from '../../src/persistence/migrations/011_trigger_processing_claim.js';
 import { separateProcessingAndDelivery } from '../../src/persistence/migrations/013_separate_processing_and_delivery.js';
@@ -96,31 +96,18 @@ describe('Database Migrations', () => {
   });
 
   describe('APP persistence driver selection', () => {
-    it('requires async persistence to open a remote Current Connection Type', () => {
-      const nonSqlitePath = path.join(
-        path.dirname(testDbPath),
-        'planned-postgres.db',
-      );
-
-      expect(() => initializeAppPersistence({
-        driver: 'postgres',
-        connection: nonSqlitePath,
-      })).toThrow(
-        'APP Database Connection Type postgres is Current, but ' +
-          'synchronous initialization supports only sqlite',
-      );
-      expect(fs.existsSync(nonSqlitePath)).toBe(false);
-    });
-
-    it('initializes and exposes the selected SQLite persistence driver', () => {
-      const persistence = ownedConnections.own(initializeAppPersistence({
+    it('initializes and exposes the selected SQLite persistence driver', async () => {
+      const persistence = ownedConnections.own(await openAsyncAppPersistence({
         driver: 'sqlite',
         connection: testDbPath,
       }));
 
       expect(persistence.driver).toBe('sqlite');
-      expect(() => persistence.checkHealth()).not.toThrow();
-      persistence.close();
+      await expect(persistence.checkHealth()).resolves.toEqual({
+        dialect: 'sqlite',
+        healthy: true,
+      });
+      await persistence.close();
     });
 
     it('exposes the selected SQLite lifecycle through an async session', async () => {

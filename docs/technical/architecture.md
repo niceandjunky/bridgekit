@@ -330,12 +330,9 @@ APP Persistence Composition
 Engine production composition
 ```
 
-The compatibility facade sits beside this graph and only re-exports focused
-symbols for legacy internal imports. Adapters never depend on Composition, and
-Composition never depends on the compatibility facade. Consequently, removing
-Composition strands production openers without changing the SQLite adapter;
-the SQLite adapter and its SQLite internals remain testable without loading
-remote Composition.
+Adapters never depend on Composition, and Composition remains independent of
+adapter-specific callers. Consequently, production openers and SQLite adapter
+internals can be tested without coupling the adapter to remote Composition.
 
 Composition selects the adapter and owns cross-cutting opening and cleanup
 policy; each adapter retains dialect-specific SQL, migrations, read-only

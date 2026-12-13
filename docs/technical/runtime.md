@@ -219,10 +219,9 @@ as additional context where supported. A successfully opened persistence owns
 its session and closes it through the normal persistence close path.
 
 Engine bootstrap and worker production callers import these focused Contract
-and Composition modules directly. The legacy internal APP persistence facade
-is export-only: it preserves direct import compatibility without owning
-selection or adapter behavior. The package root remains the only published
-Engine extension surface and preserves the established API.
+and Composition modules directly. APP persistence selection and cleanup stay
+in Composition; the package root remains the only published Engine extension
+surface.
 
 Client Project composition supplies the remote Database Session factory and a
 serializable module reference for isolated workers. This preserves Engine
