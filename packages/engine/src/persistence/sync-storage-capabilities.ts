@@ -231,9 +231,9 @@ export interface SyncPollingStorageSnapshot {
   readonly recordCount: number;
   readonly completedAt: string | null;
   readonly errorMessage: string | null;
-  readonly syncRunId?: string | null;
-  readonly systemId?: string;
-  readonly entityId?: string;
+  readonly syncRunId: string | null;
+  readonly systemId: string;
+  readonly entityId: string;
 }
 
 export interface FailSyncPollingStorageEffect {

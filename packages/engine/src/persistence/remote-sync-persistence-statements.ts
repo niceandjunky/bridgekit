@@ -582,12 +582,14 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        WHERE id = ? AND sync_run_id = ? AND status = 'SUCCESS'
        LIMIT 1`,
   selectPollingRunForReconciliation: `SELECT
-               id, status, record_count, sync_run_id, system_id, entity_id
+               id, status, completed_at, error_message, record_count,
+               sync_run_id, system_id, entity_id
            FROM polling_runs
            WHERE id = ? AND sync_run_id = ?
              AND system_id = ? AND entity_id = ?`,
   selectPollingRunForHandoff: `SELECT
-               id, status, record_count, sync_run_id, system_id, entity_id
+               id, status, completed_at, error_message, record_count,
+               sync_run_id, system_id, entity_id
            FROM polling_runs
            WHERE id = ? AND sync_run_id = ?
              AND system_id = ? AND entity_id = ?
@@ -603,7 +605,8 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
            error_message, sync_run_id, system_id, entity_id
        FROM polling_runs WHERE id = ?`,
   selectLatestPollingStatus: `SELECT
-           id, status, record_count, sync_run_id FROM polling_runs
+           id, status, completed_at, error_message, record_count,
+           sync_run_id, system_id, entity_id FROM polling_runs
            WHERE system_id = ? AND entity_id = ?
            ORDER BY started_at DESC, id DESC LIMIT 1`,
   selectPublishedPollingRunForSync: `SELECT id FROM polling_runs

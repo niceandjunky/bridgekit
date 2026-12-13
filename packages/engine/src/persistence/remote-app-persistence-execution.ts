@@ -61,11 +61,11 @@ interface RemotePollingRow extends Record<string, unknown> {
   readonly id: string;
   readonly status: string;
   readonly record_count: number | string;
-  readonly completed_at?: string | Date | null;
-  readonly error_message?: string | null;
-  readonly sync_run_id?: string | null;
-  readonly system_id?: string;
-  readonly entity_id?: string;
+  readonly completed_at: string | Date | null;
+  readonly error_message: string | null;
+  readonly sync_run_id: string | null;
+  readonly system_id: string;
+  readonly entity_id: string;
 }
 
 interface RemotePollingEvidenceRow extends Record<string, unknown> {
@@ -887,17 +887,6 @@ export function createRemoteSyncStorageCapabilities(
             name: 'begin',
           },
           execute: async () => {
-            if (
-              effect.sourceSystemId === undefined ||
-              effect.targetSystemId === undefined ||
-              effect.entityId === undefined
-            ) {
-              await write(
-                'failReconciliationRun',
-                [effect.message, effect.reconciliationRunId],
-              );
-              return;
-            }
             await write(
               'insertPollingRunsOnConflict',
               [pollingRunId, systemId, entityId],
@@ -1190,6 +1179,17 @@ export function createRemoteSyncStorageCapabilities(
           name: 'failReconciliation',
         },
         execute: async () => {
+          if (
+            effect.sourceSystemId === undefined ||
+            effect.targetSystemId === undefined ||
+            effect.entityId === undefined
+          ) {
+            await write(
+              'failReconciliationRun',
+              [effect.message, effect.reconciliationRunId],
+            );
+            return;
+          }
           await write(
             'failIncompleteReconciliationRun',
             [
@@ -1953,12 +1953,10 @@ function normalizeRemotePolling(
     status: row.status,
     recordCount: normalizeSyncStorageNumber(row.record_count),
     completedAt: normalizeSyncStorageTimestamp(row.completed_at),
-    errorMessage: row.error_message ?? null,
-    ...(row.sync_run_id === undefined
-      ? {}
-      : { syncRunId: row.sync_run_id }),
-    ...(row.system_id === undefined ? {} : { systemId: row.system_id }),
-    ...(row.entity_id === undefined ? {} : { entityId: row.entity_id }),
+    errorMessage: row.error_message,
+    syncRunId: row.sync_run_id,
+    systemId: row.system_id,
+    entityId: row.entity_id,
   };
 }
 
