@@ -211,6 +211,8 @@ import {
   syncStorageMutationOutcome,
   syncStorageSnapshot,
   type SyncStorageCapabilities,
+  type SyncStorageMaybePromise,
+  type SyncStorageSnapshot,
   type SyncBootstrapStorageRun,
   type SyncBootstrapInspectionStorageSnapshot,
   type SyncBootstrapEvidenceLogStorageSnapshot,
@@ -219,6 +221,7 @@ import {
   type SyncPollingEvidenceStorageSnapshot,
   type SyncPollingStorageSnapshot,
   type SyncReconciliationStorageSnapshot,
+  type SyncTarMaterializationStorageSnapshot,
 } from './sync-storage-capabilities.js';
 import {
   engineSyncReconciliationPollingEvidenceRevision,
@@ -742,8 +745,6 @@ interface SyncPersistenceStorage {
   >;
   recordSyncProcess(input: RecordSyncProcessInput): void;
   completeSyncProcess(input: CompleteSyncProcessInput): void;
-  updateSyncProcessDeliveryStatus(transactionId: string): void;
-  updateSyncBootstrapDeliveryStatus(transactionId: string): void;
   failReconciliationRun(runId: string, message: string): void;
   getLatestCompletePollingRunId(
     systemId: string,
@@ -1186,12 +1187,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     entityId: string,
     internalId: string,
   ): boolean {
-    return this.#database.prepare(`
-      SELECT 1
-      FROM mappings
-      WHERE entity_id = ? AND internal_id = ? AND state = 'MAPPED'
-      LIMIT 1
-    `).get(entityId, internalId) !== undefined;
+    const stored = getSelectedSyncStorageCapabilities(this.#persistence)
+      .identityDesiredState.hasActiveMapping({ entityId, internalId });
+    if (stored instanceof Promise) {
+      throw new Error('Synchronous SQLite Mapping storage returned a Promise');
+    }
+    return stored;
   }
 
   private ensurePollingEntities(
@@ -1204,25 +1205,32 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public getSyncProcessContributionEvidence(
     transactionId: string,
   ): SyncProcessContributionEvidence {
-    const row = this.#database.prepare(`
-      SELECT raw_payload
-      FROM triggers
-      WHERE id = ?
-    `).get(transactionId) as { raw_payload: string } | undefined;
-    if (row === undefined) {
+    let stored: SyncStorageMaybePromise<
+      SyncStorageSnapshot<SyncTarMaterializationStorageSnapshot>
+    >;
+    try {
+      stored = getSelectedSyncStorageCapabilities(this.#persistence)
+        .syncTarMaterialization.load({ transactionId });
+    } catch (error) {
+      if (
+        error instanceof SyncStorageOperationError &&
+        error.cause instanceof SyntaxError
+      ) {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Process occurrence ${transactionId} has invalid payload`,
+          { cause: error.cause },
+        );
+      }
+      throw error;
+    }
+    if (stored instanceof Promise) {
+      throw new Error('Synchronous SQLite TAR storage returned a Promise');
+    }
+    if (stored.kind === 'MISSING') {
       throw new SyncPersistenceCommandError(
         'CORRUPT_STATE',
         `Sync Process occurrence ${transactionId} was not found`,
-      );
-    }
-    let payload: unknown;
-    try {
-      payload = JSON.parse(row.raw_payload);
-    } catch (error) {
-      throw new SyncPersistenceCommandError(
-        'CORRUPT_STATE',
-        `Sync Process occurrence ${transactionId} has invalid payload`,
-        { cause: error },
       );
     }
     const parsed = z.object({
@@ -1231,7 +1239,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       status: z.enum(['COMPLETE', 'PARTIAL']),
       recordCount: z.number().int().nonnegative(),
       reviewCount: z.number().int().nonnegative(),
-    }).passthrough().safeParse(payload);
+    }).passthrough().safeParse(stored.value.rawPayload);
     if (!parsed.success) {
       throw new SyncPersistenceCommandError(
         'CORRUPT_STATE',
@@ -1474,7 +1482,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   }
 
   public countExclusiveMappingViolations(entityId: string): number {
-    return this.#persistence.countExclusiveMappingViolations(entityId);
+    const stored = getSelectedSyncStorageCapabilities(this.#persistence)
+      .identityDesiredState.countExclusiveMappingViolations({ entityId });
+    if (stored instanceof Promise) {
+      throw new Error('Synchronous SQLite Mapping storage returned a Promise');
+    }
+    return stored;
   }
 
   public hasOtherMappedExternalRecord(
@@ -1482,21 +1495,74 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     log: PersistedSyncLog,
     internalId: string,
   ): boolean {
-    return this.#persistence.hasOtherMappedExternalRecord(
-      entityId,
-      log,
-      internalId,
-    );
+    const stored = getSelectedSyncStorageCapabilities(this.#persistence)
+      .identityDesiredState.hasOtherMappedExternalRecord({
+        entityId,
+        log,
+        internalId,
+      });
+    if (stored instanceof Promise) {
+      throw new Error('Synchronous SQLite Mapping storage returned a Promise');
+    }
+    return stored;
   }
 
   public isActionEligibleForDelivery(actionId: string): boolean {
-    return this.#persistence.isActionEligibleForDelivery(actionId);
+    const stored = getSelectedSyncStorageCapabilities(this.#persistence)
+      .syncTarMaterialization.isActionEligibleForDelivery({ actionId });
+    if (stored instanceof Promise) {
+      throw new Error('Synchronous SQLite TAR storage returned a Promise');
+    }
+    return stored;
   }
 
   public updateDeliveryStatus(transactionId: string): void {
     this.#persistence.transaction(() => {
-      this.#persistence.updateSyncBootstrapDeliveryStatus(transactionId);
-      this.#persistence.updateSyncProcessDeliveryStatus(transactionId);
+      const storage = getSelectedSyncStorageCapabilities(this.#persistence);
+      const delivery = storage.syncTarMaterialization.loadDelivery({
+        transactionId,
+      });
+      if (delivery instanceof Promise) {
+        throw new Error('Synchronous SQLite TAR storage returned a Promise');
+      }
+      const status = delivery.successCount === delivery.actionCount
+        ? 'SUCCESS'
+        : delivery.failedCount > 0
+          ? 'FAILED'
+          : 'PENDING';
+      const update = storage.bootstrap.updateDeliveryStatus({
+        bootstrapRunId: transactionId,
+        status,
+        deliveryError: delivery.deliveryError,
+      });
+      if (update instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite Bootstrap storage returned a Promise',
+        );
+      }
+      const occurrence = storage.syncOccurrence.loadFinalization({
+        triggerId: transactionId,
+      });
+      if (occurrence instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite occurrence storage returned a Promise',
+        );
+      }
+      if (occurrence.kind === 'FOUND') {
+        const update = storage.syncOccurrence.updateFinalPhase({
+          syncRunId: occurrence.value.syncRunId,
+          phase: planEngineSyncOccurrenceFinalization({
+            hasPendingManualReview:
+              occurrence.value.hasPendingManualReview,
+            hasIncompleteAction: occurrence.value.hasIncompleteAction,
+          }),
+        });
+        if (update instanceof Promise) {
+          throw new Error(
+            'Synchronous SQLite occurrence storage returned a Promise',
+          );
+        }
+      }
     })();
   }
 
@@ -6127,6 +6193,42 @@ function createSqliteSyncStorageCapabilities(
       }),
     },
     identityDesiredState: {
+      countExclusiveMappingViolations: ({ entityId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'identityDesiredState',
+            name: 'countExclusiveMappingViolations',
+          },
+          execute: () => persistence.countExclusiveMappingViolations(entityId),
+        }),
+      hasOtherMappedExternalRecord: ({ entityId, log, internalId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'identityDesiredState',
+            name: 'hasOtherMappedExternalRecord',
+          },
+          execute: () => persistence.hasOtherMappedExternalRecord(
+            entityId,
+            log,
+            internalId,
+          ),
+        }),
+      hasActiveMapping: ({ entityId, internalId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'identityDesiredState',
+            name: 'hasActiveMapping',
+          },
+          execute: () => persistence.prepare(`
+            SELECT 1
+            FROM mappings
+            WHERE entity_id = ? AND internal_id = ? AND state = 'MAPPED'
+            LIMIT 1
+          `).get(entityId, internalId) !== undefined,
+        }),
       findReconciliationIdentity: (input) => runSyncStorageOperation({
         operation: {
           dialect: 'sqlite',
@@ -6489,6 +6591,76 @@ function createSqliteSyncStorageCapabilities(
       }),
     },
     syncTarMaterialization: {
+      isActionEligibleForDelivery: ({ actionId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'syncTarMaterialization',
+            name: 'isActionEligibleForDelivery',
+          },
+          execute: () => persistence.isActionEligibleForDelivery(actionId),
+        }),
+      loadDelivery: ({ transactionId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'syncTarMaterialization',
+            name: 'loadDelivery',
+          },
+          execute: () => {
+            const actions = persistence.prepare(`
+              SELECT COUNT(*) AS total,
+                     SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END)
+                       AS success,
+                     SUM(CASE WHEN status = 'FAILED'
+                              THEN 1 ELSE 0 END) AS failed,
+                     MAX(CASE WHEN status = 'FAILED'
+                              THEN delivery_error END) AS delivery_error
+              FROM actions
+              WHERE transaction_id = ?
+            `).get(transactionId) as {
+              total: number;
+              success: number | null;
+              failed: number | null;
+              delivery_error: string | null;
+            };
+            const trigger = persistence.prepare(`
+              SELECT triggers.status AS trigger_status,
+                     SUM(CASE WHEN actions.status IN ('PENDING', 'PROCESSING')
+                              THEN 1 ELSE 0 END) AS pending
+              FROM triggers
+              LEFT JOIN actions ON actions.transaction_id = triggers.id
+              WHERE triggers.id = ?
+              GROUP BY triggers.id
+            `).get(transactionId) as {
+              trigger_status: string;
+              pending: number | null;
+            } | undefined;
+            return {
+              actionCount: actions.total,
+              successCount: actions.success ?? 0,
+              failedCount: actions.failed ?? 0,
+              triggerStatus: trigger?.trigger_status,
+              pendingCount: trigger?.pending ?? 0,
+              deliveryError: actions.delivery_error,
+            };
+          },
+        }),
+      updateTriggerDeliveryStatus: ({ transactionId, status }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'syncTarMaterialization',
+            name: 'updateTriggerDeliveryStatus',
+          },
+          execute: (operation) => syncStorageMutationOutcome({
+            operation,
+            affectedRows: persistence.prepare(`
+              UPDATE triggers SET status = ? WHERE id = ?
+            `).run(status, transactionId).changes,
+            expectedRows: 1,
+          }),
+        }),
       load: ({ transactionId }) => runSyncStorageOperation({
         operation: {
           dialect: 'sqlite',
@@ -8404,56 +8576,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       throw new Error(
         `Schedule did not release active Sync Run ${loaded.value.syncRunId}`,
       );
-    }
-  }
-
-  public updateSyncProcessDeliveryStatus(transactionId: string): void {
-    const storage = getSelectedSyncStorageCapabilities(this);
-    const loaded = storage.syncOccurrence.loadFinalization({ triggerId: transactionId });
-    if (loaded instanceof Promise) {
-      throw new Error('Synchronous occurrence storage returned a Promise');
-    }
-    if (loaded.kind === 'MISSING') return;
-    const updated = storage.syncOccurrence.updateFinalPhase({
-      syncRunId: loaded.value.syncRunId,
-      phase: planEngineSyncOccurrenceFinalization({
-        hasPendingManualReview: loaded.value.hasPendingManualReview,
-        hasIncompleteAction: loaded.value.hasIncompleteAction,
-      }),
-    });
-    if (updated instanceof Promise) {
-      throw new Error('Synchronous occurrence storage returned a Promise');
-    }
-  }
-
-  public updateSyncBootstrapDeliveryStatus(transactionId: string): void {
-    const result = this.database.prepare(`
-      SELECT
-        CASE
-          WHEN COUNT(*) FILTER (WHERE status = 'FAILED') > 0 THEN 'FAILED'
-          WHEN COUNT(*) FILTER (
-            WHERE status IN ('PENDING', 'PROCESSING')
-          ) > 0 THEN 'PENDING'
-          ELSE 'SUCCESS'
-        END AS status,
-        COALESCE(
-          MAX(CASE WHEN status = 'FAILED' THEN delivery_error END),
-          NULL
-        ) AS delivery_error
-      FROM actions
-      WHERE transaction_id = ?
-    `).get(transactionId) as
-      | { status: 'PENDING' | 'SUCCESS' | 'FAILED'; delivery_error: string | null }
-      | undefined;
-    if (result === undefined) return;
-    const updated = getSelectedSyncStorageCapabilities(this)
-      .bootstrap.updateDeliveryStatus({
-        bootstrapRunId: transactionId,
-        status: result.status,
-        deliveryError: result.delivery_error,
-      });
-    if (updated instanceof Promise) {
-      throw new Error('Synchronous Bootstrap storage returned a Promise');
     }
   }
 

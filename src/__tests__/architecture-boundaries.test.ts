@@ -863,7 +863,8 @@ describe('architecture boundaries', () => {
       'sqlite-app-persistence.ts',
       'postgres-app-persistence-execution.ts',
       'mysql-app-persistence-execution.ts',
-      'mysql-sync-persistence-statements.ts',
+      'postgres-sync-storage-queries.ts',
+      'mysql-sync-storage-queries.ts',
     ];
     const persistenceModules =
       collectSourceModules(persistenceRoot, persistenceRoot);

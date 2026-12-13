@@ -742,6 +742,15 @@ export interface CompleteSyncTarMaterializationStorageEffect {
   readonly transactionId: string;
 }
 
+export interface SyncDeliveryStorageSnapshot {
+  readonly actionCount: number;
+  readonly successCount: number;
+  readonly failedCount: number;
+  readonly triggerStatus: string | undefined;
+  readonly pendingCount: number;
+  readonly deliveryError: string | null | undefined;
+}
+
 export interface SyncStorageScheduleCapabilities {
   register(
     effect: RegisterSyncScheduleStorageEffect,
@@ -1019,6 +1028,18 @@ export interface SyncStorageBootstrapCapabilities {
 }
 
 export interface SyncStorageIdentityDesiredStateCapabilities {
+  countExclusiveMappingViolations(input: {
+    readonly entityId: string;
+  }): SyncStorageMaybePromise<number>;
+  hasOtherMappedExternalRecord(input: {
+    readonly entityId: string;
+    readonly log: PersistedSyncLog;
+    readonly internalId: string;
+  }): SyncStorageMaybePromise<boolean>;
+  hasActiveMapping(input: {
+    readonly entityId: string;
+    readonly internalId: string;
+  }): SyncStorageMaybePromise<boolean>;
   findReconciliationIdentity(
     input: FindSyncReconciliationIdentityStorageInput,
   ): SyncStorageMaybePromise<
@@ -1081,6 +1102,16 @@ export interface SyncStorageIdentityDesiredStateCapabilities {
 }
 
 export interface SyncStorageTarMaterializationCapabilities {
+  isActionEligibleForDelivery(input: {
+    readonly actionId: string;
+  }): SyncStorageMaybePromise<boolean>;
+  loadDelivery(input: {
+    readonly transactionId: string;
+  }): SyncStorageMaybePromise<SyncDeliveryStorageSnapshot>;
+  updateTriggerDeliveryStatus(input: {
+    readonly transactionId: string;
+    readonly status: string;
+  }): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
   load(input: {
     readonly transactionId: string;
   }): SyncStorageMaybePromise<

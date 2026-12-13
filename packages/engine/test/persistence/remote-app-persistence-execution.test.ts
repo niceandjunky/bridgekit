@@ -20,11 +20,8 @@ import {
   RemoteAppPersistence,
 } from '../../src/persistence/remote-app-persistence.js';
 import {
-  resolveMysqlRemoteSyncStatement,
-} from '../../src/persistence/mysql-sync-persistence-statements.js';
-import {
-  remoteSyncStatements,
-} from '../../src/persistence/remote-sync-persistence-statements.js';
+  mysqlSyncStorageSql,
+} from '../../src/persistence/mysql-sync-storage-queries.js';
 import {
   SyncStorageOperationError,
   runSyncStorageOperation,
@@ -188,14 +185,34 @@ describe('Remote APP persistence statement adaptation', () => {
     },
   );
 
-  it('resolves every Sync operation to native MySQL SQL', () => {
+  it('renders every MySQL-specific Sync operation as native SQL', () => {
     const parameters = Array.from(
       { length: 20 },
       (_value, index) => `fixture-${index}`,
     );
 
-    for (const operation of Object.values(remoteSyncStatements)) {
-      const sql = resolveMysqlRemoteSyncStatement(operation, parameters);
+    for (const operation of [
+      'registerSyncScheduleStorage',
+      'upsertSyncAction',
+      'insertDesireObservationsOnConflict',
+      'insertEntitiesOnConflict',
+      'upsertReconciliationMapping',
+      'insertPollingRunsOnConflict',
+      'failIncompleteReconciliationRun',
+      'insertSyncBootstrapReviewCasesOnConflict',
+      'insertSyncBootstrapRunsOnConflict',
+      'insertSyncLogsOnConflict',
+      'insertSystemsOnConflict',
+      'recordProcessedSyncTrigger',
+      'upsertSyncProcessTrigger',
+      'updateSyncRunsSetPhaseByIdAndLeaseOwner',
+      'releaseSyncOccurrenceStorage',
+      'selectPollingRuns',
+      'selectActions',
+      'selectResults',
+      'selectActionDeliveryAttemptsByAttemptNumber',
+    ]) {
+      const sql = mysqlSyncStorageSql(operation, parameters);
       expect(sql, operation).not.toMatch(
         /\bON CONFLICT\b|\bexcluded\.|RETURNING\s+id\b|::(?:text|integer|bigint|timestamptz|timestamp|double precision)\b|jsonb_array_elements_text|\bINSERT OR IGNORE INTO\b|'system-'\s*\|\|\s*\?/u,
       );
@@ -885,7 +902,7 @@ describe.each([
         ]);
       });
 
-    it('executes Sync lifecycle effects through the semantic operation seam',
+    it('executes Sync lifecycle effects through typed storage capabilities',
       async () => {
         const execute = vi.fn<
           AsyncEntityPersistenceDatabase['execute']
@@ -904,19 +921,18 @@ describe.each([
           transaction: (operation) => operation(database),
         };
 
-        await execution.syncStatements.read(
-          host,
-          remoteSyncStatements.selectSyncSchedule,
-          ['effects-process'],
-        );
-        await execution.syncStatements.write(
-          host,
-          remoteSyncStatements.updateSyncSchedulesSetRecurrenceByProcessName,
-          ['{"type":"hourly","minute":30}', 'UTC', '2030-01-01', 'process'],
-        );
+        const storage = execution.syncStorage(host);
+        await storage.schedule.load({ processName: 'effects-process' });
+        await storage.schedule.updateRecurrence({
+          processName: 'effects-process',
+          recurrence: { type: 'hourly', minute: 30 },
+          timeZone: 'UTC',
+          nextDueAt: '2030-01-01',
+          expectedRevision: 0,
+        });
 
         expect(execute).toHaveBeenCalledTimes(2);
-        expect(execution.syncStatements).not.toHaveProperty('execute');
+        expect(execution).not.toHaveProperty('syncStatements');
       });
 
     it('returns the persisted Action identifier', async () => {

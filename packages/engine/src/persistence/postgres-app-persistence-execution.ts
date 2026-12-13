@@ -17,8 +17,9 @@ import type {
   RemoteAppPersistenceLogAction,
 } from './remote-app-persistence-execution-contract.js';
 import {
-  createRemoteSyncLifecycleEffects,
-} from './remote-sync-lifecycle-effects.js';
+  createRemoteSyncStorageCapabilities,
+  loadRemoteSyncObservability,
+} from './remote-sync-storage.js';
 import {
   normalizeRemotePendingAction,
   parseRemoteJsonObject,
@@ -32,8 +33,8 @@ import {
   deleteRemoteTarRetentionRows,
 } from './remote-retention-cleanup.js';
 import {
-  resolveRemoteSyncStatement,
-} from './remote-sync-persistence-statements.js';
+  postgresSyncStorageSql,
+} from './postgres-sync-storage-queries.js';
 import {
   migratePostgresAppSchemaInTransaction,
 } from './migrations/postgres-schema.js';
@@ -50,7 +51,7 @@ import {
 
 export function createPostgresAppPersistenceExecution(
 ): RemoteAppPersistenceExecution {
-  return {
+  const execution: RemoteAppPersistenceExecution = {
     dialect: 'postgres',
 
     execute(database, sql, parameters = []) {
@@ -84,13 +85,15 @@ export function createPostgresAppPersistenceExecution(
       await database.execute('SELECT pg_advisory_xact_lock(70102, 24024)');
     },
 
-    syncStatements: {
-      read: executePostgresSyncStatementEffect,
-      write: executePostgresSyncStatementEffect,
-    },
+    syncStorage: (host) => createRemoteSyncStorageCapabilities(
+      execution,
+      host,
+      executePostgresSyncStorageOperation,
+    ),
 
-    syncLifecycle: createRemoteSyncLifecycleEffects(
-      executePostgresSyncStatementEffect,
+    loadSyncObservability: (host) => loadRemoteSyncObservability(
+      host,
+      executePostgresSyncStorageOperation,
     ),
 
     retentionEffects(host) {
@@ -557,6 +560,7 @@ export function createPostgresAppPersistenceExecution(
       ]);
     },
   };
+  return execution;
 }
 
 function createPostgresEngineRetentionPersistenceEffects(
@@ -807,20 +811,16 @@ function adaptPostgresClientSql(sql: string): string {
     ));
 }
 
-function executePostgresSyncStatementEffect<
+function executePostgresSyncStorageOperation<
   Row extends Record<string, unknown>,
 >(
   host: RemoteAppPersistenceExecutionHost,
-  operation: Parameters<
-    RemoteAppPersistenceExecution['syncStatements']['read']
-  >[1] | Parameters<
-    RemoteAppPersistenceExecution['syncStatements']['write']
-  >[1],
+  operation: string,
   parameters: readonly unknown[] = [],
 ): Promise<{ rows: Row[]; affectedRows: number }> {
   return postgresSyncExecute(
     host,
-    resolveRemoteSyncStatement(operation, parameters),
+    postgresSyncStorageSql(operation, parameters),
     parameters,
   );
 }

@@ -17,8 +17,9 @@ import type {
   RemoteAppPersistenceExecutionHost,
 } from './remote-app-persistence-execution-contract.js';
 import {
-  createRemoteSyncLifecycleEffects,
-} from './remote-sync-lifecycle-effects.js';
+  createRemoteSyncStorageCapabilities,
+  loadRemoteSyncObservability,
+} from './remote-sync-storage.js';
 import {
   normalizeRemotePendingAction,
   parseRemoteJsonObject,
@@ -32,8 +33,8 @@ import {
   deleteRemoteTarRetentionRows,
 } from './remote-retention-cleanup.js';
 import {
-  resolveMysqlRemoteSyncStatement,
-} from './mysql-sync-persistence-statements.js';
+  mysqlSyncStorageSql,
+} from './mysql-sync-storage-queries.js';
 import {
   migrateMysqlAppSchemaInTransaction,
 } from './migrations/mysql-schema.js';
@@ -60,7 +61,7 @@ function isMysqlDuplicateEntryError(error: unknown): boolean {
 export function createMysqlAppPersistenceExecution(
   dialect: Exclude<RemoteAppPersistenceDialect, 'postgres'>,
 ): RemoteAppPersistenceExecution {
-  return {
+  const execution: RemoteAppPersistenceExecution = {
     dialect,
 
     execute(database, sql, parameters = []) {
@@ -111,13 +112,15 @@ export function createMysqlAppPersistenceExecution(
       );
     },
 
-    syncStatements: {
-      read: executeMysqlSyncStatementEffect,
-      write: executeMysqlSyncStatementEffect,
-    },
+    syncStorage: (host) => createRemoteSyncStorageCapabilities(
+      execution,
+      host,
+      executeMysqlSyncStorageOperation,
+    ),
 
-    syncLifecycle: createRemoteSyncLifecycleEffects(
-      executeMysqlSyncStatementEffect,
+    loadSyncObservability: (host) => loadRemoteSyncObservability(
+      host,
+      executeMysqlSyncStorageOperation,
     ),
 
     retentionEffects(host) {
@@ -643,6 +646,7 @@ export function createMysqlAppPersistenceExecution(
       ]);
     },
   };
+  return execution;
 }
 
 function createMysqlEngineRetentionPersistenceEffects(
@@ -806,20 +810,16 @@ function mysqlRetentionPlaceholders(ids: readonly string[]): string {
   return ids.map(() => '?').join(', ');
 }
 
-function executeMysqlSyncStatementEffect<
+function executeMysqlSyncStorageOperation<
   Row extends Record<string, unknown>,
 >(
   host: RemoteAppPersistenceExecutionHost,
-  operation: Parameters<
-    RemoteAppPersistenceExecution['syncStatements']['read']
-  >[1] | Parameters<
-    RemoteAppPersistenceExecution['syncStatements']['write']
-  >[1],
+  operation: string,
   parameters: readonly unknown[] = [],
 ): Promise<{ rows: Row[]; affectedRows: number }> {
   return mysqlExecute(
     host.database,
-    resolveMysqlRemoteSyncStatement(operation, parameters),
+    mysqlSyncStorageSql(operation, parameters),
     parameters,
   );
 }
