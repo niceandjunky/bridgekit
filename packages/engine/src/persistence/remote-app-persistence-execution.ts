@@ -303,10 +303,12 @@ export function createRemoteSyncStorageCapabilities(
             delivered_projection: string | Record<string, unknown> | null;
             delivered_at: string | Date | null;
           }>(
-            'selectDesiredProjectionDeliveryState',
+            'selectSyncDesiredProjectionStorageState',
             [
             input.entityId,
             input.internalId,
+            input.sourceSystemId,
+            input.sourceExternalId,
             input.targetSystemId,
             ],
           )).rows[0];
@@ -355,30 +357,22 @@ export function createRemoteSyncStorageCapabilities(
         capability: 'syncTarMaterialization',
         name: 'load',
         execute: async () => {
-          const payload = (await read<{
+          const row = (await read<{
+            id: string;
+            status: string;
             raw_payload: string | Record<string, unknown>;
           }>(
-            'selectSyncProcessPayload',
+            'selectSyncTarMaterializationStorageState',
             [transactionId],
           )).rows[0];
-          const summary = (await read<{
-            trigger_status: string;
-          }>(
-            'selectTriggerDeliverySummary',
-            [transactionId],
-          )).rows[0];
-          return syncStorageSnapshot(
-            payload === undefined || summary === undefined
-              ? undefined
-              : {
-            transactionId,
-            status: summary.trigger_status,
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            transactionId: row.id,
+            status: row.status,
             rawPayload: parseSyncStorageJsonObject(
-              payload.raw_payload,
+              row.raw_payload,
               'Sync TAR raw payload',
             ),
-              },
-          );
+          });
         },
       }),
       complete: ({ transactionId }) => runSyncStorageOperation({

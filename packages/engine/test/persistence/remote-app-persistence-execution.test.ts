@@ -453,6 +453,28 @@ describe.each([
               affectedRows: 1,
             };
           }
+          if (statement.includes('FROM desired_projections')) {
+            return {
+              rows: [{
+                delivered_projection: '{"id":"record-1"}',
+                delivered_at: '2030-01-01 02:03:04.000000',
+              }],
+              affectedRows: 1,
+            };
+          }
+          if (
+            statement.includes('FROM triggers')
+            && statement.includes('SELECT')
+          ) {
+            return {
+              rows: [{
+                id: 'trigger-1',
+                status: 'processed',
+                raw_payload: '{"record":1}',
+              }],
+              affectedRows: 1,
+            };
+          }
           return { rows: [], affectedRows: 1 };
         });
         const session: AsyncAppPersistenceSession = {
@@ -500,6 +522,48 @@ describe.each([
           expect(claimSql.includes('::timestamptz')).toBe(
             dialect === 'postgres',
           );
+          await expect(storage.identityDesiredState.load({
+            entityId: 'entity-1',
+            internalId: 'internal-1',
+            sourceSystemId: 'source-1',
+            sourceExternalId: 'source-record-1',
+            targetSystemId: 'target-1',
+          })).resolves.toEqual({
+            kind: 'FOUND',
+            value: {
+              entityId: 'entity-1',
+              internalId: 'internal-1',
+              targetSystemId: 'target-1',
+              deliveredProjection: { id: 'record-1' },
+              deliveredAt: '2030-01-01T02:03:04.000Z',
+            },
+          });
+          const desiredRead = execute.mock.calls.find(([sql]) =>
+            String(sql).includes('FROM desired_projections')
+          );
+          expect(desiredRead?.[1]).toEqual([
+            'entity-1',
+            'internal-1',
+            'source-1',
+            'source-record-1',
+            'target-1',
+          ]);
+          const triggerReadCount = execute.mock.calls.filter(([sql]) =>
+            String(sql).includes('FROM triggers')
+          ).length;
+          await expect(storage.syncTarMaterialization.load({
+            transactionId: 'trigger-1',
+          })).resolves.toEqual({
+            kind: 'FOUND',
+            value: {
+              transactionId: 'trigger-1',
+              status: 'processed',
+              rawPayload: { record: 1 },
+            },
+          });
+          expect(execute.mock.calls.filter(([sql]) =>
+            String(sql).includes('FROM triggers')
+          )).toHaveLength(triggerReadCount + 1);
         } finally {
           await persistence.close();
         }
