@@ -14,9 +14,6 @@ import type {
 import { SyncScheduleService } from '../../src/sync/schedule.js';
 import { AsyncSyncScheduleService } from '../../src/sync/async-schedule.js';
 import {
-  advanceSyncSchedule,
-} from '../../src/sync/schedule-advancement.js';
-import {
   createRemoteSyncPersistence,
 } from '../../src/persistence/remote-sync-persistence.js';
 import type {
@@ -180,82 +177,6 @@ async function publishProcessingEvidence(
     },
   };
 }
-
-it('advances through an asynchronous schedule advancement adapter', async () => {
-  const definition = createAdvancementDefinition(
-    'shared-async-advancement',
-  );
-  const claim: SyncRunClaim = {
-    id: 'async-shared-run',
-    processName: definition.processName,
-    scheduledOccurrenceAt: '2026-01-10T11:00:00.000Z',
-    triggerId: 'async-shared-trigger',
-    phase: 'PENDING_POLL',
-    attempts: 1,
-    leaseOwner: 'worker-a',
-    leaseExpiresAt: '2026-01-10T11:11:00.000Z',
-  };
-  const processing: SyncClaimProcessResult = {
-    pollingRunId: 'async-shared-polling-run',
-    reconciliation: {
-      sourceSystemId: 'source',
-      targetSystemId: 'target',
-      entityId: 'entity',
-      matchedCount: 0,
-      unmappedCount: 0,
-      pendingManualReviewCount: 0,
-      status: 'SUCCESS',
-      policySatisfied: true,
-    },
-  };
-  const register = vi.fn(async () => undefined);
-  const completeClaim = vi.fn(async () => undefined);
-
-  await expect(advanceSyncSchedule({
-    register,
-    loadSchedule: async () => ({
-      processName: definition.processName,
-      sourceSystem: definition.sourceSystem,
-      eventType: 'sync-schedule',
-      bootstrapPolicy: 'none',
-      revision: '1',
-      recurrence: definition.recurrence,
-      timeZone: definition.timeZone,
-      enabled: true,
-      nextDueAt: '2026-01-10T11:00:00.000Z',
-    }),
-    isBootstrapRequired: async () => false,
-    loadActiveRun: vi.fn(),
-    resumeActiveRun: vi.fn(),
-    claimDue: async () => claim,
-    advanceToPolling: async () => ({
-      ...claim,
-      phase: 'POLLING',
-    }),
-    renewLease: async () => undefined,
-    completeClaim,
-    releaseForRetry: async () => true,
-  }, definition, {
-    owner: 'worker-a',
-    now: new Date('2026-01-10T11:01:00.000Z'),
-    processClaim: async () => processing,
-  })).resolves.toEqual({
-    status: 'ACTIONS_READY',
-    processName: definition.processName,
-    runId: claim.id,
-    scheduledOccurrenceAt: claim.scheduledOccurrenceAt,
-    triggerId: claim.triggerId,
-    attempts: claim.attempts,
-  });
-
-  expect(register).toHaveBeenCalledOnce();
-  expect(completeClaim).toHaveBeenCalledWith(
-    claim.id,
-    'worker-a',
-    processing,
-    new Date('2026-01-10T11:01:00.000Z'),
-  );
-});
 
 describe.each<AdvancementAdapter>([
   'synchronous',

@@ -26,17 +26,20 @@ import {
 import { errorCategory } from '../error-category.js';
 import {
   advanceSyncSchedule,
+  claimSyncSchedule,
+  resumeSyncScheduleClaim,
   type SyncScheduleAdvancementAdapter,
+  type SyncScheduleClaimAdapter,
 } from './schedule-advancement.js';
+import {
+  nextOccurrence,
+} from './schedule-recurrence.js';
 import {
   ensureSyncOccurrenceTrigger,
 } from './occurrence-trigger.js';
 import {
-  evaluateEngineSyncScheduleAdmission,
   engineManualSyncRunRejection,
-  executeSyncEngineOccurrenceRecovery,
   planEngineSyncOccurrenceIdentity,
-  planEngineSyncOccurrenceRecovery,
   planEngineSyncScheduleIntent,
   shouldEngineAwaitSyncBootstrapStart,
 } from '../persistence/engine-sync-lifecycle.js';
@@ -199,109 +202,16 @@ export class SyncScheduleService {
     processName: string,
     options: SyncScheduleClaimOptions,
   ): SyncRunClaim | undefined {
-    if (options.owner.trim().length === 0) {
-      throw new Error('Schedule lease owner is required');
-    }
     const now = options.now ?? new Date();
     const leaseDurationMs = options.leaseDurationMs ?? 5 * 60_000;
-    if (!Number.isFinite(leaseDurationMs) || leaseDurationMs <= 0) {
-      throw new Error('Schedule lease duration must be positive');
-    }
-    const leaseExpiresAt = new Date(
-      now.getTime() + leaseDurationMs,
-    ).toISOString();
-
-    return this.database.transaction(() => {
-      const schedule = this.loadSchedule(processName);
-      const admission = evaluateEngineSyncScheduleAdmission({
-        scheduleRegistered: schedule !== undefined,
-        bootstrapRequired: schedule !== undefined &&
-          this.requiresBootstrap(processName),
-        enabled: schedule?.enabled ?? false,
-      });
-      if (admission !== 'ADMITTED' || schedule === undefined) {
-        return undefined;
-      }
-      if (schedule.activeRunId !== undefined) {
-        return this.resumeActiveRun(
-          schedule.activeRunId,
-          options.owner,
-          now,
-          leaseExpiresAt,
-          processName,
-        );
-      }
-
-      if (schedule.nextDueAt > now.toISOString()) {
-        return undefined;
-      }
-      const occurrenceAt = latestOccurrenceAtOrBefore(
-        schedule.recurrence,
-        schedule.timeZone,
-        now,
-      );
-      const nextDueAt = nextOccurrence(
-        schedule.recurrence,
-        schedule.timeZone,
-        occurrenceAt,
-      ).toISOString();
-      const existing = this.loadRunForOccurrence(
+    return this.database.transaction(() =>
+      claimSyncSchedule(this.createClaimAdapter(), {
         processName,
-        occurrenceAt.toISOString(),
-      );
-      const recovery = planEngineSyncOccurrenceRecovery({
-        existingRunId: existing?.id,
-        completedAt: existing?.completed_at,
-        processName: schedule.processName,
-        occurrenceAt: occurrenceAt.toISOString(),
         owner: options.owner,
         now,
-        leaseExpiresAt,
-        nextDueAt,
-      });
-      return executeSyncEngineOccurrenceRecovery(recovery, {
-        create: (occurrence) =>
-          this.toClaim(this.persistOccurrence(
-            schedule,
-            {
-            occurrenceAt: occurrence.occurrenceAt,
-            sourceKind: 'schedule',
-            owner: occurrence.owner,
-            leaseExpiresAt: occurrence.leaseExpiresAt,
-            nextDueAt: occurrence.nextDueAt,
-            },
-          )),
-        preserve: (plannedSchedule) => {
-          this.database.prepare(`
-            UPDATE sync_schedules
-            SET next_due_at = ?,
-                active_run_id = NULL,
-                lease_owner = NULL,
-                lease_expires_at = NULL,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE process_name = ?
-          `).run(
-            plannedSchedule.nextDueAt,
-            plannedSchedule.processName,
-          );
-        },
-        attach: (attachment) => {
-          this.database.prepare(`
-            UPDATE sync_schedules
-            SET active_run_id = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE process_name = ?
-          `).run(attachment.runId, attachment.processName);
-        },
-        resume: (lease) => this.resumeActiveRun(
-          lease.runId,
-          lease.owner,
-          lease.now,
-          lease.expiresAt,
-          lease.processName,
-        ),
-      });
-    })();
+        leaseDurationMs,
+      })
+    )();
   }
 
   public getSchedule(
@@ -792,49 +702,110 @@ export class SyncScheduleService {
     leaseExpiresAt: string,
     processName: string,
   ): SyncRunClaim | undefined {
-    const activeRun = this.loadRun(runId);
-    if (activeRun === undefined) {
-      throw new Error(
-        `Schedule ${processName} references missing run ${runId}`,
-      );
-    }
-    if (activeRun.phase === 'ACTIONS_READY') {
-      return undefined;
-    }
-    if (
-      activeRun.lease_expires_at !== null
-      && activeRun.lease_expires_at > now.toISOString()
-    ) {
-      return activeRun.lease_owner === owner
-        ? this.toClaim(activeRun)
-        : undefined;
-    }
-    const changed = this.database.prepare(`
-      UPDATE sync_runs
-      SET lease_owner = ?,
-          lease_expires_at = ?,
-          attempts = attempts + 1,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-        AND completed_at IS NULL
-        AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
-    `).run(
-      owner,
-      leaseExpiresAt,
+    const resumed = resumeSyncScheduleClaim(
+      this.createClaimAdapter(),
       runId,
-      now.toISOString(),
+      owner,
+      now,
+      leaseExpiresAt,
+      processName,
     );
-    if (changed.changes !== 1) {
-      return undefined;
+    if (resumed instanceof Promise) {
+      throw new Error('Synchronous schedule advancement returned a Promise');
     }
-    this.database.prepare(`
-      UPDATE sync_schedules
-      SET lease_owner = ?,
-          lease_expires_at = ?,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE process_name = ?
-    `).run(owner, leaseExpiresAt, processName);
-    return this.toClaim(this.loadRunOrThrow(runId));
+    return resumed;
+  }
+
+  private createClaimAdapter(): SyncScheduleClaimAdapter {
+    return {
+      loadSchedule: (processName) => this.loadSchedule(processName),
+      isBootstrapRequired: (processName) =>
+        this.requiresBootstrap(processName),
+      loadRun: (runId, processName) => {
+        const run = this.loadRun(runId);
+        if (run === undefined) {
+          throw new Error(
+            `Schedule ${processName} references missing run ${runId}`,
+          );
+        }
+        return {
+          phase: run.phase,
+          leaseOwner: run.lease_owner,
+          leaseExpiresAt: run.lease_expires_at,
+        };
+      },
+      loadClaim: (runId) => this.toClaim(this.loadRunOrThrow(runId)),
+      claimExpiredRun: (
+        runId,
+        owner,
+        now,
+        leaseExpiresAt,
+        processName,
+      ) => {
+        const changed = this.database.prepare(`
+          UPDATE sync_runs
+          SET lease_owner = ?,
+              lease_expires_at = ?,
+              attempts = attempts + 1,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+            AND completed_at IS NULL
+            AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+        `).run(
+          owner,
+          leaseExpiresAt,
+          runId,
+          now.toISOString(),
+        );
+        if (changed.changes !== 1) {
+          return false;
+        }
+        this.database.prepare(`
+          UPDATE sync_schedules
+          SET lease_owner = ?,
+              lease_expires_at = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `).run(owner, leaseExpiresAt, processName);
+        return true;
+      },
+      loadRunForOccurrence: (processName, scheduledOccurrenceAt) => {
+        const run = this.loadRunForOccurrence(
+          processName,
+          scheduledOccurrenceAt,
+        );
+        return run === undefined
+          ? undefined
+          : { id: run.id, completedAt: run.completed_at };
+      },
+      createClaimedOccurrence: (schedule, occurrence) =>
+        this.toClaim(this.persistOccurrence(schedule, {
+          occurrenceAt: occurrence.occurrenceAt,
+          sourceKind: 'schedule',
+          owner: occurrence.owner,
+          leaseExpiresAt: occurrence.leaseExpiresAt,
+          nextDueAt: occurrence.nextDueAt,
+        })),
+      preserveOccurrence: (processName, nextDueAt) => {
+        this.database.prepare(`
+          UPDATE sync_schedules
+          SET next_due_at = ?,
+              active_run_id = NULL,
+              lease_owner = NULL,
+              lease_expires_at = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `).run(nextDueAt, processName);
+      },
+      attachOccurrence: (processName, runId) => {
+        this.database.prepare(`
+          UPDATE sync_schedules
+          SET active_run_id = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `).run(runId, processName);
+      },
+    };
   }
 
   private persistOccurrence(
@@ -953,253 +924,7 @@ export class SyncScheduleService {
   }
 }
 
-interface ZonedDateTime {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  second: number;
-}
-
-const formatterCache = new Map<string, Intl.DateTimeFormat>();
-
-export function nextOccurrence(
-  recurrence: SyncRecurrence,
-  timeZone: string,
-  after: Date,
-): Date {
-  if (Number.isNaN(after.getTime())) {
-    throw new Error('Schedule comparison time must be a valid date');
-  }
-
-  const localAfter = zonedDateTime(after, timeZone);
-  if (recurrence.type === 'hourly') {
-    for (let hours = 0; hours < 56; hours += 1) {
-      const localHour = addWallClockHours(localAfter, hours);
-      const candidate = resolveWallClockOccurrence(
-        localHour,
-        localHour.hour,
-        recurrence.minute,
-        timeZone,
-      );
-      if (candidate.getTime() > after.getTime()) {
-        return candidate;
-      }
-    }
-    throw new Error(
-      `Could not calculate the next hourly ${timeZone} schedule occurrence`,
-    );
-  }
-
-  for (let offset = 0; offset < 8; offset += 1) {
-    const localDate = addCalendarDays(
-      localAfter.year,
-      localAfter.month,
-      localAfter.day,
-      offset,
-    );
-    const candidate = resolveDailyOccurrence(
-      localDate,
-      recurrence.localTime,
-      timeZone,
-    );
-    if (candidate.getTime() > after.getTime()) {
-      return candidate;
-    }
-  }
-
-  throw new Error(
-    `Could not calculate the next ${timeZone} schedule occurrence`,
-  );
-}
-
-export function latestOccurrenceAtOrBefore(
-  recurrence: SyncRecurrence,
-  timeZone: string,
-  now: Date,
-): Date {
-  if (recurrence.type === 'hourly') {
-    const localNow = zonedDateTime(now, timeZone);
-    for (let hours = 0; hours > -56; hours -= 1) {
-      const localHour = addWallClockHours(localNow, hours);
-      const candidate = resolveWallClockOccurrence(
-        localHour,
-        localHour.hour,
-        recurrence.minute,
-        timeZone,
-      );
-      if (candidate.getTime() <= now.getTime()) {
-        return candidate;
-      }
-    }
-    throw new Error(`Could not find a recent hourly occurrence in ${timeZone}`);
-  }
-
-  const localNow = zonedDateTime(now, timeZone);
-  for (let offset = 0; offset > -3; offset -= 1) {
-    const date = addCalendarDays(
-      localNow.year,
-      localNow.month,
-      localNow.day,
-      offset,
-    );
-    const candidate = resolveDailyOccurrence(
-      date,
-      recurrence.localTime,
-      timeZone,
-    );
-    if (candidate.getTime() <= now.getTime()) {
-      return candidate;
-    }
-  }
-  throw new Error(`Could not find a recent daily occurrence in ${timeZone}`);
-}
-
-function resolveDailyOccurrence(
-  date: Pick<ZonedDateTime, 'year' | 'month' | 'day'>,
-  localTime: string,
-  timeZone: string,
-): Date {
-  const [hour, minute] = localTime.split(':').map(Number);
-  return resolveWallClockOccurrence(date, hour, minute, timeZone);
-}
-
-function resolveWallClockOccurrence(
-  date: Pick<ZonedDateTime, 'year' | 'month' | 'day'>,
-  hour: number,
-  minute: number,
-  timeZone: string,
-): Date {
-  const targetAsUtc = Date.UTC(
-    date.year,
-    date.month - 1,
-    date.day,
-    hour,
-    minute,
-  );
-  const offsets = sampleUtcOffsetsNearTarget(timeZone, targetAsUtc);
-  const exact = offsets
-    .map((offset) => new Date(targetAsUtc - offset))
-    .filter((candidate) => {
-      const local = zonedDateTime(candidate, timeZone);
-      return local.year === date.year
-        && local.month === date.month
-        && local.day === date.day
-        && local.hour === hour
-        && local.minute === minute;
-    })
-    .sort((left, right) => left.getTime() - right.getTime());
-  if (exact[0] !== undefined) {
-    return exact[0];
-  }
-
-  const start = Math.min(...offsets.map((offset) => targetAsUtc - offset));
-  for (let instant = start; instant <= start + 4 * 60 * 60_000;
-    instant += 60_000
-  ) {
-    const candidate = new Date(instant);
-    const local = zonedDateTime(candidate, timeZone);
-    const targetValue = hour * 60 + minute;
-    const localValue = local.hour * 60 + local.minute;
-    if (
-      local.year === date.year
-      && local.month === date.month
-      && local.day === date.day
-      && localValue >= targetValue
-    ) {
-      return candidate;
-    }
-  }
-  throw new Error(
-    `Could not resolve ${date.year}-${date.month}-${date.day} `
-      + `${String(hour).padStart(2, '0')}:${String(minute)
-        .padStart(2, '0')} in ${timeZone}`,
-  );
-}
-
-function sampleUtcOffsetsNearTarget(
-  timeZone: string,
-  instant: number,
-): readonly number[] {
-  const offsets = new Set<number>();
-  for (const shift of [-36, -12, 0, 12, 36]) {
-    const sample = instant + shift * 60 * 60_000;
-    offsets.add(zonedOffset(new Date(sample), timeZone));
-  }
-  return [...offsets];
-}
-
-function zonedOffset(date: Date, timeZone: string): number {
-  const local = zonedDateTime(date, timeZone);
-  return Date.UTC(
-    local.year,
-    local.month - 1,
-    local.day,
-    local.hour,
-    local.minute,
-    local.second,
-  ) - date.getTime();
-}
-
-function zonedDateTime(date: Date, timeZone: string): ZonedDateTime {
-  let formatter = formatterCache.get(timeZone);
-  if (formatter === undefined) {
-    formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    });
-    formatterCache.set(timeZone, formatter);
-  }
-  const parts = Object.fromEntries(
-    formatter.formatToParts(date)
-      .filter((part) => part.type !== 'literal')
-      .map((part) => [part.type, Number(part.value)]),
-  );
-  return {
-    year: parts.year,
-    month: parts.month,
-    day: parts.day,
-    hour: parts.hour,
-    minute: parts.minute,
-    second: parts.second,
-  };
-}
-
-function addCalendarDays(
-  year: number,
-  month: number,
-  day: number,
-  days: number,
-): Pick<ZonedDateTime, 'year' | 'month' | 'day'> {
-  const date = new Date(Date.UTC(year, month - 1, day + days));
-  return {
-    year: date.getUTCFullYear(),
-    month: date.getUTCMonth() + 1,
-    day: date.getUTCDate(),
-  };
-}
-
-function addWallClockHours(
-  date: ZonedDateTime,
-  hours: number,
-): Pick<ZonedDateTime, 'year' | 'month' | 'day' | 'hour'> {
-  const shifted = new Date(Date.UTC(
-    date.year,
-    date.month - 1,
-    date.day,
-    date.hour + hours,
-  ));
-  return {
-    year: shifted.getUTCFullYear(),
-    month: shifted.getUTCMonth() + 1,
-    day: shifted.getUTCDate(),
-    hour: shifted.getUTCHours(),
-  };
-}
+export {
+  nextOccurrence,
+  latestOccurrenceAtOrBefore,
+} from './schedule-recurrence.js';
