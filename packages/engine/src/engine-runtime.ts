@@ -45,7 +45,11 @@ export interface EngineRuntimeHost {
   close(): Promise<void>;
 }
 
+const engineImplementation: unique symbol = Symbol('Engine implementation');
+
 export abstract class Engine {
+  abstract readonly [engineImplementation]: void;
+
   abstract readonly configuration: EngineConfiguration;
 
   abstract start(): Promise<void>;
@@ -56,6 +60,7 @@ export abstract class Engine {
 }
 
 class RuntimeEngine extends Engine {
+  readonly [engineImplementation] = undefined;
   private startPromise?: Promise<void>;
   private stopPromise?: Promise<void>;
   private initialized = false;

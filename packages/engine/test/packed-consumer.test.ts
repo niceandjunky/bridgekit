@@ -457,6 +457,14 @@ beforeAll(() => {
     if (!(engine instanceof Engine)) {
       throw new Error('createEngine did not preserve the public Engine identity');
     }
+    // @ts-expect-error Engine identity is not a Client Project extension point.
+    class ConsumerEngine extends Engine {
+      readonly configuration = configuration;
+      start = async () => {};
+      stop = async () => {};
+      httpBaseUrl = () => 'http://127.0.0.1';
+    }
+    void ConsumerEngine;
     await engine.start();
     await engine.stop();
     console.log(configuration.integration.systems[0]?.name);
