@@ -4572,33 +4572,29 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                           FROM sync_schedules
                           WHERE sync_schedules.active_run_id = sync_runs.id
                         )
+                        OR EXISTS (
+                          SELECT 1
+                          FROM polling_runs
+                          WHERE polling_runs.sync_run_id = sync_runs.id
+                        )
                       )
-                  ) AS hasActiveRun,
-                  EXISTS (
-                    SELECT 1
-                    FROM sync_runs
-                    WHERE sync_runs.trigger_id = candidate.id
-                      AND EXISTS (
-                        SELECT 1
-                        FROM polling_runs
-                        WHERE polling_runs.sync_run_id = sync_runs.id
-                      )
-                  ) AS hasSnapshot,
-                  EXISTS (
-                    SELECT 1
-                    FROM sync_runs
-                    INNER JOIN sync_bootstrap_runs
-                      ON sync_bootstrap_runs.sync_run_id = sync_runs.id
-                    WHERE sync_runs.trigger_id = candidate.id
-                  ) AS hasBootstrapEvidence,
-                  EXISTS (
-                    SELECT 1
-                    FROM sync_runs
-                    INNER JOIN sync_bootstrap_runs
-                      ON sync_bootstrap_runs.sync_run_id = sync_runs.id
-                    WHERE sync_runs.trigger_id = candidate.id
-                      AND sync_bootstrap_runs.status = 'FAILED'
-                  ) AS hasFailedBootstrap,
+                  ) AS isCurrent,
+                  (
+                    EXISTS (
+                      SELECT 1
+                      FROM actions
+                      WHERE actions.transaction_id = candidate.id
+                        AND actions.status IN ('PENDING', 'PROCESSING')
+                    )
+                    OR EXISTS (
+                      SELECT 1
+                      FROM sync_runs
+                      INNER JOIN sync_bootstrap_runs
+                        ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+                      WHERE sync_runs.trigger_id = candidate.id
+                        AND sync_bootstrap_runs.status = 'FAILED'
+                    )
+                  ) AS isFailedRecoverable,
                   EXISTS (
                     SELECT 1
                     FROM sync_runs
@@ -4606,7 +4602,19 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                       ON sync_bootstrap_runs.sync_run_id = sync_runs.id
                     WHERE sync_runs.trigger_id = candidate.id
                       AND sync_bootstrap_runs.status = 'AWAITING_REVIEW'
-                  ) AS hasActiveBootstrapReview,
+                  ) AS isActiveReview,
+                  EXISTS (
+                    SELECT 1
+                    FROM sync_runs
+                    INNER JOIN sync_bootstrap_runs
+                      ON sync_bootstrap_runs.sync_run_id = sync_runs.id
+                    WHERE sync_runs.trigger_id = candidate.id
+                      AND sync_bootstrap_runs.status NOT IN (
+                        'FAILED',
+                        'AWAITING_REVIEW',
+                        'SUCCESS'
+                      )
+                  ) AS isActivating,
                   EXISTS (
                     SELECT 1
                     FROM sync_runs
@@ -4614,7 +4622,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                       ON sync_bootstrap_runs.sync_run_id = sync_runs.id
                     WHERE sync_runs.trigger_id = candidate.id
                       AND sync_bootstrap_runs.status = 'SUCCESS'
-                  ) AS hasSuccessfulBootstrap
+                  ) AS isSuccessful
                 FROM triggers AS candidate
                 WHERE julianday(candidate.created_at) < julianday(?)
               `).all(
@@ -4624,12 +4632,11 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
                 id: string;
                 expired: number;
                 hasPendingDelivery: number;
-                hasActiveRun: number;
-                hasSnapshot: number;
-                hasBootstrapEvidence: number;
-                hasFailedBootstrap: number;
-                hasActiveBootstrapReview: number;
-                hasSuccessfulBootstrap: number;
+                isCurrent: number;
+                isFailedRecoverable: number;
+                isActiveReview: number;
+                isActivating: number;
+                isSuccessful: number;
               }>;
               return candidates.map(normalizeTarRetentionCandidate);
             },

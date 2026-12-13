@@ -6,7 +6,7 @@ import type {
   EngineSyncSnapshotRetentionCandidate,
 } from './engine-retention.js';
 import {
-  classifyEngineTarSyncHistory,
+  classifyEngineSyncHistory,
 } from './engine-sync-lifecycle.js';
 
 type RetentionCandidateRow =
@@ -17,12 +17,12 @@ const tarRetentionCandidateSchema = retentionCandidateSchema({
   id: z.string(),
   expired: z.unknown().optional(),
   hasPendingDelivery: z.unknown().optional(),
-  hasActiveRun: z.unknown().optional(),
-  hasSnapshot: z.unknown().optional(),
-  hasBootstrapEvidence: z.unknown().optional(),
-  hasFailedBootstrap: z.unknown().optional(),
-  hasActiveBootstrapReview: z.unknown().optional(),
-  hasSuccessfulBootstrap: z.unknown().optional(),
+  syncHistory: z.unknown().optional(),
+  isCurrent: z.unknown().optional(),
+  isFailedRecoverable: z.unknown().optional(),
+  isActiveReview: z.unknown().optional(),
+  isActivating: z.unknown().optional(),
+  isSuccessful: z.unknown().optional(),
 });
 
 const syncSnapshotRetentionCandidateSchema = retentionCandidateSchema({
@@ -71,12 +71,11 @@ export function normalizeTarRetentionCandidate(
 ): EngineTarRetentionCandidate {
   const normalized = tarRetentionCandidateSchema.parse(candidate);
   const syncHistoryFacts = [
-    'hasActiveRun',
-    'hasSnapshot',
-    'hasBootstrapEvidence',
-    'hasFailedBootstrap',
-    'hasActiveBootstrapReview',
-    'hasSuccessfulBootstrap',
+    'isCurrent',
+    'isFailedRecoverable',
+    'isActiveReview',
+    'isActivating',
+    'isSuccessful',
   ] as const;
   const syncHistoryInput = Object.hasOwn(normalized, 'syncHistory')
     ? normalized.syncHistory
@@ -108,7 +107,13 @@ export function normalizeTarRetentionCandidate(
     id: normalized.id,
     expired: normalized.expired,
     hasPendingDelivery: normalized.hasPendingDelivery,
-    syncHistory: classifyEngineTarSyncHistory(normalized),
+    syncHistory: classifyEngineSyncHistory({
+      current: normalized.isCurrent as boolean,
+      failedRecoverable: normalized.isFailedRecoverable as boolean,
+      activeReview: normalized.isActiveReview as boolean,
+      activating: normalized.isActivating as boolean,
+      successful: normalized.isSuccessful as boolean,
+    }),
   };
 }
 
