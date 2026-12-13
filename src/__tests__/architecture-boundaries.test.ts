@@ -661,6 +661,19 @@ describe('launch contracts', () => {
 });
 
 describe('architecture boundaries', () => {
+  it('keeps runtime bootstrap independent of the SQLite adapter', () => {
+    const bootstrap = enginePackageModules.find(
+      (module) => module.relativePath === 'engine-bootstrap.ts',
+    );
+
+    expect(bootstrap?.imports).toContain(
+      './domain/database-connection-port.js',
+    );
+    expect(bootstrap?.imports).not.toContain(
+      './persistence/sqlite-app-persistence.js',
+    );
+  });
+
   it('keeps Engine APP Persistence composition on focused modules', () => {
     const modulesByPath = new Map(
       enginePackageModules.map((module) => [module.relativePath, module]),

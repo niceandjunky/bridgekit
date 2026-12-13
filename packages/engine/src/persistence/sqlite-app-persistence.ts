@@ -56,6 +56,9 @@ import {
   bootstrapProposalRecordKey,
 } from '../domain/sync-transitions.js';
 import type {
+  DatabaseConnectionPort,
+} from '../domain/database-connection-port.js';
+import type {
   BeginSyncBootstrapCommand,
   BeginSyncBootstrapInput,
   FailSyncBootstrapCommand,
@@ -432,7 +435,8 @@ function buildBootstrapProposal(
   };
 }
 
-export interface DatabaseConnection extends AppPersistence {
+export interface DatabaseConnection
+  extends AppPersistence, DatabaseConnectionPort {
   readonly syncContext: SyncPersistenceContributionContext;
   prepare(sql: string): PersistenceStatement;
   transaction<T>(operation: () => T): () => T;
@@ -584,6 +588,21 @@ export function initializeDatabase(
   );
 }
 
+export function createSqliteRuntime(
+  dbPath?: string,
+  contractRegistry?: ContractRegistry,
+  entityPersistence: AsyncEntityPersistenceContribution =
+    emptyAsyncEntityPersistenceContribution,
+  syncContributions: SyncPersistenceContributionsProvider = {},
+): DatabaseConnectionPort {
+  return initializeDatabase(
+    dbPath,
+    contractRegistry,
+    entityPersistence,
+    syncContributions,
+  );
+}
+
 export function createAsyncAppPersistence(
   session: AsyncAppPersistenceSession,
   persistence: AppPersistence,
@@ -619,12 +638,18 @@ export async function openSqliteAsyncAppPersistence(
 }> {
   const entityPersistence =
     options.entityPersistence ?? emptyAsyncEntityPersistenceContribution;
-  const persistence = initializeDatabase(
+  const runtime = createSqliteRuntime(
     options.connection,
     contractRegistry,
     entityPersistence,
     options.syncContributions,
   );
+  if (!isDatabaseConnection(runtime)) {
+    throw new Error(
+      'SQLite runtime does not provide synchronous SQLite persistence',
+    );
+  }
+  const persistence = runtime;
   const asynchronous = createSqliteAsyncAppPersistence(persistence);
   try {
     await asynchronous.migrate(entityPersistence, contractRegistry);
@@ -4692,7 +4717,7 @@ class SessionAppPersistence
 }
 
 function isDatabaseConnection(
-  persistence: AppPersistence,
+  persistence: DatabaseConnectionPort,
 ): persistence is DatabaseConnection {
   return (
     'prepare' in persistence &&

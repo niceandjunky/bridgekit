@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createSqliteRuntime,
   initializeDatabase,
   openAsyncAppPersistence,
   openReadOnlySyncBootstrapInspection,
@@ -45,8 +46,28 @@ import {
 import {
   getSyncEngineSyncLifecycle,
 } from '../../src/persistence/engine-sync-lifecycle.js';
+import type {
+  DatabaseConnectionPort,
+} from '../../src/index.js';
 
 describe('dialect-neutral APP Persistence contract boundary', () => {
+  it('creates an initialized SQLite runtime through the generic port', () => {
+    const database: DatabaseConnectionPort = createSqliteRuntime(':memory:');
+    try {
+      expect(database.driver).toBe('sqlite');
+      expect(database.sync.requestManualSyncRun({
+        processName: 'missing-contract-schedule',
+      })).toEqual({
+        accepted: false,
+        status: 'REJECTED',
+        processName: 'missing-contract-schedule',
+        reason: 'SCHEDULE_NOT_REGISTERED',
+      });
+    } finally {
+      database.close();
+    }
+  });
+
   it('composes a remote APP Persistence without loading SQLite', async () => {
     vi.resetModules();
     vi.doMock('better-sqlite3', () => {

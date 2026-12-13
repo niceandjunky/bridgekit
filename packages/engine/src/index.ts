@@ -14,6 +14,9 @@ export type {
   CreateEngineOptions,
   EngineRuntimeRole,
 } from './engine-runtime.js';
+export type {
+  DatabaseConnectionPort,
+} from './domain/database-connection-port.js';
 
 export {
   ActionDeliveryDriverRegistry,
