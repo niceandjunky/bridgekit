@@ -22,6 +22,9 @@ import {
   type BootstrapProposalAcceptancePlan,
   type BootstrapProposalReviewEvidence,
 } from '../sync/bootstrap-proposal-acceptance.js';
+import {
+  engineSyncStableJson,
+} from './engine-sync-stable-json.js';
 
 export * from './engine-sync-lifecycle-transitions.js';
 export * from './engine-sync-occurrence-transition.js';
@@ -416,8 +419,8 @@ function assertEngineSyncBootstrapReviewCaseCurrent(input: {
     (reviewCase.outcome !== null &&
       reviewCase.outcome !== proposal.outcome) ||
     reviewCase.reason !== proposal.reason ||
-    stableJson(reviewCase.candidateRecordIds) !==
-      stableJson(proposal.candidateRecordIds) ||
+    engineSyncStableJson(reviewCase.candidateRecordIds) !==
+      engineSyncStableJson(proposal.candidateRecordIds) ||
     !engineBootstrapReviewEvidenceMatches(
       reviewCase.evidence,
       proposal.evidence,
@@ -1440,9 +1443,10 @@ export function engineBootstrapReviewEvidenceMatches(
   previousProposal: Record<string, unknown>,
   proposal: Record<string, unknown>,
 ): boolean {
-  return stableJson(previousEvidence) === stableJson(evidence) &&
-    stableJson(withoutReviewFields(previousProposal)) ===
-      stableJson(withoutReviewFields(proposal));
+  return engineSyncStableJson(previousEvidence) ===
+      engineSyncStableJson(evidence) &&
+    engineSyncStableJson(withoutReviewFields(previousProposal)) ===
+      engineSyncStableJson(withoutReviewFields(proposal));
 }
 
 function withoutReviewFields(
@@ -1453,20 +1457,4 @@ function withoutReviewFields(
     delete base[field];
   }
   return base;
-}
-
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(stableJson).join(',')}]`;
-  }
-  if (typeof value !== 'object' || value === null) {
-    return JSON.stringify(value) ?? 'undefined';
-  }
-  return `{${
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) =>
-        `${JSON.stringify(key)}:${stableJson(entry)}`)
-      .join(',')
-  }}`;
 }

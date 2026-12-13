@@ -90,6 +90,28 @@ export interface EngineSyncReconciliationHandoffEffects<Result> {
   pollingEvidenceRevision(pollingRunId: string): string;
 }
 
+export interface EngineSyncReconciliationTransitionEffects<Result> {
+  runInTransaction(
+    apply: (
+      snapshot: EngineSyncReconciliationHandoffSnapshot,
+      effects: EngineSyncReconciliationHandoffEffects<Result>,
+    ) => Result,
+  ): Result;
+  recordFailure(failure: EngineSyncReconciliationHandoffFailure): void;
+}
+
+export interface AsyncEngineSyncReconciliationTransitionEffects<Result> {
+  runInTransaction(
+    apply: (
+      snapshot: EngineSyncReconciliationHandoffSnapshot,
+      effects: AsyncEngineSyncReconciliationHandoffEffects<Result>,
+    ) => Promise<Result>,
+  ): Promise<Result>;
+  recordFailure(
+    failure: EngineSyncReconciliationHandoffFailure,
+  ): Promise<void>;
+}
+
 type EngineSyncReconciliationHandoffDispatcherEffects<Result> = {
   advanceSyncProcess(
     input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
@@ -220,13 +242,26 @@ export function planEngineSyncReconciliationHandoff(
 
 export function executeEngineSyncReconciliationTransition<Result>(
   input: Omit<CompleteSyncClaimCommand, 'kind'>,
-  snapshot: EngineSyncReconciliationHandoffSnapshot,
-  effects: EngineSyncReconciliationHandoffEffects<Result>,
+  effects: EngineSyncReconciliationTransitionEffects<Result>,
 ): Result {
-  return executeEngineSyncReconciliationHandoff(
-    planEngineSyncReconciliationHandoff(input, snapshot),
-    effects,
-  );
+  let snapshot: EngineSyncReconciliationHandoffSnapshot | undefined;
+  try {
+    return effects.runInTransaction((loaded, handoffEffects) => {
+      snapshot = loaded;
+      return executeEngineSyncReconciliationHandoff(
+        planEngineSyncReconciliationHandoff(input, loaded),
+        handoffEffects,
+      );
+    });
+  } catch (error) {
+    recordEngineSyncReconciliationTransitionFailure(
+      input,
+      snapshot,
+      error,
+      effects.recordFailure,
+    );
+    throw error;
+  }
 }
 
 export function executeEngineSyncReconciliationHandoff<Result>(
@@ -258,56 +293,55 @@ export function executeEngineSyncReconciliationHandoff<Result>(
   return result;
 }
 
+export interface AsyncEngineSyncReconciliationHandoffEffects<Result> {
+  advanceSyncProcess(
+    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+  ): Promise<Result>;
+  beginReconciliation(
+    input: Extract<
+      EngineSyncReconciliationHandoffStep,
+      { readonly kind: 'BEGIN_RECONCILIATION' }
+    >['input'],
+  ): Promise<void>;
+  completeReconciliation(input: {
+    readonly reconciliationRunId: string;
+    readonly result: CompleteSyncClaimCommand['result'];
+  }): Promise<void>;
+  reconciliationEvidence(
+    reconciliationRunId: string,
+  ): Promise<ReconciliationContributionEvidence>;
+  pollingEvidenceRevision(pollingRunId: string): Promise<string>;
+}
+
 export async function executeAsyncEngineSyncReconciliationTransition<Result>(
   input: Omit<CompleteSyncClaimCommand, 'kind'>,
-  snapshot: EngineSyncReconciliationHandoffSnapshot,
-  effects: {
-    advanceSyncProcess(
-      advance: Omit<SetSyncProcessPhaseCommand, 'kind'>,
-    ): Promise<Result>;
-    beginReconciliation(
-      input: Extract<
-        EngineSyncReconciliationHandoffStep,
-        { readonly kind: 'BEGIN_RECONCILIATION' }
-      >['input'],
-    ): Promise<void>;
-    completeReconciliation(input: {
-      readonly reconciliationRunId: string;
-      readonly result: CompleteSyncClaimCommand['result'];
-    }): Promise<void>;
-    reconciliationEvidence(
-      reconciliationRunId: string,
-    ): Promise<ReconciliationContributionEvidence>;
-    pollingEvidenceRevision(pollingRunId: string): Promise<string>;
-  },
+  effects: AsyncEngineSyncReconciliationTransitionEffects<Result>,
 ): Promise<Result> {
-  return executeAsyncEngineSyncReconciliationHandoff(
-    planEngineSyncReconciliationHandoff(input, snapshot),
-    effects,
-  );
+  let snapshot: EngineSyncReconciliationHandoffSnapshot | undefined;
+  try {
+    return await effects.runInTransaction(
+      async (loaded, handoffEffects) => {
+        snapshot = loaded;
+        return executeAsyncEngineSyncReconciliationHandoff(
+          planEngineSyncReconciliationHandoff(input, loaded),
+          handoffEffects,
+        );
+      },
+    );
+  } catch (error) {
+    await recordAsyncEngineSyncReconciliationTransitionFailure(
+      input,
+      snapshot,
+      error,
+      effects.recordFailure,
+    );
+    throw error;
+  }
 }
 
 export async function executeAsyncEngineSyncReconciliationHandoff<Result>(
   steps: readonly EngineSyncReconciliationHandoffStep[],
-  effects: {
-    advanceSyncProcess(
-      input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
-    ): Promise<Result>;
-    beginReconciliation(
-      input: Extract<
-        EngineSyncReconciliationHandoffStep,
-        { readonly kind: 'BEGIN_RECONCILIATION' }
-      >['input'],
-    ): Promise<void>;
-    completeReconciliation(input: {
-      readonly reconciliationRunId: string;
-      readonly result: CompleteSyncClaimCommand['result'];
-    }): Promise<void>;
-    reconciliationEvidence(
-      reconciliationRunId: string,
-    ): Promise<ReconciliationContributionEvidence>;
-    pollingEvidenceRevision(pollingRunId: string): Promise<string>;
-  },
+  effects: AsyncEngineSyncReconciliationHandoffEffects<Result>,
 ): Promise<Result> {
   let result: Result | undefined;
   for (const step of steps) {
@@ -422,10 +456,7 @@ export function planEngineSyncReconciliationHandoffFailure(input: {
   readonly command: Omit<CompleteSyncClaimCommand, 'kind'>;
   readonly snapshot: EngineSyncReconciliationHandoffSnapshot;
   readonly error: unknown;
-}): {
-  readonly message: string;
-  readonly pollingRunId: string | undefined;
-} | undefined {
+}): EngineSyncReconciliationHandoffFailure | undefined {
   try {
     assertEngineSyncRunLease({
       syncRunId: input.command.syncRunId,
@@ -460,4 +491,67 @@ export function planEngineSyncReconciliationHandoffFailure(input: {
         ? input.command.pollingRunId
         : undefined,
   };
+}
+
+export interface EngineSyncReconciliationHandoffFailure {
+  readonly message: string;
+  readonly pollingRunId: string | undefined;
+}
+
+function recordEngineSyncReconciliationTransitionFailure(
+  command: Omit<CompleteSyncClaimCommand, 'kind'>,
+  snapshot: EngineSyncReconciliationHandoffSnapshot | undefined,
+  error: unknown,
+  recordFailure: (
+    failure: EngineSyncReconciliationHandoffFailure,
+  ) => void,
+): void {
+  if (snapshot === undefined) return;
+  const failure = planEngineSyncReconciliationHandoffFailure({
+    command,
+    snapshot,
+    error,
+  });
+  if (failure === undefined) return;
+  try {
+    recordFailure(failure);
+  } catch (loggingError) {
+    const loggingMessage = loggingError instanceof Error
+      ? loggingError.message
+      : String(loggingError);
+    throw new Error(
+      `${failure.message}; reconciliation failure logging failed: ` +
+        loggingMessage,
+      { cause: loggingError },
+    );
+  }
+}
+
+async function recordAsyncEngineSyncReconciliationTransitionFailure(
+  command: Omit<CompleteSyncClaimCommand, 'kind'>,
+  snapshot: EngineSyncReconciliationHandoffSnapshot | undefined,
+  error: unknown,
+  recordFailure: (
+    failure: EngineSyncReconciliationHandoffFailure,
+  ) => Promise<void>,
+): Promise<void> {
+  if (snapshot === undefined) return;
+  const failure = planEngineSyncReconciliationHandoffFailure({
+    command,
+    snapshot,
+    error,
+  });
+  if (failure === undefined) return;
+  try {
+    await recordFailure(failure);
+  } catch (loggingError) {
+    const loggingMessage = loggingError instanceof Error
+      ? loggingError.message
+      : String(loggingError);
+    throw new Error(
+      `${failure.message}; reconciliation failure logging failed: ` +
+        loggingMessage,
+      { cause: loggingError },
+    );
+  }
 }
