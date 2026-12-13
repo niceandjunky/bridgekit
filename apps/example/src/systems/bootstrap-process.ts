@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
-  AsyncAppPersistence,
+  AsyncSyncPersistenceConnection,
   DatabaseAdapterSession,
-  SyncPersistenceConnection,
   SyncPersistenceContributionContext,
   SyncBootstrapRefreshProcess,
   SystemConnectionRuntimeContext,
@@ -27,9 +26,7 @@ import {
 const PROCESS_NAME = 'hr-employees-learning';
 
 export async function processSyncBootstrap(
-  database:
-    | Pick<SyncPersistenceConnection, 'sync'>
-    | Pick<AsyncAppPersistence, 'sync'>,
+  database: AsyncSyncPersistenceConnection,
   connections: SystemConnections,
   processName = PROCESS_NAME,
   runtimeContext?: SystemConnectionRuntimeContext,

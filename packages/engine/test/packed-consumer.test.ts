@@ -203,6 +203,7 @@ beforeAll(() => {
       Engine,
       type AsyncAppPersistenceSession,
       type AsyncEntityPersistenceDatabase,
+      type AsyncSyncPersistenceConnection,
       type EngineConfigurationInput,
       type SyncBootstrapApproveAllCommand,
       type SyncBootstrapOperatorCommand,
@@ -325,6 +326,10 @@ beforeAll(() => {
         ? true
         : false;
     type Assert<Condition extends true> = Condition;
+    type SyncCallbackPersistenceIsFocused = Assert<Equal<
+      keyof AsyncSyncPersistenceConnection,
+      'sync'
+    >>;
     type SyncBootstrapOperatorContractIsUnified = Assert<
       Equal<keyof SyncBootstrapOperatorService, 'execute'>
     >;
@@ -337,14 +342,29 @@ beforeAll(() => {
     >>;
     const syncBootstrapOperatorContractIsUnified:
       SyncBootstrapOperatorContractIsUnified = true;
+    const syncCallbackPersistenceIsFocused:
+      SyncCallbackPersistenceIsFocused = true;
     if (!syncBootstrapOperatorContractIsUnified) {
       throw new Error('Bootstrap operator contract is not unified');
+    }
+    if (!syncCallbackPersistenceIsFocused) {
+      throw new Error('Sync callback persistence is not focused');
     }
     const syncPersistenceLifecycleIsCohesive:
       SyncPersistenceLifecycleIsCohesive = true;
     if (!syncPersistenceLifecycleIsCohesive) {
       throw new Error('Sync lifecycle port is not cohesive');
     }
+    async function processFocusedSyncCallback(
+      persistence: AsyncSyncPersistenceConnection,
+    ): Promise<void> {
+      await persistence.sync.getLatestBootstrapRun('orders-to-fulfillment');
+      // @ts-expect-error Sync callbacks do not own APP Persistence close.
+      persistence.close();
+      // @ts-expect-error Sync callbacks do not own TAR Persistence.
+      persistence.tar();
+    }
+    void processFocusedSyncCallback;
     const operatorValue = requireSyncBootstrapOperatorResult(
       await operator.execute(command),
     );
