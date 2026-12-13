@@ -20,6 +20,9 @@ import {
 import {
   engineSyncStableJson,
 } from './engine-sync-stable-json.js';
+import type {
+  SyncPollingStorageSnapshot,
+} from './sync-storage-capabilities.js';
 
 export interface EngineSyncReconciliationHandoffRun {
   readonly phase: string;
@@ -28,19 +31,10 @@ export interface EngineSyncReconciliationHandoffRun {
   readonly completedAt: string | null;
 }
 
-export interface EngineSyncReconciliationHandoffPollingRun {
-  readonly id: string;
-  readonly status: string;
-  readonly record_count: number;
-  readonly sync_run_id: string | null;
-  readonly system_id: string;
-  readonly entity_id: string;
-}
-
 export interface EngineSyncReconciliationHandoffSnapshot {
   readonly run: EngineSyncReconciliationHandoffRun | undefined;
   readonly currentPollingRunId: string | undefined;
-  readonly polling: EngineSyncReconciliationHandoffPollingRun | undefined;
+  readonly polling: SyncPollingStorageSnapshot | undefined;
   readonly pollingEvidence: readonly EnginePollingEvidenceRecord[];
 }
 
@@ -159,10 +153,10 @@ export function planEngineSyncReconciliationHandoff(
   if (
     snapshot.currentPollingRunId !== input.pollingRunId ||
     snapshot.polling === undefined ||
-    snapshot.polling.id !== input.pollingRunId ||
-    snapshot.polling.sync_run_id !== input.syncRunId ||
-    snapshot.polling.system_id !== input.sourceSystemId ||
-    snapshot.polling.entity_id !== input.entityId ||
+    snapshot.polling.pollingRunId !== input.pollingRunId ||
+    snapshot.polling.syncRunId !== input.syncRunId ||
+    snapshot.polling.systemId !== input.sourceSystemId ||
+    snapshot.polling.entityId !== input.entityId ||
     snapshot.polling.status !== 'SUCCESS'
   ) {
     throw new SyncPersistenceCommandError(
@@ -176,7 +170,7 @@ export function planEngineSyncReconciliationHandoff(
     systemId: input.sourceSystemId,
     entityId: input.entityId,
     syncRunId: input.syncRunId,
-    recordCount: snapshot.polling.record_count,
+    recordCount: snapshot.polling.recordCount,
     persisted: snapshot.pollingEvidence,
   });
   const pollingRevision =
@@ -487,7 +481,7 @@ export function planEngineSyncReconciliationHandoffFailure(input: {
     pollingRunId:
       input.error instanceof SyncPersistenceCommandError &&
       input.error.code === 'CORRUPT_STATE' &&
-      input.snapshot.polling.id === input.command.pollingRunId
+      input.snapshot.polling.pollingRunId === input.command.pollingRunId
         ? input.command.pollingRunId
         : undefined,
   };

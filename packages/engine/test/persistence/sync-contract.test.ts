@@ -265,6 +265,109 @@ describe.each(databaseCases)(
         }
       });
 
+    it('publishes normalized Poll Run history and preserves alias mappings',
+      async () => {
+        const persistence = await openTestAppPersistence(testCase);
+        const suffix = randomUUID();
+        const sourceSystemId = `poll-history-source-${suffix}`;
+        const entityId = `poll-history-entity-${suffix}`;
+        const syncRunId = `poll-history-run-${suffix}`;
+        const pollingRunId = `poll-history-poll-${suffix}`;
+        try {
+          await persistence.execute(`
+            INSERT INTO systems (id, name, type)
+            VALUES (?, ?, 'api')
+          `, [sourceSystemId, sourceSystemId]);
+          await persistence.execute(`
+            INSERT INTO entities (id, name, zod_schema)
+            VALUES (?, ?, '{}')
+          `, [entityId, entityId]);
+          await persistence.execute(`
+            INSERT INTO mappings (
+              id, entity_id, system_id, internal_id, external_id, state
+            ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
+          `, [
+            `mapping-${suffix}`,
+            entityId,
+            sourceSystemId,
+            `internal-${suffix}`,
+            `legacy-${suffix}`,
+          ]);
+
+          await expect(persistence.sync.acquirePolling({
+            pollingRunId,
+            system: {
+              id: sourceSystemId,
+              name: sourceSystemId,
+              connectionType: 'api',
+            },
+            entity: { id: entityId, name: entityId, schema: {} },
+            syncRunId,
+            failureName: 'Poll history failed',
+            emptySnapshotMessage: 'Poll history was empty',
+            loadRecords: async () => [{
+              id: `log-${suffix}`,
+              externalId: `current-${suffix}`,
+              identifier: null,
+              mappingExternalIdAliases: [`legacy-${suffix}`],
+              identityProjection: { id: `current-${suffix}` },
+              transferProjection: { active: true },
+              sourceRepresentation: { id: `current-${suffix}` },
+              observationMetadata: { sourceVersion: 7 },
+            }],
+          })).resolves.toMatchObject({
+            occurrenceId: pollingRunId,
+            recordCount: 1,
+            state: 'SUCCESS',
+          });
+
+          await expect(Promise.resolve(
+            persistence.sync.listLatestSyncLogs(sourceSystemId, entityId),
+          )).resolves.toEqual([{
+            id: `log-${suffix}`,
+            system_id: sourceSystemId,
+            external_id: `current-${suffix}`,
+            identifier: null,
+            payload: JSON.stringify({ id: `current-${suffix}` }),
+            transfer_projection: JSON.stringify({ active: true }),
+            observation_metadata:
+              JSON.stringify({ sourceVersion: 7 }),
+            polling_run_id: pollingRunId,
+          }]);
+          const mapping = await persistence.execute<{ state: string }>(`
+            SELECT state
+            FROM mappings
+            WHERE entity_id = ? AND external_id = ?
+          `, [entityId, `legacy-${suffix}`]);
+          expect(mapping.rows).toEqual([{ state: 'MAPPED' }]);
+        } finally {
+          try {
+            await persistence.execute(
+              'DELETE FROM sync_logs WHERE polling_run_id = ?',
+              [pollingRunId],
+            );
+            await persistence.execute(
+              'DELETE FROM polling_runs WHERE id = ?',
+              [pollingRunId],
+            );
+            await persistence.execute(
+              'DELETE FROM mappings WHERE entity_id = ?',
+              [entityId],
+            );
+            await persistence.execute(
+              'DELETE FROM entities WHERE id = ?',
+              [entityId],
+            );
+            await persistence.execute(
+              'DELETE FROM systems WHERE id = ?',
+              [sourceSystemId],
+            );
+          } finally {
+            await closePersistenceForCase(persistence, testCase);
+          }
+        }
+      });
+
     it('persists schedules and Bootstrap admission under read-only inspection',
       async () => {
         const persistence = await openTestAppPersistence(testCase);

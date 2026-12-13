@@ -204,7 +204,7 @@ import {
 import {
   acquireEnginePolling,
   assertEnginePersistedPollingEvidence,
-  assertEnginePollingEvidence,
+  type EnginePollingEvidenceRecord,
 } from './engine-sync-polling-transition.js';
 import {
   getSelectedSyncStorageCapabilities,
@@ -218,6 +218,9 @@ import {
   syncStorageMutationOutcome,
   syncStorageSnapshot,
   type SyncStorageCapabilities,
+  type SyncPollingEvidenceStorageSnapshot,
+  type SyncPollingStorageSnapshot,
+  type SyncReconciliationStorageSnapshot,
 } from './sync-storage-capabilities.js';
 import {
   engineSyncReconciliationPollingEvidenceRevision,
@@ -666,7 +669,10 @@ interface SyncPersistenceStorage {
     syncRunId: string,
     records: readonly PollingRecord[],
     options?: { preserveMappings?: boolean },
-  ): string;
+  ): {
+    readonly pollingRunId: string;
+    readonly evidence: readonly EnginePollingEvidenceRecord[];
+  };
   failPollingRun(pollingRunId: string, message: string): void;
   beginReconciliationRun(
     runId: string,
@@ -1275,25 +1281,17 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public getReconciliationContributionEvidence(
     reconciliationRunId: string,
   ): ReconciliationContributionEvidence {
-    const row = this.#database.prepare(`
-      SELECT
-        status,
-        matched_count,
-        unmapped_count,
-        pending_manual_review_count,
-        policy_satisfied
-      FROM reconciliation_runs
-      WHERE id = ?
-    `).get(reconciliationRunId) as {
-      status: string;
-      matched_count: number;
-      unmapped_count: number;
-      pending_manual_review_count: number;
-      policy_satisfied: number | null;
-    } | undefined;
+    const loaded = getSelectedSyncStorageCapabilities(this.#persistence)
+      .pollingReconciliation.loadReconciliation({ reconciliationRunId });
+    if (loaded instanceof Promise) {
+      throw new Error(
+        'Synchronous SQLite Reconciliation storage returned a Promise',
+      );
+    }
     if (
-      row === undefined ||
-      (row.status !== 'SUCCESS' && row.status !== 'PARTIAL')
+      loaded.kind === 'MISSING' ||
+      (loaded.value.status !== 'SUCCESS' &&
+        loaded.value.status !== 'PARTIAL')
     ) {
       throw new SyncPersistenceCommandError(
         'CORRUPT_STATE',
@@ -1302,41 +1300,50 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     }
     return {
       reconciliationRunId,
-      state: row.status,
-      matchedCount: row.matched_count,
-      unmappedCount: row.unmapped_count,
-      pendingManualReviewCount: row.pending_manual_review_count,
-      policySatisfied: Boolean(row.policy_satisfied),
+      state: loaded.value.status,
+      matchedCount: loaded.value.matchedCount,
+      unmappedCount: loaded.value.unmappedCount,
+      pendingManualReviewCount: loaded.value.pendingManualReviewCount,
+      policySatisfied: loaded.value.policySatisfied,
     };
   }
 
   public async acquirePolling(
     input: AcquirePollingInput,
   ): Promise<SyncPersistencePollingResult> {
+    const storage = getSelectedSyncStorageCapabilities(this.#persistence)
+      .pollingReconciliation;
     return acquireEnginePolling(input, {
-      getCompletedPollingRun: (systemId, entityId, syncRunId) =>
-        this.getCompletedPollingRun(systemId, entityId, syncRunId),
-      listPollingEvidence: (pollingRunId) => this.#database.prepare(`
-        SELECT
-          id, system_id, entity_id, external_id, sync_run_id, polling_run_id
-        FROM sync_logs
-        WHERE polling_run_id = ?
-      `).all(pollingRunId) as Array<{
-        id: string;
-        system_id: string;
-        entity_id: string;
-        external_id: string;
-        sync_run_id: string;
-        polling_run_id: string;
-      }>,
-      ensurePollingEntities: (system, entity) =>
-        this.ensurePollingEntities(system, entity),
-      beginPollingRun: (pollingRunId, systemId, entityId) =>
-        this.#persistence.beginPollingRun(
-          pollingRunId,
+      getCompletedPollingRun: (systemId, entityId, syncRunId) => {
+        const completed = storage.loadCompleted({
           systemId,
           entityId,
-        ),
+          syncRunId,
+        });
+        if (completed instanceof Promise) {
+          throw new Error('Synchronous Polling storage returned a Promise');
+        }
+        return completed.kind === 'FOUND' ? completed.value : undefined;
+      },
+      listPollingEvidence: (pollingRunId) => {
+        const evidence = storage.listEvidence({ pollingRunId });
+        if (evidence instanceof Promise) {
+          throw new Error('Synchronous Polling storage returned a Promise');
+        }
+        return evidence;
+      },
+      ensurePollingEntities: (system, entity) => {
+        const ensured = storage.ensureEntities({ system, entity });
+        if (ensured instanceof Promise) {
+          throw new Error('Synchronous Polling storage returned a Promise');
+        }
+      },
+      beginPollingRun: (pollingRunId, systemId, entityId) => {
+        const begun = storage.begin({ pollingRunId, systemId, entityId });
+        if (begun instanceof Promise) {
+          throw new Error('Synchronous Polling storage returned a Promise');
+        }
+      },
       completePollingRun: (
         pollingRunId,
         systemId,
@@ -1344,16 +1351,33 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         syncRunId,
         records,
         options,
-      ) => this.#persistence.completePollingRun(
-        pollingRunId,
-        systemId,
-        entityId,
-        syncRunId,
-        records,
-        options,
-      ),
-      failPollingRun: (pollingRunId, message) =>
-        this.#persistence.failPollingRun(pollingRunId, message),
+        verifyPublication,
+      ) => {
+        return this.#database.transaction(() => {
+          const published = storage.publish({
+            pollingRunId,
+            systemId,
+            entityId,
+            syncRunId,
+            records,
+            ...(options === undefined ? {} : options),
+          });
+          if (published instanceof Promise) {
+            throw new Error('Synchronous Polling storage returned a Promise');
+          }
+          verifyPublication?.(published);
+          return published;
+        })();
+      },
+      failPollingRun: (pollingRunId, message) => {
+        const failed = storage.fail({
+          pollingRunId,
+          errorMessage: message,
+        });
+        if (failed instanceof Promise) {
+          throw new Error('Synchronous Polling storage returned a Promise');
+        }
+      },
       pollingResult: (kind, pollingRunId) =>
         this.pollingResult(kind, pollingRunId),
     });
@@ -1380,25 +1404,36 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     entityId: string,
     syncRunId: string,
   ): { pollingRunId: string; recordCount: number } | undefined {
-    return this.#persistence.getCompletedPollingRun(
-      systemId,
-      entityId,
-      syncRunId,
-    );
+    const loaded = getSelectedSyncStorageCapabilities(this.#persistence)
+      .pollingReconciliation.loadCompleted({ systemId, entityId, syncRunId });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous Polling storage returned a Promise');
+    }
+    return loaded.kind === 'FOUND' ? loaded.value : undefined;
   }
 
   public getLatestCompletePollingRunId(
     systemId: string,
     entityId: string,
   ): string | undefined {
-    return this.#persistence.getLatestCompletePollingRunId(systemId, entityId);
+    const loaded = getSelectedSyncStorageCapabilities(this.#persistence)
+      .pollingReconciliation.loadLatestComplete({ systemId, entityId });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous Polling storage returned a Promise');
+    }
+    return loaded.kind === 'FOUND' ? loaded.value.pollingRunId : undefined;
   }
 
   public listLatestSyncLogs(
     systemId: string,
     entityId: string,
   ): PersistedSyncLog[] {
-    return this.#persistence.listLatestSyncLogs(systemId, entityId);
+    const logs = getSelectedSyncStorageCapabilities(this.#persistence)
+      .pollingReconciliation.listLatestLogs({ systemId, entityId });
+    if (logs instanceof Promise) {
+      throw new Error('Synchronous Polling storage returned a Promise');
+    }
+    return [...logs];
   }
 
   public listSyncLogsForPollingRun(
@@ -1406,11 +1441,16 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     systemId: string,
     entityId: string,
   ): PersistedSyncLog[] {
-    return this.#persistence.listSyncLogsForPollingRun(
-      pollingRunId,
-      systemId,
-      entityId,
-    );
+    const logs = getSelectedSyncStorageCapabilities(this.#persistence)
+      .pollingReconciliation.listLogs({
+        pollingRunId,
+        systemId,
+        entityId,
+      });
+    if (logs instanceof Promise) {
+      throw new Error('Synchronous Polling storage returned a Promise');
+    }
+    return [...logs];
   }
 
   public findReconciliationIdentity(
@@ -1733,18 +1773,25 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           apply(this.reconciliationHandoffSnapshot(input), {
           advanceSyncProcess: (advance) =>
             this.#execute({ kind: 'SET_SYNC_PROCESS_PHASE', ...advance }),
-          beginReconciliation: (begin) =>
-            this.#persistence.beginReconciliationRun(
-              begin.reconciliationRunId,
-              begin.sourceSystemId,
-              begin.targetSystemId,
-              begin.entityId,
-            ),
-          completeReconciliation: (complete) =>
-            this.#persistence.completeReconciliationRun(
-              complete.reconciliationRunId,
-              complete.result,
-            ),
+          beginReconciliation: (begin) => {
+            const begun = getSelectedSyncStorageCapabilities(this.#persistence)
+              .pollingReconciliation.beginReconciliation(begin);
+            if (begun instanceof Promise) {
+              throw new Error(
+                'Synchronous Reconciliation storage returned a Promise',
+              );
+            }
+          },
+          completeReconciliation: (complete) => {
+            const completed =
+              getSelectedSyncStorageCapabilities(this.#persistence)
+                .pollingReconciliation.completeReconciliation(complete);
+            if (completed instanceof Promise) {
+              throw new Error(
+                'Synchronous Reconciliation storage returned a Promise',
+              );
+            }
+          },
           reconciliationEvidence: (reconciliationRunId) =>
             this.getReconciliationContributionEvidence(reconciliationRunId),
           pollingEvidenceRevision: () =>
@@ -1754,22 +1801,31 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           }))(),
         recordFailure: (failure) => {
           this.#database.transaction(() => {
+            const storage = getSelectedSyncStorageCapabilities(this.#persistence)
+              .pollingReconciliation;
             if (failure.pollingRunId !== undefined) {
-              this.#persistence.failPollingRun(
-                failure.pollingRunId,
-                failure.message,
+              const failed = storage.fail({
+                pollingRunId: failure.pollingRunId,
+                errorMessage: failure.message,
+              });
+              if (failed instanceof Promise) {
+                throw new Error(
+                  'Synchronous Polling storage returned a Promise',
+                );
+              }
+            }
+            const failed = storage.failReconciliation({
+              reconciliationRunId: input.reconciliationRunId,
+              sourceSystemId: input.sourceSystemId,
+              targetSystemId: input.targetSystemId,
+              entityId: input.entityId,
+              message: failure.message,
+            });
+            if (failed instanceof Promise) {
+              throw new Error(
+                'Synchronous Reconciliation storage returned a Promise',
               );
             }
-            this.#persistence.beginReconciliationRun(
-              input.reconciliationRunId,
-              input.sourceSystemId,
-              input.targetSystemId,
-              input.entityId,
-            );
-            this.#persistence.failReconciliationRun(
-              input.reconciliationRunId,
-              failure.message,
-            );
           })();
         },
       });
@@ -1781,60 +1837,23 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   private reconciliationHandoffSnapshot(
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
   ): EngineSyncReconciliationHandoffSnapshot {
-    const loaded = getSelectedSyncStorageCapabilities(this.#persistence)
-      .syncOccurrence.load({ syncRunId: input.syncRunId });
+    const capabilities = getSelectedSyncStorageCapabilities(this.#persistence);
+    const loaded = capabilities.syncOccurrence.load({
+      syncRunId: input.syncRunId,
+    });
     if (loaded instanceof Promise) {
       throw new Error('Synchronous occurrence storage returned a Promise');
     }
     const run = loaded.kind === 'FOUND' ? loaded.value : undefined;
-    const polling = this.#database.prepare(`
-      SELECT id, status, record_count, sync_run_id, system_id, entity_id
-      FROM polling_runs
-      WHERE id = ?
-        AND sync_run_id = ?
-        AND system_id = ?
-        AND entity_id = ?
-    `).get(
-      input.pollingRunId,
-      input.syncRunId,
-      input.sourceSystemId,
-      input.entityId,
-    ) as
-      | {
-          id: string;
-          status: string;
-          record_count: number;
-          sync_run_id: string | null;
-          system_id: string;
-          entity_id: string;
-        }
-      | undefined;
-    const current = this.#database.prepare(`
-      SELECT id
-      FROM polling_runs
-      WHERE sync_run_id = ?
-        AND system_id = ?
-        AND entity_id = ?
-      ORDER BY started_at DESC, rowid DESC
-      LIMIT 1
-    `).get(
-      input.syncRunId,
-      input.sourceSystemId,
-      input.entityId,
-    ) as { id: string } | undefined;
-    const persisted = this.#database.prepare(`
-      SELECT
-        id, system_id, entity_id, external_id, sync_run_id, polling_run_id
-      FROM sync_logs
-      WHERE polling_run_id = ?
-    `).all(input.pollingRunId) as Array<{
-      id: string;
-      system_id: string;
-      entity_id: string;
-      external_id: string;
-      sync_run_id: string;
-      polling_run_id: string;
-    }>;
+    const handoff = capabilities.pollingReconciliation.loadHandoff({
+      pollingRunId: input.pollingRunId,
+      syncRunId: input.syncRunId,
+      systemId: input.sourceSystemId,
+      entityId: input.entityId,
+    });
+    if (handoff instanceof Promise) {
+      throw new Error('Synchronous Reconciliation storage returned a Promise');
+    }
     return {
       run: run === undefined
         ? undefined
@@ -1844,9 +1863,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             leaseExpiresAt: run.leaseExpiresAt,
             completedAt: run.completedAt,
           },
-      currentPollingRunId: current?.id,
-      polling,
-      pollingEvidence: persisted,
+      currentPollingRunId: handoff.currentPollingRunId,
+      polling: handoff.polling,
+      pollingEvidence: handoff.evidence,
     };
   }
 
@@ -2477,17 +2496,24 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           latestBootstrapRunId: () =>
             this.#persistence.getLatestSyncBootstrapRun(command.processName)
               ?.id,
-          pollingCompletedAt: () =>
-            (this.#database.prepare(`
-              SELECT completed_at
-              FROM polling_runs
-              WHERE id IN (?, ?)
-                AND status = 'SUCCESS'
-            `).all(
-              command.expectedSourcePollingRunId,
-              command.expectedTargetPollingRunId,
-            ) as Array<{ completed_at: string }>).map(({ completed_at }) =>
-              parseSqlTimestamp(completed_at)),
+          pollingCompletedAt: () => [
+            command.expectedSourcePollingRunId,
+            command.expectedTargetPollingRunId,
+          ].map((pollingRunId) => {
+            const loaded = getSelectedSyncStorageCapabilities(
+              this.#persistence,
+            ).pollingReconciliation.load({ pollingRunId });
+            if (loaded instanceof Promise) {
+              throw new Error(
+                'Synchronous Polling storage returned a Promise',
+              );
+            }
+            return loaded.kind === 'MISSING' ||
+                loaded.value.status !== 'SUCCESS' ||
+                loaded.value.completedAt === null
+              ? null
+              : new Date(loaded.value.completedAt);
+          }),
           activationPlan: () =>
             this.#persistence.getSyncBootstrapActivationPlan(
               command.bootstrapRunId,
@@ -2745,116 +2771,117 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       })();
     }
     if (command.kind === 'BEGIN_RECONCILIATION') {
-      const polling = command.pollingRunId === undefined
-        ? this.#database.prepare(`
-            SELECT id, status, record_count, sync_run_id
-            FROM polling_runs
-            WHERE system_id = ?
-              AND entity_id = ?
-            ORDER BY started_at DESC, rowid DESC
-            LIMIT 1
-          `).get(command.sourceSystemId, command.entityId) as
-            | {
-                id: string;
-                status: string;
-                record_count: number;
-                sync_run_id: string | null;
-              }
-            | undefined
-        : this.#database.prepare(`
-            SELECT id, status, record_count, sync_run_id
-            FROM polling_runs
-            WHERE id = ?
-              AND sync_run_id = ?
-              AND system_id = ?
-              AND entity_id = ?
-          `).get(
-            command.pollingRunId,
-            command.syncRunId,
-            command.sourceSystemId,
-            command.entityId,
-          ) as {
-            id: string;
-            status: string;
-            record_count: number;
-            sync_run_id: string | null;
-          } | undefined;
+      const storage = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).pollingReconciliation;
+      const prerequisite = storage.loadPrerequisite({
+        ...(command.pollingRunId === undefined
+          ? {}
+          : { pollingRunId: command.pollingRunId }),
+        ...(command.syncRunId === undefined
+          ? {}
+          : { syncRunId: command.syncRunId }),
+        systemId: command.sourceSystemId,
+        entityId: command.entityId,
+      });
+      if (prerequisite instanceof Promise) {
+        throw new Error(
+          'Synchronous Reconciliation storage returned a Promise',
+        );
+      }
+      const polling = prerequisite.kind === 'FOUND'
+        ? prerequisite.value.polling
+        : undefined;
       let pollingComplete = polling?.status === 'SUCCESS';
-      if (pollingComplete && polling !== undefined) {
+      if (pollingComplete && prerequisite.kind === 'FOUND') {
         try {
-          const persisted = this.#database.prepare(`
-            SELECT
-              id, system_id, entity_id, external_id, sync_run_id,
-              polling_run_id
-            FROM sync_logs
-            WHERE polling_run_id = ?
-          `).all(polling.id) as Array<{
-            id: string;
-            system_id: string;
-            entity_id: string;
-            external_id: string;
-            sync_run_id: string;
-            polling_run_id: string;
-          }>;
           assertEnginePersistedPollingEvidence({
-            pollingRunId: polling.id,
+            pollingRunId: polling!.pollingRunId,
             systemId: command.sourceSystemId,
             entityId: command.entityId,
-            syncRunId: polling.sync_run_id ?? '',
-            recordCount: polling.record_count,
-            persisted,
+            syncRunId: polling!.syncRunId ?? '',
+            recordCount: polling!.recordCount,
+            persisted: prerequisite.value.evidence,
           });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          this.#persistence.failPollingRun(polling.id, message);
+          const failed = storage.fail({
+            pollingRunId: polling!.pollingRunId,
+            errorMessage: message,
+          });
+          if (failed instanceof Promise) {
+            throw new Error(
+              'Synchronous Polling storage returned a Promise',
+              { cause: error },
+            );
+          }
           pollingComplete = false;
         }
       }
       if (!pollingComplete) {
         const message = 'Reconciliation requires a complete source snapshot';
         this.#database.transaction(() => {
-          this.#persistence.beginReconciliationRun(
-            command.reconciliationRunId,
-            command.sourceSystemId,
-            command.targetSystemId,
-            command.entityId,
-          );
-          this.#persistence.failReconciliationRun(
-            command.reconciliationRunId,
+          const failed = storage.failReconciliation({
+            reconciliationRunId: command.reconciliationRunId,
+            sourceSystemId: command.sourceSystemId,
+            targetSystemId: command.targetSystemId,
+            entityId: command.entityId,
             message,
-          );
+          });
+          if (failed instanceof Promise) {
+            throw new Error(
+              'Synchronous Reconciliation storage returned a Promise',
+            );
+          }
         })();
         throw new SyncPersistenceCommandError(
           'INVALID_PHASE',
           `${message} for run ${command.reconciliationRunId}`,
         );
       }
-      this.#persistence.beginReconciliationRun(
-        command.reconciliationRunId,
-        command.sourceSystemId,
-        command.targetSystemId,
-        command.entityId,
-      );
+      const begun = storage.beginReconciliation({
+        reconciliationRunId: command.reconciliationRunId,
+        sourceSystemId: command.sourceSystemId,
+        targetSystemId: command.targetSystemId,
+        entityId: command.entityId,
+      });
+      if (begun instanceof Promise) {
+        throw new Error(
+          'Synchronous Reconciliation storage returned a Promise',
+        );
+      }
       return this.reconciliationResult(
         command.kind,
         command.reconciliationRunId,
       );
     }
     if (command.kind === 'COMPLETE_RECONCILIATION') {
-      this.#persistence.completeReconciliationRun(
-        command.reconciliationRunId,
-        command.result,
-      );
+      const completed = getSelectedSyncStorageCapabilities(this.#persistence)
+        .pollingReconciliation.completeReconciliation({
+          reconciliationRunId: command.reconciliationRunId,
+          result: command.result,
+        });
+      if (completed instanceof Promise) {
+        throw new Error(
+          'Synchronous Reconciliation storage returned a Promise',
+        );
+      }
       return this.reconciliationResult(
         command.kind,
         command.reconciliationRunId,
       );
     }
     if (command.kind === 'FAIL_RECONCILIATION') {
-      this.#persistence.failReconciliationRun(
-        command.reconciliationRunId,
-        command.message,
-      );
+      const failed = getSelectedSyncStorageCapabilities(this.#persistence)
+        .pollingReconciliation.failReconciliation({
+          reconciliationRunId: command.reconciliationRunId,
+          message: command.message,
+        });
+      if (failed instanceof Promise) {
+        throw new Error(
+          'Synchronous Reconciliation storage returned a Promise',
+        );
+      }
       return this.reconciliationResult(
         command.kind,
         command.reconciliationRunId,
@@ -2881,44 +2908,39 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       });
       const completedPolling = command.phase === 'RECONCILING' &&
         command.pollingRunId !== undefined
-        ? this.#database.prepare(`
-          SELECT id
-          FROM polling_runs
-          WHERE id = ?
-            AND sync_run_id = ?
-            AND status = 'SUCCESS'
-          LIMIT 1
-        `).get(command.pollingRunId, command.syncRunId)
-        : undefined;
+        ? getSelectedSyncStorageCapabilities(
+            this.#persistence,
+          ).pollingReconciliation.isCompleteForPhase({
+            pollingRunId: command.pollingRunId,
+            syncRunId: command.syncRunId,
+          })
+        : false;
+      if (completedPolling instanceof Promise) {
+        throw new Error('Synchronous Polling storage returned a Promise');
+      }
       const completedReconciliation =
         command.phase === 'ACTIONS_READY' &&
         command.pollingRunId !== undefined &&
         command.reconciliationRunId !== undefined
-          ? this.#database.prepare(`
-                SELECT reconciliation.id
-                FROM reconciliation_runs AS reconciliation
-                INNER JOIN polling_runs AS polling
-                  ON polling.id = ?
-                 AND polling.sync_run_id = ?
-                 AND polling.status = 'SUCCESS'
-                WHERE reconciliation.id = ?
-                  AND reconciliation.source_system_id = polling.system_id
-                  AND reconciliation.entity_id = polling.entity_id
-                  AND reconciliation.status IN ('SUCCESS', 'PARTIAL')
-                  AND reconciliation.completed_at >= polling.completed_at
-                LIMIT 1
-              `).get(
-                command.pollingRunId,
-                command.syncRunId,
-                command.reconciliationRunId,
-              )
-          : undefined;
+          ? getSelectedSyncStorageCapabilities(
+              this.#persistence,
+            ).pollingReconciliation.isReconciliationCompleteForPhase({
+              pollingRunId: command.pollingRunId,
+              syncRunId: command.syncRunId,
+              reconciliationRunId: command.reconciliationRunId,
+            })
+          : false;
+      if (completedReconciliation instanceof Promise) {
+        throw new Error(
+          'Synchronous Reconciliation storage returned a Promise',
+        );
+      }
       assertEngineSyncOccurrenceTransition({
         syncRunId: command.syncRunId,
         currentPhase: activeRun.phase,
         requestedPhase: command.phase,
-        pollingComplete: completedPolling !== undefined,
-        reconciliationComplete: completedReconciliation !== undefined,
+        pollingComplete: completedPolling,
+        reconciliationComplete: completedReconciliation,
       });
       const claimed = storage.claimPhase({
         syncRunId: command.syncRunId,
@@ -3167,7 +3189,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (command.kind === 'MARK_SYNC_LOGS_STATE') {
-      this.#persistence.markSyncLogsState(command.logs, command.state);
+      const marked = getSelectedSyncStorageCapabilities(this.#persistence)
+        .pollingReconciliation.markLogsState({
+          logs: command.logs,
+          state: command.state,
+        });
+      if (marked instanceof Promise) {
+        throw new Error('Synchronous Reconciliation storage returned a Promise');
+      }
       return this.genericResult(
         command.kind,
         'SYNC_LOG',
@@ -3241,20 +3270,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     kind: InternalSyncPersistenceLifecycleCommand['kind'],
     pollingRunId: string,
   ): SyncPersistencePollingResult {
-    const row = this.#database.prepare(`
-      SELECT id, status, completed_at, record_count, error_message
-      FROM polling_runs
-      WHERE id = ?
-    `).get(pollingRunId) as
-      | {
-          id: string;
-          status: string;
-          completed_at: string | null;
-          record_count: number;
-          error_message: string | null;
-        }
-      | undefined;
-    if (row === undefined) {
+    const loaded = getSelectedSyncStorageCapabilities(this.#persistence)
+      .pollingReconciliation.load({ pollingRunId });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous Polling storage returned a Promise');
+    }
+    if (loaded.kind === 'MISSING') {
       throw new SyncPersistenceCommandError(
         'CORRUPT_STATE',
         `Polling run ${pollingRunId} was not found after command ${kind}`,
@@ -3263,11 +3284,11 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     return {
       kind,
       occurrenceType: 'POLLING_RUN',
-      occurrenceId: row.id,
-      state: row.status,
-      recordCount: row.record_count,
+      occurrenceId: loaded.value.pollingRunId,
+      state: loaded.value.status,
+      recordCount: loaded.value.recordCount,
       revision: createHash('sha256')
-        .update(JSON.stringify(row))
+        .update(JSON.stringify(loaded.value))
         .digest('hex'),
     };
   }
@@ -3276,24 +3297,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     kind: InternalSyncPersistenceLifecycleCommand['kind'],
     reconciliationRunId: string,
   ): SyncPersistenceOccurrenceResult {
-    const row = this.#database.prepare(`
-      SELECT id, status, completed_at, matched_count, unmapped_count,
-             pending_manual_review_count, policy_satisfied, status_message
-      FROM reconciliation_runs
-      WHERE id = ?
-    `).get(reconciliationRunId) as
-      | {
-          id: string;
-          status: string;
-          completed_at: string | null;
-          matched_count: number;
-          unmapped_count: number;
-          pending_manual_review_count: number;
-          policy_satisfied: number | null;
-          status_message: string | null;
-        }
-      | undefined;
-    if (row === undefined) {
+    const loaded = getSelectedSyncStorageCapabilities(this.#persistence)
+      .pollingReconciliation.loadReconciliation({ reconciliationRunId });
+    if (loaded instanceof Promise) {
+      throw new Error(
+        'Synchronous Reconciliation storage returned a Promise',
+      );
+    }
+    if (loaded.kind === 'MISSING') {
       throw new SyncPersistenceCommandError(
         'CORRUPT_STATE',
         `Reconciliation run ${reconciliationRunId} was not found after ` +
@@ -3303,10 +3314,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     return {
       kind,
       occurrenceType: 'RECONCILIATION_RUN',
-      occurrenceId: row.id,
-      state: row.status,
+      occurrenceId: loaded.value.reconciliationRunId,
+      state: loaded.value.status,
       revision: createHash('sha256')
-        .update(JSON.stringify(row))
+        .update(JSON.stringify(loaded.value))
         .digest('hex'),
     };
   }
@@ -4736,24 +4747,115 @@ function createSqliteSyncStorageCapabilities(
         },
         execute: () => {
           const row = persistence.prepare(`
-            SELECT id, status, completed_at, record_count, error_message
+            SELECT id, status, completed_at, record_count, error_message,
+              sync_run_id, system_id, entity_id
             FROM polling_runs
             WHERE id = ?
-          `).get<{
-            id: string;
-            status: string;
-            completed_at: string | null;
-            record_count: number;
-            error_message: string | null;
-          }>(pollingRunId);
-          return syncStorageSnapshot(row === undefined ? undefined : {
-            pollingRunId: row.id,
-            status: row.status,
-            recordCount: normalizeSyncStorageNumber(row.record_count),
-            completedAt: normalizeSyncStorageTimestamp(row.completed_at),
-            errorMessage: row.error_message,
-          });
+          `).get<SqlitePollingStorageRow>(pollingRunId);
+          return syncStorageSnapshot(
+            row === undefined ? undefined : sqlitePollingStorage(row),
+          );
         },
+      }),
+      loadCompleted: ({ systemId, entityId, syncRunId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'pollingReconciliation',
+            name: 'loadCompleted',
+          },
+          execute: () => syncStorageSnapshot(
+            persistence.getCompletedPollingRun(
+              systemId,
+              entityId,
+              syncRunId,
+            ),
+          ),
+        }),
+      loadLatestComplete: ({ systemId, entityId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'pollingReconciliation',
+            name: 'loadLatestComplete',
+          },
+          execute: () => {
+            const pollingRunId =
+              persistence.getLatestCompletePollingRunId(systemId, entityId);
+            return syncStorageSnapshot(
+              pollingRunId === undefined ? undefined : { pollingRunId },
+            );
+          },
+        }),
+      listEvidence: ({ pollingRunId }) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'pollingReconciliation',
+          name: 'listEvidence',
+        },
+        execute: () => sqlitePollingEvidence(persistence, pollingRunId),
+      }),
+      listLatestLogs: ({ systemId, entityId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'pollingReconciliation',
+            name: 'listLatestLogs',
+          },
+          execute: () =>
+            persistence.listLatestSyncLogs(systemId, entityId),
+        }),
+      listLogs: ({ pollingRunId, systemId, entityId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'pollingReconciliation',
+            name: 'listLogs',
+          },
+          execute: () => persistence.listSyncLogsForPollingRun(
+            pollingRunId,
+            systemId,
+            entityId,
+          ),
+        }),
+      ensureEntities: ({ system, entity }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'pollingReconciliation',
+            name: 'ensureEntities',
+          },
+          execute: () => {
+            persistence.ensurePollingEntities(system, entity);
+          },
+        }),
+      begin: ({ pollingRunId, systemId, entityId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'pollingReconciliation',
+            name: 'begin',
+          },
+          execute: () => {
+            persistence.beginPollingRun(pollingRunId, systemId, entityId);
+          },
+        }),
+      publish: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'pollingReconciliation',
+          name: 'publish',
+        },
+        execute: () => persistence.completePollingRun(
+          effect.pollingRunId,
+          effect.systemId,
+          effect.entityId,
+          effect.syncRunId,
+          effect.records,
+          effect.preserveMappings === undefined
+            ? undefined
+            : { preserveMappings: effect.preserveMappings },
+        ),
       }),
       fail: (effect) => runSyncStorageOperation({
         operation: {
@@ -4772,6 +4874,227 @@ function createSqliteSyncStorageCapabilities(
           `).run(effect.errorMessage, effect.pollingRunId).changes,
           expectedRows: 1,
         }),
+      }),
+      loadPrerequisite: (input) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'pollingReconciliation',
+          name: 'loadPrerequisite',
+        },
+        execute: () => {
+          const row = input.pollingRunId === undefined
+            ? persistence.prepare(`
+                SELECT id, status, record_count, sync_run_id,
+                  system_id, entity_id, completed_at, error_message
+                FROM polling_runs
+                WHERE system_id = ? AND entity_id = ?
+                ORDER BY started_at DESC, rowid DESC
+                LIMIT 1
+              `).get<SqlitePollingStorageRow>(
+                input.systemId,
+                input.entityId,
+              )
+            : persistence.prepare(`
+                SELECT id, status, record_count, sync_run_id,
+                  system_id, entity_id, completed_at, error_message
+                FROM polling_runs
+                WHERE id = ?
+                  AND sync_run_id = ?
+                  AND system_id = ?
+                  AND entity_id = ?
+              `).get<SqlitePollingStorageRow>(
+                input.pollingRunId,
+                input.syncRunId,
+                input.systemId,
+                input.entityId,
+              );
+          if (row === undefined) return { kind: 'MISSING' } as const;
+          const polling = sqlitePollingStorage(row);
+          return syncStorageSnapshot({
+            polling,
+            evidence: sqlitePollingEvidence(persistence, polling.pollingRunId),
+          });
+        },
+      }),
+      loadHandoff: (input) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'pollingReconciliation',
+          name: 'loadHandoff',
+        },
+        execute: () => {
+          const polling = persistence.prepare(`
+            SELECT id, status, record_count, sync_run_id,
+              system_id, entity_id, completed_at, error_message
+            FROM polling_runs
+            WHERE id = ?
+              AND sync_run_id = ?
+              AND system_id = ?
+              AND entity_id = ?
+          `).get<SqlitePollingStorageRow>(
+            input.pollingRunId,
+            input.syncRunId,
+            input.systemId,
+            input.entityId,
+          );
+          const current = persistence.prepare(`
+            SELECT id
+            FROM polling_runs
+            WHERE sync_run_id = ? AND system_id = ? AND entity_id = ?
+            ORDER BY started_at DESC, rowid DESC
+            LIMIT 1
+          `).get<{ id: string }>(
+            input.syncRunId,
+            input.systemId,
+            input.entityId,
+          );
+          return {
+            polling: polling === undefined
+              ? undefined
+              : sqlitePollingStorage(polling),
+            currentPollingRunId: current?.id,
+            evidence: sqlitePollingEvidence(
+              persistence,
+              input.pollingRunId,
+            ),
+          };
+        },
+      }),
+      isCompleteForPhase: ({ pollingRunId, syncRunId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'pollingReconciliation',
+            name: 'isCompleteForPhase',
+          },
+          execute: () => persistence.prepare(`
+            SELECT 1
+            FROM polling_runs
+            WHERE id = ? AND sync_run_id = ? AND status = 'SUCCESS'
+          `).get(pollingRunId, syncRunId) !== undefined,
+        }),
+      isReconciliationCompleteForPhase: (input) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'pollingReconciliation',
+            name: 'isReconciliationCompleteForPhase',
+          },
+          execute: () => persistence.prepare(`
+            SELECT reconciliation.id
+            FROM reconciliation_runs AS reconciliation
+            INNER JOIN polling_runs AS polling
+              ON polling.id = ?
+             AND polling.sync_run_id = ?
+             AND polling.status = 'SUCCESS'
+            WHERE reconciliation.id = ?
+              AND reconciliation.source_system_id = polling.system_id
+              AND reconciliation.entity_id = polling.entity_id
+              AND reconciliation.status IN ('SUCCESS', 'PARTIAL')
+              AND reconciliation.completed_at >= polling.completed_at
+          `).get(
+            input.pollingRunId,
+            input.syncRunId,
+            input.reconciliationRunId,
+          ) !== undefined,
+        }),
+      loadReconciliation: ({ reconciliationRunId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'pollingReconciliation',
+            name: 'loadReconciliation',
+          },
+          execute: () => {
+            const row = persistence.prepare(`
+              SELECT status, completed_at, matched_count, unmapped_count,
+                pending_manual_review_count, policy_satisfied, status_message
+              FROM reconciliation_runs
+              WHERE id = ?
+            `).get<SqliteReconciliationStorageRow>(reconciliationRunId);
+            return syncStorageSnapshot(
+              row === undefined
+                ? undefined
+                : sqliteReconciliationStorage(reconciliationRunId, row),
+            );
+          },
+        }),
+      beginReconciliation: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'pollingReconciliation',
+          name: 'beginReconciliation',
+        },
+        execute: () => {
+          persistence.beginReconciliationRun(
+            effect.reconciliationRunId,
+            effect.sourceSystemId,
+            effect.targetSystemId,
+            effect.entityId,
+          );
+        },
+      }),
+      completeReconciliation: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'pollingReconciliation',
+          name: 'completeReconciliation',
+        },
+        execute: () => {
+          persistence.completeReconciliationRun(
+            effect.reconciliationRunId,
+            effect.result,
+          );
+        },
+      }),
+      failReconciliation: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'pollingReconciliation',
+          name: 'failReconciliation',
+        },
+        execute: () => {
+          if (
+            effect.sourceSystemId === undefined ||
+            effect.targetSystemId === undefined ||
+            effect.entityId === undefined
+          ) {
+            persistence.failReconciliationRun(
+              effect.reconciliationRunId,
+              effect.message,
+            );
+            return;
+          }
+          persistence.prepare(`
+            INSERT INTO reconciliation_runs (
+              id, source_system_id, target_system_id, entity_id,
+              status, completed_at, policy_satisfied, status_message
+            ) VALUES (?, ?, ?, ?, 'PARTIAL', CURRENT_TIMESTAMP, 0, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              status = 'PARTIAL',
+              completed_at = CURRENT_TIMESTAMP,
+              policy_satisfied = 0,
+              status_message = excluded.status_message
+          `).run(
+            effect.reconciliationRunId,
+            effect.sourceSystemId,
+            effect.targetSystemId,
+            effect.entityId,
+            effect.message.startsWith('Reconciliation failed:')
+              ? effect.message
+              : `Reconciliation failed: ${effect.message}`,
+          );
+        },
+      }),
+      markLogsState: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'pollingReconciliation',
+          name: 'markLogsState',
+        },
+        execute: () => {
+          persistence.markSyncLogsState(effect.logs, effect.state);
+        },
       }),
     },
     bootstrap: {
@@ -5380,6 +5703,89 @@ interface SqliteOccurrenceStorageRow extends Record<string, unknown> {
   readonly lease_expires_at: string | null;
   readonly completed_at: string | null;
   readonly error_message: string | null;
+}
+
+interface SqlitePollingStorageRow extends Record<string, unknown> {
+  readonly id: string;
+  readonly status: string;
+  readonly record_count: number;
+  readonly completed_at: string | null;
+  readonly error_message: string | null;
+  readonly sync_run_id: string | null;
+  readonly system_id: string;
+  readonly entity_id: string;
+}
+
+interface SqliteReconciliationStorageRow extends Record<string, unknown> {
+  readonly status: string;
+  readonly completed_at: string | null;
+  readonly matched_count: number;
+  readonly unmapped_count: number;
+  readonly pending_manual_review_count: number;
+  readonly policy_satisfied: number | null;
+  readonly status_message: string | null;
+}
+
+function sqlitePollingStorage(
+  row: SqlitePollingStorageRow,
+): SyncPollingStorageSnapshot {
+  return {
+    pollingRunId: row.id,
+    status: row.status,
+    recordCount: normalizeSyncStorageNumber(row.record_count),
+    completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+    errorMessage: row.error_message,
+    syncRunId: row.sync_run_id,
+    systemId: row.system_id,
+    entityId: row.entity_id,
+  };
+}
+
+function sqlitePollingEvidence(
+  persistence: Pick<SqliteAppPersistence, 'prepare'>,
+  pollingRunId: string,
+): readonly SyncPollingEvidenceStorageSnapshot[] {
+  return persistence.prepare(`
+    SELECT
+      id, system_id, entity_id, external_id, sync_run_id, polling_run_id
+    FROM sync_logs
+    WHERE polling_run_id = ?
+  `).all(pollingRunId).map((row) => {
+    const evidence = row as {
+      id: string;
+      system_id: string;
+      entity_id: string;
+      external_id: string;
+      sync_run_id: string;
+      polling_run_id: string;
+    };
+    return {
+      id: evidence.id,
+      systemId: evidence.system_id,
+      entityId: evidence.entity_id,
+      externalId: evidence.external_id,
+      syncRunId: evidence.sync_run_id,
+      pollingRunId: evidence.polling_run_id,
+    };
+  });
+}
+
+function sqliteReconciliationStorage(
+  reconciliationRunId: string,
+  row: SqliteReconciliationStorageRow,
+): SyncReconciliationStorageSnapshot {
+  return {
+    reconciliationRunId,
+    status: row.status,
+    completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+    matchedCount: normalizeSyncStorageNumber(row.matched_count),
+    unmappedCount: normalizeSyncStorageNumber(row.unmapped_count),
+    pendingManualReviewCount: normalizeSyncStorageNumber(
+      row.pending_manual_review_count,
+    ),
+    policySatisfied: normalizeSyncStorageBoolean(row.policy_satisfied),
+    statusMessage: row.status_message,
+  };
 }
 
 function sqliteOccurrenceStorage(
@@ -6538,7 +6944,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     syncRunId: string,
     records: readonly PollingRecord[],
     options?: { preserveMappings?: boolean },
-  ): string {
+  ): {
+    readonly pollingRunId: string;
+    readonly evidence: readonly EnginePollingEvidenceRecord[];
+  } {
     const externalIds = records.map(({ externalId }) => externalId);
     this.requirePollingRun(
       pollingRunId,
@@ -6569,7 +6978,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           DELETE FROM polling_runs
           WHERE id = ?
         `).run(pollingRunId);
-        return completedSnapshot.id;
+        return {
+          pollingRunId: completedSnapshot.id,
+          evidence: sqlitePollingEvidence(this, completedSnapshot.id),
+        };
       }
       const insert = this.database.prepare(`
         INSERT INTO sync_logs (
@@ -6602,27 +7014,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           sourceVersion?.value ?? null,
         );
       }
-      const persistedEvidence = this.database.prepare(`
-        SELECT
-          id, system_id, entity_id, external_id, sync_run_id, polling_run_id
-        FROM sync_logs
-        WHERE polling_run_id = ?
-      `).all(pollingRunId) as Array<{
-        id: string;
-        system_id: string;
-        entity_id: string;
-        external_id: string;
-        sync_run_id: string;
-        polling_run_id: string;
-      }>;
-      assertEnginePollingEvidence({
-        pollingRunId,
-        systemId,
-        entityId,
-        syncRunId,
-        records,
-        persisted: persistedEvidence,
-      });
+      const persistedEvidence = sqlitePollingEvidence(this, pollingRunId);
       const publishedExternalIds = new Set(externalIds);
       const mappingExternalIdAliases = new Set(
         records.flatMap((record) => record.mappingExternalIdAliases),
@@ -6671,7 +7063,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
             sync_run_id = ?, completed_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(records.length, syncRunId, pollingRunId);
-      return pollingRunId;
+      return { pollingRunId, evidence: persistedEvidence };
     })();
   }
 

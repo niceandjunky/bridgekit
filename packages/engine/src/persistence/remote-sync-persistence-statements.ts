@@ -582,12 +582,14 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        WHERE id = ? AND sync_run_id = ? AND status = 'SUCCESS'
        LIMIT 1`,
   selectPollingRunForReconciliation: `SELECT
-               id, status, record_count, sync_run_id, system_id, entity_id
+               id, status, completed_at, error_message, record_count,
+               sync_run_id, system_id, entity_id
            FROM polling_runs
            WHERE id = ? AND sync_run_id = ?
              AND system_id = ? AND entity_id = ?`,
   selectPollingRunForHandoff: `SELECT
-               id, status, record_count, sync_run_id, system_id, entity_id
+               id, status, completed_at, error_message, record_count,
+               sync_run_id, system_id, entity_id
            FROM polling_runs
            WHERE id = ? AND sync_run_id = ?
              AND system_id = ? AND entity_id = ?
@@ -599,10 +601,12 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
            ORDER BY started_at DESC, id DESC
            LIMIT 1
            FOR UPDATE`,
-  selectPollingRunsById: `SELECT id, status, completed_at, record_count, error_message
+  selectPollingRunsById: `SELECT id, status, completed_at, record_count,
+           error_message, sync_run_id, system_id, entity_id
        FROM polling_runs WHERE id = ?`,
   selectLatestPollingStatus: `SELECT
-           id, status, record_count, sync_run_id FROM polling_runs
+           id, status, completed_at, error_message, record_count,
+           sync_run_id, system_id, entity_id FROM polling_runs
            WHERE system_id = ? AND entity_id = ?
            ORDER BY started_at DESC, id DESC LIMIT 1`,
   selectPublishedPollingRunForSync: `SELECT id FROM polling_runs
@@ -611,8 +615,9 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
   selectPollingRunsByIdAndSystemId: `SELECT 1 AS present FROM polling_runs
        WHERE id = ? AND system_id = ? AND entity_id = ?
          AND status = 'RUNNING'`,
-  selectReconciliationRunsById: `SELECT status, matched_count, unmapped_count,
-              pending_manual_review_count, policy_satisfied
+  selectReconciliationRunsById: `SELECT status, completed_at, matched_count,
+              unmapped_count, pending_manual_review_count, policy_satisfied,
+              status_message
        FROM reconciliation_runs WHERE id = ?`,
   selectReconciliationRunsBySyncRunIdAndId: `SELECT reconciliation.id
            FROM reconciliation_runs AS reconciliation
