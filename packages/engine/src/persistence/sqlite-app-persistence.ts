@@ -112,6 +112,7 @@ import type {
   EnableSyncScheduleInput,
   FailSyncRunInput,
   DisableSyncScheduleInput,
+  ClaimSyncScheduleInput,
   LockSyncRunInput,
   RegisterSyncScheduleInput,
   RenewSyncRunLeaseInput,
@@ -133,7 +134,9 @@ import {
   type AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
-import { SyncScheduleService } from '../sync/schedule.js';
+import {
+  LegacySyncSchedulePersistence,
+} from './legacy-sync-schedule.js';
 import type {
   SyncRunClaim,
   SyncScheduleRegistration,
@@ -828,6 +831,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   readonly #persistence: DatabaseConnection & SyncPersistenceStorage;
   private readonly contributions: SyncPersistenceContributions;
   private readonly entitySession: SqliteAsyncAppPersistenceSession;
+  private readonly legacySchedule: LegacySyncSchedulePersistence;
   private readonly domainContributions = new Map<
     string,
     SyncPersistenceContributionRegistration
@@ -845,6 +849,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     Object.assign(this.entitySession, {
       sync: asAsyncPersistenceModule(this),
     });
+    this.legacySchedule = new LegacySyncSchedulePersistence(persistence);
     const contributions = typeof contributionsProvider === 'function'
       ? contributionsProvider({
           sync: this,
@@ -862,7 +867,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public requestManualSyncRun(
     input: RequestManualSyncRunInput,
   ): ManualSyncRunRequest {
-    return new SyncScheduleService(this.#persistence).requestManualRun(
+    return this.legacySchedule.requestManualRun(
       input.processName,
       input.requestedAt,
     );
@@ -875,7 +880,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       'REGISTER_SYNC_SCHEDULE',
       () => {
         const { now, ...definition } = input;
-        return new SyncScheduleService(this.#persistence).register(
+        return this.legacySchedule.register(
           definition,
           now,
         );
@@ -1211,7 +1216,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public inspectSyncSchedule(
     input: InspectSyncScheduleInput,
   ): SyncScheduleInspection {
-    return new SyncScheduleService(this.#persistence).inspect(
+    return this.legacySchedule.inspect(
       input.processName,
       input.now,
     );
@@ -1220,7 +1225,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public enableSyncSchedule(
     input: EnableSyncScheduleInput,
   ): SyncScheduleRegistration {
-    return new SyncScheduleService(this.#persistence).enable(
+    return this.legacySchedule.enable(
       input.processName,
       input.now,
     );
@@ -1229,7 +1234,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public disableSyncSchedule(
     input: DisableSyncScheduleInput,
   ): SyncScheduleRegistration {
-    return new SyncScheduleService(this.#persistence).disable(
+    return this.legacySchedule.disable(
       input.processName,
     );
   }
@@ -1237,7 +1242,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public updateSyncScheduleRecurrence(
     input: UpdateSyncScheduleRecurrenceInput,
   ): SyncScheduleInspection {
-    return new SyncScheduleService(this.#persistence).updateRecurrence(input);
+    return this.legacySchedule.updateRecurrence(input);
   }
 
   public async applyReconciliationContribution<
@@ -2134,6 +2139,30 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     runSyncPersistenceOperation('LOCK_SYNC_SCHEDULE', () => {
       void processName;
     });
+  }
+
+  public loadSyncSchedule(
+    processName: string,
+  ): SyncScheduleRegistration | undefined {
+    return runSyncPersistenceOperation(
+      'LOAD_SYNC_SCHEDULE',
+      () => this.legacySchedule.getSchedule(processName),
+    );
+  }
+
+  public claimSyncSchedule(
+    input: ClaimSyncScheduleInput,
+  ): SyncRunClaim | undefined {
+    return runSyncPersistenceOperation(
+      'CLAIM_SYNC_SCHEDULE',
+      () => this.legacySchedule.claimDue(input.processName, {
+        owner: input.leaseOwner,
+        ...(input.now === undefined ? {} : { now: input.now }),
+        ...(input.leaseDurationMs === undefined
+          ? {}
+          : { leaseDurationMs: input.leaseDurationMs }),
+      }),
+    );
   }
 
   public advanceSyncProcess(

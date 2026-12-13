@@ -957,6 +957,8 @@ export type SyncPersistenceCommandErrorCode =
 export type SyncPersistenceOperation =
   | 'REGISTER_SYNC_SCHEDULE'
   | 'LOCK_SYNC_SCHEDULE'
+  | 'LOAD_SYNC_SCHEDULE'
+  | 'CLAIM_SYNC_SCHEDULE'
   | 'INSPECT_SYNC_RUN'
   | 'LOCK_SYNC_RUN'
   | 'RENEW_SYNC_RUN_LEASE'
@@ -1041,6 +1043,13 @@ export interface LockSyncRunInput {
   leaseOwner: string;
   leaseExpiresAt: string;
   now?: Date;
+}
+
+export interface ClaimSyncScheduleInput {
+  processName: string;
+  leaseOwner: string;
+  now?: Date;
+  leaseDurationMs?: number;
 }
 
 export type RenewSyncRunLeaseInput = LockSyncRunInput;
@@ -1312,6 +1321,12 @@ export interface SynchronousSyncPersistenceOperations {
     input: RegisterSyncScheduleInput,
   ): SyncScheduleRegistration;
   lockSyncSchedule(processName: string): void;
+  loadSyncSchedule(
+    processName: string,
+  ): SyncScheduleRegistration | undefined;
+  claimSyncSchedule(
+    input: ClaimSyncScheduleInput,
+  ): SyncRunClaim | undefined;
   inspectSyncRun(syncRunId: string): SyncRunInspection | undefined;
   lockSyncRun(input: LockSyncRunInput): SyncRunClaim;
   renewSyncRunLease(input: RenewSyncRunLeaseInput): SyncRunClaim;
@@ -1333,6 +1348,12 @@ export interface AsyncSyncPersistenceOperations {
     input: RegisterSyncScheduleInput,
   ): Promise<SyncScheduleRegistration>;
   lockSyncSchedule(processName: string): Promise<void>;
+  loadSyncSchedule(
+    processName: string,
+  ): Promise<SyncScheduleRegistration | undefined>;
+  claimSyncSchedule(
+    input: ClaimSyncScheduleInput,
+  ): Promise<SyncRunClaim | undefined>;
   inspectSyncRun(syncRunId: string): Promise<SyncRunInspection | undefined>;
   lockSyncRun(input: LockSyncRunInput): Promise<SyncRunClaim>;
   renewSyncRunLease(input: RenewSyncRunLeaseInput): Promise<SyncRunClaim>;
@@ -1358,6 +1379,12 @@ export interface SyncPersistenceModule {
     input: RegisterSyncScheduleInput,
   ): SyncScheduleRegistration;
   lockSyncSchedule(processName: string): void;
+  loadSyncSchedule(
+    processName: string,
+  ): SyncScheduleRegistration | undefined;
+  claimSyncSchedule(
+    input: ClaimSyncScheduleInput,
+  ): SyncRunClaim | undefined;
   inspectSyncRun(syncRunId: string): SyncRunInspection | undefined;
   lockSyncRun(input: LockSyncRunInput): SyncRunClaim;
   renewSyncRunLease(input: RenewSyncRunLeaseInput): SyncRunClaim;

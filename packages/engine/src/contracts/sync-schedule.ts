@@ -46,6 +46,11 @@ export interface SyncScheduleRegistration {
   activeRunId?: string;
 }
 
+export type SyncScheduleRegistrar = (
+  input: SyncScheduleDefinition,
+  now: Date,
+) => SyncScheduleRegistration;
+
 export interface SyncRunClaim {
   id: string;
   processName: string;
