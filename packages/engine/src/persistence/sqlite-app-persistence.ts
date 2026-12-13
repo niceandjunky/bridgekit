@@ -207,6 +207,9 @@ import {
   assertEnginePollingEvidence,
 } from './engine-sync-polling-transition.js';
 import {
+  registerSelectedSyncStorageCapabilities,
+} from './sync-storage-capabilities.js';
+import {
   engineSyncReconciliationPollingEvidenceRevision,
   executeEngineSyncReconciliationTransition,
   type EngineSyncReconciliationHandoffSnapshot,
@@ -3305,6 +3308,11 @@ implements AsyncAppPersistenceTransaction {
           this.persistence.engineRetentionPersistenceEffects(),
         ),
     });
+    registerSelectedSyncStorageCapabilities(
+      this,
+      'sqlite',
+      this.sync,
+    );
     this.engineTar = registerAsyncEngineTar(this, {
       transaction: (operation) => this.runEngineTarTransaction((storage) =>
         operation(storage)),
@@ -4193,6 +4201,11 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       this,
       entityPersistence,
       syncContributions,
+    );
+    registerSelectedSyncStorageCapabilities(
+      this,
+      'sqlite',
+      this.sync,
     );
     registerSyncEngineSyncLifecycle(this, {
       effects: createSyncEngineSyncLifecyclePersistenceEffects(this.sync),

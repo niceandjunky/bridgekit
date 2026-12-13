@@ -2,20 +2,35 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AsyncEntityPersistenceDatabase } from '../../src/contracts/entity-persistence.js';
 import type {
+  AsyncAppPersistenceSession,
+} from '../../src/persistence/app-persistence-contract.js';
+import type {
   RemoteAppPersistenceExecutionHost,
 } from '../../src/persistence/remote-app-persistence-execution-contract.js';
 import {
   createAsyncEngineRetention,
 } from '../../src/persistence/engine-retention.js';
 import {
+  getSelectedSyncStorageCapabilities,
+} from '../../src/persistence/sync-storage-capabilities.js';
+import {
   selectRemoteAppPersistenceExecution,
 } from '../../src/persistence/remote-app-persistence-execution.js';
+import {
+  RemoteAppPersistence,
+} from '../../src/persistence/remote-app-persistence.js';
 import {
   resolveMysqlRemoteSyncStatement,
 } from '../../src/persistence/mysql-sync-persistence-statements.js';
 import {
   remoteSyncStatements,
 } from '../../src/persistence/remote-sync-persistence-statements.js';
+import {
+  SyncStorageOperationError,
+  runSyncStorageOperation,
+  syncStorageMutationOutcome,
+  syncStorageSnapshot,
+} from '../../src/persistence/sync-storage-capabilities.js';
 
 type MysqlFamilyDialect = 'mysql' | 'mariadb';
 
@@ -95,6 +110,76 @@ function createMysqlFamilyRetentionEffects(dialect: MysqlFamilyDialect) {
 }
 
 describe('Remote APP persistence statement adaptation', () => {
+  it('normalizes semantic snapshots and mutation outcomes', () => {
+    expect(syncStorageSnapshot({ processName: 'process-1' })).toEqual({
+      kind: 'FOUND',
+      value: { processName: 'process-1' },
+    });
+    expect(syncStorageSnapshot(undefined)).toEqual({ kind: 'MISSING' });
+    expect(syncStorageMutationOutcome({
+      operation: {
+        capability: 'syncOccurrence',
+        name: 'claimRun',
+      },
+      affectedRows: 1,
+      expectedRows: 1,
+      success: 'CLAIMED',
+    })).toEqual({ kind: 'CLAIMED', affectedRows: 1 });
+    expect(syncStorageMutationOutcome({
+      operation: {
+        capability: 'schedule',
+        name: 'updateRecurrence',
+      },
+      affectedRows: 0,
+      expectedRows: 1,
+    })).toEqual({ kind: 'NO_CHANGE', affectedRows: 0 });
+    expect(() => syncStorageMutationOutcome({
+      operation: {
+        capability: 'schedule',
+        name: 'updateRecurrence',
+      },
+      affectedRows: 2,
+      expectedRows: 1,
+    })).toThrow(SyncStorageOperationError);
+  });
+
+  it('preserves unknown failures with semantic operation context', async () => {
+    const failure = new Error('connection reset');
+
+    await expect(runSyncStorageOperation({
+      dialect: 'postgres',
+      capability: 'bootstrap',
+      name: 'loadRun',
+      execute: async () => {
+        throw failure;
+      },
+    })).rejects.toMatchObject({
+      name: 'SyncStorageOperationError',
+      operation: 'bootstrap.loadRun',
+      dialect: 'postgres',
+      cause: failure,
+    });
+  });
+
+  it.each([
+    { dialect: 'postgres', code: '23505' },
+    { dialect: 'mysql', code: 'ER_DUP_ENTRY' },
+    { dialect: 'mariadb', code: 'ER_DUP_ENTRY' },
+  ] as const)(
+    'normalizes known $dialect conflicts as expected outcomes',
+    async ({ dialect, code }) => {
+      await expect(runSyncStorageOperation({
+        dialect,
+        capability: 'identityDesiredState',
+        name: 'persistMapping',
+        conflictOnKnownDuplicate: true,
+        execute: async () => {
+          throw { code };
+        },
+      })).resolves.toEqual({ kind: 'CONFLICT' });
+    },
+  );
+
   it('resolves every Sync operation to native MySQL SQL', () => {
     const parameters = Array.from(
       { length: 20 },
@@ -310,6 +395,41 @@ describe.each([
 ] as const)(
   '$dialect APP persistence operation execution',
   ({ dialect }) => {
+    it('selects the private storage groups at remote adapter composition',
+      async () => {
+        const execute = vi.fn<
+          AsyncEntityPersistenceDatabase['execute']
+        >(async () => ({ rows: [], affectedRows: 0 }));
+        const session: AsyncAppPersistenceSession = {
+          dialect,
+          execute,
+          transaction: (operation) => operation({ execute }),
+          health: async () => ({ dialect, healthy: true }),
+          close: async () => undefined,
+        };
+        const persistence = new RemoteAppPersistence(
+          session,
+          undefined,
+          {},
+          selectRemoteAppPersistenceExecution(dialect),
+        );
+
+        try {
+          const storage = getSelectedSyncStorageCapabilities(persistence);
+          expect(storage).toHaveProperty('schedule');
+          expect(storage).toHaveProperty('syncOccurrence');
+          expect(storage).toHaveProperty('pollingReconciliation');
+          expect(storage).toHaveProperty('bootstrap');
+          expect(storage).toHaveProperty('identityDesiredState');
+          expect(storage).toHaveProperty('syncTarMaterialization');
+          expect(persistence.sync).not.toHaveProperty(
+            'storageCapabilities',
+          );
+        } finally {
+          await persistence.close();
+        }
+      });
+
     it('loads normalized TAR facts and orders concrete delete effects',
       async () => {
         const execute = vi.fn<

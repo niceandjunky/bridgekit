@@ -59,6 +59,9 @@ import {
 import {
   remoteSyncStatements,
 } from './remote-sync-persistence-statements.js';
+import {
+  registerSelectedSyncStorageCapabilities,
+} from './sync-storage-capabilities.js';
 
 export type { RemoteAppPersistenceDialect } from
   './remote-app-persistence-execution-contract.js';
@@ -317,6 +320,11 @@ implements AsyncAppPersistence {
         contributions: syncContributions,
       },
     );
+    registerSelectedSyncStorageCapabilities(
+      this,
+      this.dialect,
+      this.sync,
+    );
   }
 
   public get open(): boolean {
@@ -458,6 +466,11 @@ implements AsyncAppPersistenceTransaction {
         entityPersistence,
         contributions: syncContributions,
       },
+    );
+    registerSelectedSyncStorageCapabilities(
+      this,
+      this.dialect,
+      this.sync,
     );
   }
 

@@ -21,6 +21,10 @@ import {
   registerAsyncEngineSyncLifecycle,
   type AsyncEngineSyncLifecyclePersistenceEffects,
 } from '../../src/persistence/engine-sync-lifecycle.js';
+import {
+  getSelectedSyncStorageCapabilities,
+} from '../../src/persistence/sync-storage-capabilities.js';
+import * as publicEngine from '../../src/index.js';
 
 const databaseCases = allAppDatabaseCases().map((testCase) =>
   testCase.driver === 'sqlite'
@@ -44,6 +48,42 @@ if (liveAppDatabaseCases().length === 0) {
 describe.each(databaseCases)(
   '$driver Sync contract',
   (testCase) => {
+    it('selects one private grouped Sync storage capability set',
+      async () => {
+        const persistence = await openTestAppPersistence(testCase);
+        try {
+          const selected = getSelectedSyncStorageCapabilities(persistence);
+
+          expect(getSelectedSyncStorageCapabilities(persistence)).toBe(
+            selected,
+          );
+          expect(selected).toEqual({
+            schedule: expect.any(Object),
+            syncOccurrence: expect.any(Object),
+            pollingReconciliation: expect.any(Object),
+            bootstrap: expect.any(Object),
+            identityDesiredState: expect.any(Object),
+            syncTarMaterialization: expect.any(Object),
+          });
+          expect(persistence.sync).not.toHaveProperty('storageCapabilities');
+          expect(persistence).not.toHaveProperty('storageCapabilities');
+          expect(publicEngine).not.toHaveProperty(
+            'getSelectedSyncStorageCapabilities',
+          );
+
+          await persistence.transaction(async (transaction) => {
+            const transactionStorage =
+              getSelectedSyncStorageCapabilities(transaction);
+            expect(transactionStorage).toHaveProperty('schedule');
+            expect(getSelectedSyncStorageCapabilities(transaction)).toBe(
+              transactionStorage,
+            );
+          });
+        } finally {
+          await closePersistenceForCase(persistence, testCase);
+        }
+      });
+
     it('persists schedules and Bootstrap admission under read-only inspection',
       async () => {
         const persistence = await openTestAppPersistence(testCase);
@@ -88,6 +128,23 @@ describe.each(databaseCases)(
             definition,
             new Date('2026-02-03T04:05:06.000Z'),
           );
+          const storageSchedule =
+            await getSelectedSyncStorageCapabilities(persistence)
+              .schedule.inspect({
+                processName,
+                now: new Date('2026-02-03T04:05:06.000Z'),
+              });
+          expect(storageSchedule).toMatchObject({
+            processName,
+            enabled: false,
+            recurrence: {
+              type: 'hourly',
+              minute: 0,
+            },
+            timeZone: 'UTC',
+          });
+          expect(typeof storageSchedule.enabled).toBe('boolean');
+          expect(typeof storageSchedule.nextDueAt).toBe('string');
           const waiting = await lifecycle.inspectBootstrap({
             processName,
           });
