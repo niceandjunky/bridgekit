@@ -7,15 +7,13 @@ import type {
 import {
   SyncPersistenceCommandError,
 } from '../contracts/sync-persistence.js';
+import type {
+  SyncPollingEvidenceStorageSnapshot,
+  SyncPollingPublicationStorageSnapshot,
+} from './sync-storage-capabilities.js';
 
-export interface EnginePollingEvidenceRecord {
-  readonly id: string;
-  readonly system_id: string;
-  readonly entity_id: string;
-  readonly external_id: string;
-  readonly sync_run_id: string;
-  readonly polling_run_id: string;
-}
+export type EnginePollingEvidenceRecord =
+  SyncPollingEvidenceStorageSnapshot;
 
 export function assertEnginePollingEvidence(input: {
   readonly pollingRunId: string;
@@ -30,11 +28,11 @@ export function assertEnginePollingEvidence(input: {
   );
   const complete = input.persisted.length === expected.size &&
     input.persisted.every((record) =>
-      record.polling_run_id === input.pollingRunId &&
-      record.system_id === input.systemId &&
-      record.entity_id === input.entityId &&
-      record.sync_run_id === input.syncRunId &&
-      expected.get(record.id) === record.external_id);
+      record.pollingRunId === input.pollingRunId &&
+      record.systemId === input.systemId &&
+      record.entityId === input.entityId &&
+      record.syncRunId === input.syncRunId &&
+      expected.get(record.id) === record.externalId);
   if (!complete) {
     throw new SyncPersistenceCommandError(
       'CORRUPT_STATE',
@@ -56,14 +54,14 @@ export function assertEnginePersistedPollingEvidence(input: {
   const complete = input.persisted.length === input.recordCount &&
     input.persisted.every((record) => {
       const unique = !recordIds.has(record.id) &&
-        !externalIds.has(record.external_id);
+        !externalIds.has(record.externalId);
       recordIds.add(record.id);
-      externalIds.add(record.external_id);
+      externalIds.add(record.externalId);
       return unique &&
-        record.polling_run_id === input.pollingRunId &&
-        record.system_id === input.systemId &&
-        record.entity_id === input.entityId &&
-        record.sync_run_id === input.syncRunId;
+        record.pollingRunId === input.pollingRunId &&
+        record.systemId === input.systemId &&
+        record.entityId === input.entityId &&
+        record.syncRunId === input.syncRunId;
     });
   if (!complete) {
     throw new SyncPersistenceCommandError(
@@ -104,7 +102,10 @@ export interface EnginePollingPersistenceEffects {
     syncRunId: string,
     records: readonly PollingRecord[],
     options?: { preserveMappings?: boolean },
-  ): EnginePollingPersistenceMethod<string>;
+    verifyPublication?: (
+      publication: SyncPollingPublicationStorageSnapshot,
+    ) => void,
+  ): EnginePollingPersistenceMethod<SyncPollingPublicationStorageSnapshot>;
   failPollingRun(
     pollingRunId: string,
     message: string,
@@ -167,7 +168,7 @@ export async function acquireEnginePolling(
     pollingRunIdToFail = input.pollingRunId;
     const records = await input.loadRecords();
     assertEnginePollingRecords(input, records);
-    const pollingRunId = await effects.completePollingRun(
+    const publication = await effects.completePollingRun(
       input.pollingRunId,
       input.system.id,
       input.entity.id,
@@ -176,7 +177,20 @@ export async function acquireEnginePolling(
       input.preserveMappings === undefined
         ? undefined
         : { preserveMappings: input.preserveMappings },
+      (publication) => {
+        if (publication.pollingRunId === input.pollingRunId) {
+          assertEnginePollingEvidence({
+            pollingRunId: publication.pollingRunId,
+            systemId: input.system.id,
+            entityId: input.entity.id,
+            syncRunId: input.syncRunId,
+            records,
+            persisted: publication.evidence,
+          });
+        }
+      },
     );
+    const pollingRunId = publication.pollingRunId;
     const result = await effects.pollingResult(
       'COMPLETE_POLLING',
       pollingRunId,

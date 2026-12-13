@@ -14,6 +14,9 @@ import type {
 } from '../contracts/desire-generation.js';
 import type {
   PersistedSyncLog,
+  PollingEntityRegistration,
+  PollingRecord,
+  PollingSystemRegistration,
   ReconciliationDesiredProjection,
   ReconciliationMappingUpdate,
   ReconciliationState,
@@ -228,11 +231,109 @@ export interface SyncPollingStorageSnapshot {
   readonly recordCount: number;
   readonly completedAt: string | null;
   readonly errorMessage: string | null;
+  readonly syncRunId?: string | null;
+  readonly systemId?: string;
+  readonly entityId?: string;
 }
 
 export interface FailSyncPollingStorageEffect {
   readonly pollingRunId: string;
   readonly errorMessage: string;
+}
+
+export interface SyncPollingCompletedStorageSnapshot {
+  readonly pollingRunId: string;
+  readonly recordCount: number;
+}
+
+export interface SyncPollingEvidenceStorageSnapshot {
+  readonly id: string;
+  readonly systemId: string;
+  readonly entityId: string;
+  readonly externalId: string;
+  readonly syncRunId: string;
+  readonly pollingRunId: string;
+}
+
+export interface PublishSyncPollingStorageEffect {
+  readonly pollingRunId: string;
+  readonly systemId: string;
+  readonly entityId: string;
+  readonly syncRunId: string;
+  readonly records: readonly PollingRecord[];
+  readonly preserveMappings?: boolean;
+}
+
+export interface SyncPollingPublicationStorageSnapshot {
+  readonly pollingRunId: string;
+  readonly evidence: readonly SyncPollingEvidenceStorageSnapshot[];
+}
+
+export interface LoadSyncPollingPrerequisiteStorageInput {
+  readonly pollingRunId?: string;
+  readonly syncRunId?: string;
+  readonly systemId: string;
+  readonly entityId: string;
+}
+
+export interface SyncPollingPrerequisiteStorageSnapshot {
+  readonly polling: SyncPollingStorageSnapshot;
+  readonly evidence: readonly SyncPollingEvidenceStorageSnapshot[];
+}
+
+export interface LoadSyncPollingHandoffStorageInput {
+  readonly pollingRunId: string;
+  readonly syncRunId: string;
+  readonly systemId: string;
+  readonly entityId: string;
+}
+
+export interface SyncPollingHandoffStorageSnapshot {
+  readonly currentPollingRunId: string | undefined;
+  readonly polling: SyncPollingStorageSnapshot | undefined;
+  readonly evidence: readonly SyncPollingEvidenceStorageSnapshot[];
+}
+
+export interface SyncReconciliationStorageSnapshot {
+  readonly reconciliationRunId: string;
+  readonly status: string;
+  readonly completedAt: string | null;
+  readonly matchedCount: number;
+  readonly unmappedCount: number;
+  readonly pendingManualReviewCount: number;
+  readonly policySatisfied: boolean;
+  readonly statusMessage: string | null;
+}
+
+export interface BeginSyncReconciliationStorageEffect {
+  readonly reconciliationRunId: string;
+  readonly sourceSystemId: string;
+  readonly targetSystemId: string;
+  readonly entityId: string;
+}
+
+export interface CompleteSyncReconciliationStorageEffect {
+  readonly reconciliationRunId: string;
+  readonly result: {
+    readonly matchedCount: number;
+    readonly unmappedCount: number;
+    readonly pendingManualReviewCount: number;
+    readonly status: 'SUCCESS' | 'PARTIAL';
+    readonly policySatisfied: boolean;
+  };
+}
+
+export interface FailSyncReconciliationStorageEffect {
+  readonly reconciliationRunId: string;
+  readonly sourceSystemId?: string;
+  readonly targetSystemId?: string;
+  readonly entityId?: string;
+  readonly message: string;
+}
+
+export interface MarkSyncLogsStorageEffect {
+  readonly logs: readonly PersistedSyncLog[];
+  readonly state: ReconciliationState;
 }
 
 export interface SyncBootstrapStorageSnapshot {
@@ -468,9 +569,81 @@ export interface SyncStoragePollingReconciliationCapabilities {
   }): SyncStorageMaybePromise<
     SyncStorageSnapshot<SyncPollingStorageSnapshot>
   >;
+  loadCompleted(input: {
+    readonly systemId: string;
+    readonly entityId: string;
+    readonly syncRunId: string;
+  }): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncPollingCompletedStorageSnapshot>
+  >;
+  loadLatestComplete(input: {
+    readonly systemId: string;
+    readonly entityId: string;
+  }): SyncStorageMaybePromise<SyncStorageSnapshot<{ pollingRunId: string }>>;
+  listEvidence(input: {
+    readonly pollingRunId: string;
+    readonly lock?: boolean;
+  }): SyncStorageMaybePromise<readonly SyncPollingEvidenceStorageSnapshot[]>;
+  listLatestLogs(input: {
+    readonly systemId: string;
+    readonly entityId: string;
+  }): SyncStorageMaybePromise<readonly PersistedSyncLog[]>;
+  listLogs(input: {
+    readonly pollingRunId: string;
+    readonly systemId: string;
+    readonly entityId: string;
+  }): SyncStorageMaybePromise<readonly PersistedSyncLog[]>;
+  ensureEntities(input: {
+    readonly system: PollingSystemRegistration;
+    readonly entity: PollingEntityRegistration;
+  }): SyncStorageMaybePromise<void>;
+  begin(
+    effect: {
+      readonly pollingRunId: string;
+      readonly systemId: string;
+      readonly entityId: string;
+    },
+  ): SyncStorageMaybePromise<void>;
+  publish(
+    effect: PublishSyncPollingStorageEffect,
+  ): SyncStorageMaybePromise<SyncPollingPublicationStorageSnapshot>;
   fail(
     effect: FailSyncPollingStorageEffect,
   ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  loadPrerequisite(
+    input: LoadSyncPollingPrerequisiteStorageInput,
+  ): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncPollingPrerequisiteStorageSnapshot>
+  >;
+  loadHandoff(
+    input: LoadSyncPollingHandoffStorageInput,
+  ): SyncStorageMaybePromise<SyncPollingHandoffStorageSnapshot>;
+  isCompleteForPhase(input: {
+    readonly pollingRunId: string;
+    readonly syncRunId: string;
+  }): SyncStorageMaybePromise<boolean>;
+  isReconciliationCompleteForPhase(input: {
+    readonly pollingRunId: string;
+    readonly syncRunId: string;
+    readonly reconciliationRunId: string;
+  }): SyncStorageMaybePromise<boolean>;
+  loadReconciliation(input: {
+    readonly reconciliationRunId: string;
+  }): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncReconciliationStorageSnapshot>
+  >;
+  beginReconciliation(
+    effect: BeginSyncReconciliationStorageEffect,
+  ): SyncStorageMaybePromise<void>;
+  completeReconciliation(
+    effect: CompleteSyncReconciliationStorageEffect,
+  ): SyncStorageMaybePromise<void>;
+  failReconciliation(
+    effect: FailSyncReconciliationStorageEffect,
+  ): SyncStorageMaybePromise<void>;
+  markLogsState(
+    effect: MarkSyncLogsStorageEffect,
+  ): SyncStorageMaybePromise<void>;
 }
 
 export interface SyncStorageBootstrapCapabilities {

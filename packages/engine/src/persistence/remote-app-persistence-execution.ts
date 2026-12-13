@@ -30,7 +30,10 @@ import {
   type DesireObservation,
   type DesireObservationResult,
 } from '../contracts/desire-generation.js';
-import type { ReconciliationState } from '../contracts/sync-persistence.js';
+import type {
+  PersistedSyncLog,
+  ReconciliationState,
+} from '../contracts/sync-persistence.js';
 import {
   normalizeSyncStorageBoolean,
   normalizeSyncStorageNumber,
@@ -42,6 +45,9 @@ import {
   syncStorageSnapshot,
   type SyncStorageCapabilities,
   type SyncStorageMutationOutcome,
+  type SyncPollingEvidenceStorageSnapshot,
+  type SyncPollingStorageSnapshot,
+  type SyncReconciliationStorageSnapshot,
 } from './sync-storage-capabilities.js';
 
 export type {
@@ -50,6 +56,47 @@ export type {
   RemoteAppPersistenceExecutionHost,
   RemoteSyncPersistenceDatabase,
 } from './remote-app-persistence-execution-contract.js';
+
+interface RemotePollingRow extends Record<string, unknown> {
+  readonly id: string;
+  readonly status: string;
+  readonly record_count: number | string;
+  readonly completed_at?: string | Date | null;
+  readonly error_message?: string | null;
+  readonly sync_run_id?: string | null;
+  readonly system_id?: string;
+  readonly entity_id?: string;
+}
+
+interface RemotePollingEvidenceRow extends Record<string, unknown> {
+  readonly id: string;
+  readonly system_id: string;
+  readonly entity_id: string;
+  readonly external_id: string;
+  readonly sync_run_id: string;
+  readonly polling_run_id: string;
+}
+
+interface RemoteSyncLogRow extends Record<string, unknown> {
+  readonly id: string;
+  readonly system_id: string;
+  readonly external_id: string;
+  readonly identifier: string | null;
+  readonly payload: string | Record<string, unknown>;
+  readonly transfer_projection: string | Record<string, unknown>;
+  readonly observation_metadata: string | Record<string, unknown> | null;
+  readonly polling_run_id: string;
+}
+
+interface RemoteReconciliationRow extends Record<string, unknown> {
+  readonly status: string;
+  readonly completed_at?: string | Date | null;
+  readonly matched_count: number | string;
+  readonly unmapped_count: number | string;
+  readonly pending_manual_review_count: number | string;
+  readonly policy_satisfied: number | boolean | string | null;
+  readonly status_message?: string | null;
+}
 
 export function selectRemoteAppPersistenceExecution(
   dialect: RemoteAppPersistenceDialect,
@@ -744,6 +791,235 @@ export function createRemoteSyncStorageCapabilities(
           });
         },
       }),
+      loadCompleted: ({ systemId, entityId, syncRunId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: 'loadCompleted',
+          },
+          execute: async () => {
+            const row = (await read<{
+              id: string;
+              record_count: number | string;
+            }>(
+              'selectCompletedPollingRunSummary',
+              [systemId, entityId, syncRunId],
+            )).rows[0];
+            return syncStorageSnapshot(row === undefined ? undefined : {
+              pollingRunId: row.id,
+              recordCount: normalizeSyncStorageNumber(row.record_count),
+            });
+          },
+        }),
+      loadLatestComplete: ({ systemId, entityId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: 'loadLatestComplete',
+          },
+          execute: async () => {
+            const row = (await read<{ id: string }>(
+              'selectLatestCompletePollingRun',
+              [systemId, entityId],
+            )).rows[0];
+            return syncStorageSnapshot(
+              row === undefined ? undefined : { pollingRunId: row.id },
+            );
+          },
+        }),
+      listEvidence: ({ pollingRunId, lock = false }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: lock ? 'lockEvidence' : 'listEvidence',
+          },
+          execute: async () => normalizeRemotePollingEvidence(
+            (await read<RemotePollingEvidenceRow>(
+              lock
+                ? 'selectPollingEvidenceByPollingRunIdForUpdate'
+                : 'selectPollingEvidenceByPollingRunId',
+              [pollingRunId],
+            )).rows,
+          ),
+        }),
+      listLatestLogs: ({ systemId, entityId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: 'listLatestLogs',
+          },
+          execute: async () => normalizeRemoteSyncLogs(
+            (await read<RemoteSyncLogRow>(
+              'selectLatestSyncLogs',
+              [systemId, entityId],
+            )).rows,
+          ),
+        }),
+      listLogs: ({ pollingRunId, systemId, entityId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: 'listLogs',
+          },
+          execute: async () => normalizeRemoteSyncLogs(
+            (await read<RemoteSyncLogRow>(
+              'selectSyncLogsForPollingRun',
+              [pollingRunId, systemId, entityId],
+            )).rows,
+          ),
+        }),
+      ensureEntities: ({ system, entity }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: 'ensureEntities',
+          },
+          execute: async () => {
+            if (
+              effect.sourceSystemId === undefined ||
+              effect.targetSystemId === undefined ||
+              effect.entityId === undefined
+            ) {
+              await write(
+                'failReconciliationRun',
+                [effect.message, effect.reconciliationRunId],
+              );
+              return;
+            }
+            await write(
+              'insertSystemsOnConflict',
+              [system.id, system.name, system.connectionType],
+            );
+            await write(
+              'insertEntitiesOnConflict',
+              [entity.id, entity.name, JSON.stringify(entity.schema)],
+            );
+          },
+        }),
+      begin: ({ pollingRunId, systemId, entityId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: 'begin',
+          },
+          execute: async () => {
+            await write(
+              'insertPollingRunsOnConflict',
+              [pollingRunId, systemId, entityId],
+            );
+            const existing = (await read<{ present: number | string }>(
+              'selectPollingRunsByIdAndSystemId',
+              [pollingRunId, systemId, entityId],
+            )).rows[0];
+            if (existing === undefined) {
+              throw new Error(`Poll Run ${pollingRunId} cannot be resumed`);
+            }
+          },
+        }),
+      publish: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'pollingReconciliation',
+          name: 'publish',
+        },
+        execute: async (operation) => {
+          const locked = (await read(
+            'selectPollingRunsByIdAndSystemIdForUpdate',
+            [effect.pollingRunId, effect.systemId, effect.entityId],
+          )).rows[0];
+          if (locked === undefined) {
+            throw new Error(
+              `Poll Run ${effect.pollingRunId} cannot publish its snapshot`,
+            );
+          }
+          const existing = (await read<{ id: string }>(
+            'selectPublishedPollingRunForSync',
+            [effect.systemId, effect.entityId, effect.syncRunId],
+          )).rows[0];
+          if (existing !== undefined) {
+            return {
+              pollingRunId: existing.id,
+              evidence: normalizeRemotePollingEvidence(
+                (await read<RemotePollingEvidenceRow>(
+                  'selectPollingEvidenceByPollingRunId',
+                  [existing.id],
+                )).rows,
+              ),
+            };
+          }
+          await write(
+            'deleteSyncLogsByPollingRunId',
+            [effect.pollingRunId],
+          );
+          for (const record of effect.records) {
+            const sourceVersion = sourceVersionFromObservation(
+              record.observationMetadata,
+            );
+            await write(
+              'insertSyncLogsOnConflict',
+              [
+                record.id,
+                effect.systemId,
+                effect.entityId,
+                record.externalId,
+                record.identifier,
+                JSON.stringify(record.sourceRepresentation),
+                JSON.stringify(record.identityProjection),
+                JSON.stringify(record.transferProjection),
+                JSON.stringify(record.sourceRepresentation),
+                JSON.stringify(record.observationMetadata),
+                effect.syncRunId,
+                effect.pollingRunId,
+                sourceVersion?.kind ?? null,
+                sourceVersion?.value ?? null,
+              ],
+            );
+          }
+          const evidence = normalizeRemotePollingEvidence(
+            (await read<RemotePollingEvidenceRow>(
+              'selectPollingEvidenceByPollingRunId',
+              [effect.pollingRunId],
+            )).rows,
+          );
+          if (effect.preserveMappings !== true) {
+            const externalIds = [
+              ...effect.records.map(({ externalId }) => externalId),
+              ...effect.records.flatMap(
+                ({ mappingExternalIdAliases }) => mappingExternalIdAliases,
+              ),
+            ];
+            await write(
+              externalIds.length === 0
+                ? 'archiveUnpresentedMappings'
+                : 'archiveUnseenSyncMappings',
+              externalIds.length === 0
+                ? [effect.entityId, effect.systemId]
+                : [effect.entityId, effect.systemId, ...externalIds],
+            );
+          }
+          const updated = await write(
+            'updatePollingRunsSetRecordCountById',
+            [
+              effect.records.length,
+              effect.syncRunId,
+              effect.pollingRunId,
+            ],
+          );
+          syncStorageMutationOutcome({
+            operation,
+            affectedRows: updated.affectedRows,
+            expectedRows: 1,
+          });
+          return { pollingRunId: effect.pollingRunId, evidence };
+        },
+      }),
       fail: (effect) => runSyncStorageOperation({
         operation: {
           dialect,
@@ -759,6 +1035,201 @@ export function createRemoteSyncStorageCapabilities(
           )).affectedRows,
           expectedRows: 1,
         }),
+      }),
+      loadPrerequisite: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'pollingReconciliation',
+          name: 'loadPrerequisite',
+        },
+        execute: async () => {
+          const operation = input.pollingRunId === undefined
+            ? 'selectLatestPollingStatus'
+            : 'selectPollingRunForReconciliation';
+          const parameters = input.pollingRunId === undefined
+            ? [input.systemId, input.entityId]
+            : [
+                input.pollingRunId,
+                input.syncRunId,
+                input.systemId,
+                input.entityId,
+              ];
+          const row = (await read<RemotePollingRow>(
+            operation,
+            parameters,
+          )).rows[0];
+          if (row === undefined) return { kind: 'MISSING' } as const;
+          const polling = normalizeRemotePolling(row);
+          return syncStorageSnapshot({
+            polling,
+            evidence: normalizeRemotePollingEvidence(
+              (await read<RemotePollingEvidenceRow>(
+                'selectPollingEvidenceByPollingRunId',
+                [polling.pollingRunId],
+              )).rows,
+            ),
+          });
+        },
+      }),
+      loadHandoff: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'pollingReconciliation',
+          name: 'loadHandoff',
+        },
+        execute: async () => {
+          const pollingRow = (await read<RemotePollingRow>(
+            'selectPollingRunForHandoff',
+            [
+              input.pollingRunId,
+              input.syncRunId,
+              input.systemId,
+              input.entityId,
+            ],
+          )).rows[0];
+          const current = (await read<{ id: string }>(
+            'selectCurrentPollingRunForReconciliation',
+            [input.syncRunId, input.systemId, input.entityId],
+          )).rows[0];
+          return {
+            polling: pollingRow === undefined
+              ? undefined
+              : normalizeRemotePolling(pollingRow),
+            currentPollingRunId: current?.id,
+            evidence: normalizeRemotePollingEvidence(
+              (await read<RemotePollingEvidenceRow>(
+                'selectPollingEvidenceByPollingRunIdForUpdate',
+                [input.pollingRunId],
+              )).rows,
+            ),
+          };
+        },
+      }),
+      isCompleteForPhase: ({ pollingRunId, syncRunId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: 'isCompleteForPhase',
+          },
+          execute: async () => (await read(
+            'selectReconciliationPollingPrerequisite',
+            [pollingRunId, syncRunId],
+          )).rows[0] !== undefined,
+        }),
+      isReconciliationCompleteForPhase: (input) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: 'isReconciliationCompleteForPhase',
+          },
+          execute: async () => (await read(
+            'selectReconciliationRunsBySyncRunIdAndId',
+            [
+              input.pollingRunId,
+              input.syncRunId,
+              input.reconciliationRunId,
+            ],
+          )).rows[0] !== undefined,
+        }),
+      loadReconciliation: ({ reconciliationRunId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: 'loadReconciliation',
+          },
+          execute: async () => {
+            const row = (await read<RemoteReconciliationRow>(
+              'selectReconciliationRunsById',
+              [reconciliationRunId],
+            )).rows[0];
+            return syncStorageSnapshot(
+              row === undefined
+                ? undefined
+                : normalizeRemoteReconciliation(
+                    reconciliationRunId,
+                    row,
+                  ),
+            );
+          },
+        }),
+      beginReconciliation: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'pollingReconciliation',
+          name: 'beginReconciliation',
+        },
+        execute: async () => {
+          await write(
+            'insertReconciliationRuns',
+            [
+              effect.reconciliationRunId,
+              effect.sourceSystemId,
+              effect.targetSystemId,
+              effect.entityId,
+            ],
+          );
+        },
+      }),
+      completeReconciliation: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'pollingReconciliation',
+          name: 'completeReconciliation',
+        },
+        execute: async () => {
+          const { result } = effect;
+          await write(
+            'completeReconciliationRunResult',
+            [
+              result.matchedCount,
+              result.unmappedCount,
+              result.pendingManualReviewCount,
+              result.status,
+              Number(result.policySatisfied),
+              reconciliationStatusMessage(result),
+              effect.reconciliationRunId,
+            ],
+          );
+        },
+      }),
+      failReconciliation: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'pollingReconciliation',
+          name: 'failReconciliation',
+        },
+        execute: async () => {
+          await write(
+            'failIncompleteReconciliationRun',
+            [
+              effect.reconciliationRunId,
+              effect.sourceSystemId,
+              effect.targetSystemId,
+              effect.entityId,
+              effect.message.startsWith('Reconciliation failed:')
+                ? effect.message
+                : `Reconciliation failed: ${effect.message}`,
+            ],
+          );
+        },
+      }),
+      markLogsState: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'pollingReconciliation',
+          name: 'markLogsState',
+        },
+        execute: async () => {
+          for (const log of effect.logs) {
+            await write(
+              'updateSyncLogsSetReconciliationStateById',
+              [effect.state, effect.state, log.id],
+            );
+          }
+        },
       }),
     },
     bootstrap: {
@@ -1484,6 +1955,89 @@ interface RemoteOccurrenceRow extends Record<string, unknown> {
   readonly lease_expires_at: string | Date | null;
   readonly completed_at: string | Date | null;
   readonly error_message: string | null;
+}
+
+function normalizeRemotePolling(
+  row: RemotePollingRow,
+): SyncPollingStorageSnapshot {
+  return {
+    pollingRunId: row.id,
+    status: row.status,
+    recordCount: normalizeSyncStorageNumber(row.record_count),
+    completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+    errorMessage: row.error_message ?? null,
+    ...(row.sync_run_id === undefined
+      ? {}
+      : { syncRunId: row.sync_run_id }),
+    ...(row.system_id === undefined ? {} : { systemId: row.system_id }),
+    ...(row.entity_id === undefined ? {} : { entityId: row.entity_id }),
+  };
+}
+
+function normalizeRemotePollingEvidence(
+  rows: readonly RemotePollingEvidenceRow[],
+): readonly SyncPollingEvidenceStorageSnapshot[] {
+  return rows.map((row) => ({
+    id: row.id,
+    systemId: row.system_id,
+    entityId: row.entity_id,
+    externalId: row.external_id,
+    syncRunId: row.sync_run_id,
+    pollingRunId: row.polling_run_id,
+  }));
+}
+
+function normalizeRemoteSyncLogs(
+  rows: readonly RemoteSyncLogRow[],
+): PersistedSyncLog[] {
+  return rows.map((row) => ({
+    id: row.id,
+    system_id: row.system_id,
+    external_id: row.external_id,
+    identifier: row.identifier,
+    payload: normalizeRemoteJson(row.payload),
+    transfer_projection: normalizeRemoteJson(row.transfer_projection),
+    observation_metadata: row.observation_metadata === null
+      ? null
+      : normalizeRemoteJson(row.observation_metadata),
+    polling_run_id: row.polling_run_id,
+  }));
+}
+
+function normalizeRemoteJson(
+  value: string | Record<string, unknown>,
+): string {
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+function normalizeRemoteReconciliation(
+  reconciliationRunId: string,
+  row: RemoteReconciliationRow,
+): SyncReconciliationStorageSnapshot {
+  return {
+    reconciliationRunId,
+    status: row.status,
+    completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+    matchedCount: normalizeSyncStorageNumber(row.matched_count),
+    unmappedCount: normalizeSyncStorageNumber(row.unmapped_count),
+    pendingManualReviewCount: normalizeSyncStorageNumber(
+      row.pending_manual_review_count,
+    ),
+    policySatisfied: normalizeSyncStorageBoolean(row.policy_satisfied),
+    statusMessage: row.status_message ?? null,
+  };
+}
+
+function reconciliationStatusMessage(result: {
+  readonly matchedCount: number;
+  readonly unmappedCount: number;
+  readonly pendingManualReviewCount: number;
+  readonly policySatisfied: boolean;
+}): string {
+  return `Reconciliation completed: ${result.matchedCount} matched, ` +
+    `${result.unmappedCount} unmapped, ` +
+    `${result.pendingManualReviewCount} pending manual review; ` +
+    `policy ${result.policySatisfied ? 'satisfied' : 'unsatisfied'}`;
 }
 
 function normalizeRemoteOccurrence(

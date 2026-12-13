@@ -7,7 +7,6 @@ import {
   type AsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import {
-  sourceVersionFromObservation,
   type DesireObservation,
 } from '../contracts/desire-generation.js';
 import {
@@ -27,9 +26,6 @@ import {
   type PersistedSyncBootstrapRun,
   type PersistedSyncBootstrapSnapshots,
   type PersistedSyncLog,
-  type PollingEntityRegistration,
-  type PollingRecord,
-  type PollingSystemRegistration,
   type ReconciliationContributionEvidence,
   type ReconciliationDesiredProjection,
   type ReconciliationMappingUpdate,
@@ -82,7 +78,6 @@ import {
 import {
   acquireEnginePolling,
   assertEnginePersistedPollingEvidence,
-  assertEnginePollingEvidence,
 } from './engine-sync-polling-transition.js';
 import {
   engineSyncReconciliationPollingEvidenceRevision,
@@ -573,30 +568,24 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async acquirePolling(
     input: AcquirePollingInput,
   ): Promise<SyncPersistencePollingResult> {
+    const storage = getSelectedSyncStorageCapabilities(
+      this.#database,
+    ).pollingReconciliation;
     return acquireEnginePolling(input, {
-      getCompletedPollingRun: (systemId, entityId, syncRunId) =>
-        this.getCompletedPollingRun(systemId, entityId, syncRunId),
-      listPollingEvidence: (pollingRunId) =>
-        selectAll(
-          this.#database,
-          remoteSyncStatements.selectPollingEvidenceByPollingRunId,
-          [pollingRunId],
-        ),
-      ensurePollingEntities: (system, entity) =>
-        this.ensurePollingEntities(system, entity),
-      beginPollingRun: async (pollingRunId, systemId, entityId) => {
-        await execute(
-          this.#database,
-          remoteSyncStatements.insertPollingRunsOnConflict,
-          [pollingRunId, systemId, entityId],
-        );
-        await requireOne(
-          this.#database,
-          remoteSyncStatements.selectPollingRunsByIdAndSystemId,
-          [pollingRunId, systemId, entityId],
-          `Poll Run ${pollingRunId} cannot be resumed`,
-        );
+      getCompletedPollingRun: async (systemId, entityId, syncRunId) => {
+        const completed = await storage.loadCompleted({
+          systemId,
+          entityId,
+          syncRunId,
+        });
+        return completed.kind === 'FOUND' ? completed.value : undefined;
       },
+      listPollingEvidence: (pollingRunId) =>
+        storage.listEvidence({ pollingRunId }),
+      ensurePollingEntities: (system, entity) =>
+        storage.ensureEntities({ system, entity }),
+      beginPollingRun: (pollingRunId, systemId, entityId) =>
+        storage.begin({ pollingRunId, systemId, entityId }),
       completePollingRun: async (
         pollingRunId,
         systemId,
@@ -604,43 +593,24 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         syncRunId,
         records,
         options,
+        verifyPublication,
       ) => {
         return this.transaction(async (database) => {
-          await requireOne(
-            database,
-            remoteSyncStatements.selectPollingRunsByIdAndSystemIdForUpdate,
-            [pollingRunId, systemId, entityId],
-            `Poll Run ${pollingRunId} cannot publish its snapshot`,
-          );
-          const existing = await selectOne<{ id: string }>(
-            database,
-            remoteSyncStatements.selectPublishedPollingRunForSync,
-            [systemId, entityId, syncRunId],
-          );
-          if (existing !== undefined) return existing.id;
-          await this.publishPollingRun(
-            database,
-            {
-              ...input,
+          const publication = await getSelectedSyncStorageCapabilities(database)
+            .pollingReconciliation.publish({
               pollingRunId,
-              system: { ...input.system, id: systemId },
-              entity: { ...input.entity, id: entityId },
+              systemId,
+              entityId,
               syncRunId,
-              ...(options === undefined
-                ? {}
-                : { preserveMappings: options.preserveMappings }),
-            },
-            records,
-          );
-          return pollingRunId;
+              records,
+              ...(options === undefined ? {} : options),
+            });
+          verifyPublication?.(publication);
+          return publication;
         });
       },
       failPollingRun: async (pollingRunId, message) => {
-        await execute(
-          this.#database,
-          remoteSyncStatements.updatePollingRunsSetStatusById,
-          [message, pollingRunId],
-        );
+        await storage.fail({ pollingRunId, errorMessage: message });
       },
       pollingResult: (kind, pollingRunId) =>
         this.pollingResult(kind, pollingRunId),
@@ -705,20 +675,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     reconciliationRunId: string,
   ): Promise<ReconciliationContributionEvidence> {
-    const row = await requireOne<{
-      status: string;
-      matched_count: number;
-      unmapped_count: number;
-      pending_manual_review_count: number;
-      policy_satisfied: number | boolean | null;
-    }>(
-      database,
-      remoteSyncStatements.selectReconciliationRunsById,
-      [reconciliationRunId],
-      `Reconciliation occurrence ${reconciliationRunId} was not complete`,
-      'CORRUPT_STATE',
-    );
-    if (row.status !== 'SUCCESS' && row.status !== 'PARTIAL') {
+    const loaded = await getSelectedSyncStorageCapabilities(database)
+      .pollingReconciliation.loadReconciliation({ reconciliationRunId });
+    if (
+      loaded.kind === 'MISSING' ||
+      (loaded.value.status !== 'SUCCESS' && loaded.value.status !== 'PARTIAL')
+    ) {
       throw new SyncPersistenceCommandError(
         'CORRUPT_STATE',
         `Reconciliation occurrence ${reconciliationRunId} was not complete`,
@@ -726,11 +688,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     }
     return {
       reconciliationRunId,
-      state: row.status,
-      matchedCount: row.matched_count,
-      unmappedCount: row.unmapped_count,
-      pendingManualReviewCount: row.pending_manual_review_count,
-      policySatisfied: booleanValue(row.policy_satisfied),
+      state: loaded.value.status,
+      matchedCount: loaded.value.matchedCount,
+      unmappedCount: loaded.value.unmappedCount,
+      pendingManualReviewCount: loaded.value.pendingManualReviewCount,
+      policySatisfied: loaded.value.policySatisfied,
     };
   }
 
@@ -779,49 +741,45 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     entityId: string,
     syncRunId: string,
   ): Promise<{ pollingRunId: string; recordCount: number } | undefined> {
-    const row = await selectOne<{ id: string; record_count: number }>(
-      this.#database,
-      remoteSyncStatements.selectCompletedPollingRunSummary,
-      [systemId, entityId, syncRunId],
-    );
-    return row === undefined
-      ? undefined
-      : { pollingRunId: row.id, recordCount: row.record_count };
+    const loaded = await getSelectedSyncStorageCapabilities(this.#database)
+      .pollingReconciliation.loadCompleted({
+        systemId,
+        entityId,
+        syncRunId,
+      });
+    return loaded.kind === 'FOUND' ? loaded.value : undefined;
   }
 
   public async getLatestCompletePollingRunId(
     systemId: string,
     entityId: string,
   ): Promise<string | undefined> {
-    const row = await selectOne<{ id: string }>(
-      this.#database,
-      remoteSyncStatements.selectLatestCompletePollingRun,
-      [systemId, entityId],
-    );
-    return row?.id;
+    const loaded = await getSelectedSyncStorageCapabilities(this.#database)
+      .pollingReconciliation.loadLatestComplete({ systemId, entityId });
+    return loaded.kind === 'FOUND'
+      ? loaded.value.pollingRunId
+      : undefined;
   }
 
   public async listLatestSyncLogs(
     systemId: string,
     entityId: string,
   ): Promise<PersistedSyncLog[]> {
-    return selectAll<PersistedSyncLog>(
-      this.#database,
-      remoteSyncStatements.selectLatestSyncLogs,
-      [systemId, entityId],
-    );
+    return [...await getSelectedSyncStorageCapabilities(this.#database)
+      .pollingReconciliation.listLatestLogs({ systemId, entityId })];
   }
 
-  public listSyncLogsForPollingRun(
+  public async listSyncLogsForPollingRun(
     pollingRunId: string,
     systemId: string,
     entityId: string,
   ): Promise<PersistedSyncLog[]> {
-    return selectAll<PersistedSyncLog>(
-      this.#database,
-      remoteSyncStatements.selectSyncLogsForPollingRun,
-      [pollingRunId, systemId, entityId],
-    );
+    return [...await getSelectedSyncStorageCapabilities(this.#database)
+      .pollingReconciliation.listLogs({
+        pollingRunId,
+        systemId,
+        entityId,
+      })];
   }
 
   public async findReconciliationIdentity(
@@ -1006,58 +964,49 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<SyncPersistenceOccurrenceResult> {
     return executeAsyncEngineSyncReconciliationTransition(input, {
       runInTransaction: (apply) =>
-        this.transaction(async (database) =>
-          apply(
+        this.transaction(async (database) => {
+          const storage = getSelectedSyncStorageCapabilities(
+            database,
+          ).pollingReconciliation;
+          return apply(
             await this.reconciliationHandoffSnapshot(database, input),
             {
-          advanceSyncProcess: (advance) =>
-            advancePostgresSyncProcess(database, advance),
-          beginReconciliation: async (begin) => {
-            await execute(
-              database,
-              remoteSyncStatements.insertReconciliationRuns,
-              [
-                begin.reconciliationRunId,
-                begin.sourceSystemId,
-                begin.targetSystemId,
-                begin.entityId,
-              ],
-            );
-          },
-          completeReconciliation: (complete) =>
-            this.completeReconciliation(complete, database),
-          reconciliationEvidence: (reconciliationRunId) =>
-            this.reconciliationContributionEvidenceIn(
-              database,
-              reconciliationRunId,
-            ),
-          pollingEvidenceRevision: async () =>
-            engineSyncReconciliationPollingEvidenceRevision(
-              await this.reconciliationHandoffSnapshot(database, input),
-            ),
+              advanceSyncProcess: (advance) =>
+                advancePostgresSyncProcess(database, advance),
+              beginReconciliation: (begin) =>
+                storage.beginReconciliation(begin),
+              completeReconciliation: (complete) =>
+                storage.completeReconciliation(complete),
+              reconciliationEvidence: (reconciliationRunId) =>
+                this.reconciliationContributionEvidenceIn(
+                  database,
+                  reconciliationRunId,
+                ),
+              pollingEvidenceRevision: async () =>
+                engineSyncReconciliationPollingEvidenceRevision(
+                  await this.reconciliationHandoffSnapshot(database, input),
+                ),
             },
-          )
-        ),
+          );
+        }),
       recordFailure: (failure) =>
         this.transaction(async (database) => {
-          if (failure.pollingRunId !== undefined) {
-            await execute(
-              database,
-              remoteSyncStatements.updatePollingRunsSetStatusById,
-              [failure.message, failure.pollingRunId],
-            );
-          }
-          await execute(
+          const storage = getSelectedSyncStorageCapabilities(
             database,
-            remoteSyncStatements.failIncompleteReconciliationRun,
-            [
-              input.reconciliationRunId,
-              input.sourceSystemId,
-              input.targetSystemId,
-              input.entityId,
-              failure.message,
-            ],
-          );
+          ).pollingReconciliation;
+          if (failure.pollingRunId !== undefined) {
+            await storage.fail({
+              pollingRunId: failure.pollingRunId,
+              errorMessage: failure.message,
+            });
+          }
+          await storage.failReconciliation({
+            reconciliationRunId: input.reconciliationRunId,
+            sourceSystemId: input.sourceSystemId,
+            targetSystemId: input.targetSystemId,
+            entityId: input.entityId,
+            message: failure.message,
+          });
         }),
     });
   }
@@ -1066,44 +1015,18 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
   ): Promise<EngineSyncReconciliationHandoffSnapshot> {
-    const storage = getSelectedSyncStorageCapabilities(database).syncOccurrence;
-    await storage.lock({ syncRunId: input.syncRunId });
-    const loaded = await storage.load({ syncRunId: input.syncRunId });
+    const capabilities = getSelectedSyncStorageCapabilities(database);
+    await capabilities.syncOccurrence.lock({ syncRunId: input.syncRunId });
+    const loaded = await capabilities.syncOccurrence.load({
+      syncRunId: input.syncRunId,
+    });
     const run = loaded.kind === 'FOUND' ? loaded.value : undefined;
-    const polling = await selectOne<{
-      id: string;
-      status: string;
-      record_count: number | string;
-      sync_run_id: string | null;
-      system_id: string;
-      entity_id: string;
-    }>(
-      database,
-      remoteSyncStatements.selectPollingRunForHandoff,
-      [
-        input.pollingRunId,
-        input.syncRunId,
-        input.sourceSystemId,
-        input.entityId,
-      ],
-    );
-    const current = await selectOne<{ id: string }>(
-      database,
-      remoteSyncStatements.selectCurrentPollingRunForReconciliation,
-      [input.syncRunId, input.sourceSystemId, input.entityId],
-    );
-    const persisted = await selectAll<{
-      id: string;
-      system_id: string;
-      entity_id: string;
-      external_id: string;
-      sync_run_id: string;
-      polling_run_id: string;
-    }>(
-      database,
-      remoteSyncStatements.selectPollingEvidenceByPollingRunIdForUpdate,
-      [input.pollingRunId],
-    );
+    const handoff = await capabilities.pollingReconciliation.loadHandoff({
+      pollingRunId: input.pollingRunId,
+      syncRunId: input.syncRunId,
+      systemId: input.sourceSystemId,
+      entityId: input.entityId,
+    });
     return {
       run: run === undefined
         ? undefined
@@ -1113,14 +1036,9 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             leaseExpiresAt: run.leaseExpiresAt,
             completedAt: run.completedAt,
           },
-      currentPollingRunId: current?.id,
-      polling: polling === undefined
-        ? undefined
-        : {
-            ...polling,
-            record_count: Number(polling.record_count),
-          },
-      pollingEvidence: persisted,
+      currentPollingRunId: handoff.currentPollingRunId,
+      polling: handoff.polling,
+      pollingEvidence: handoff.evidence,
     };
   }
 
@@ -1898,19 +1816,22 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         })),
       latestBootstrapRunId: async () =>
         (await this.latestBootstrapIn(database, command.processName))?.id,
-      pollingCompletedAt: async () =>
-        (await selectAll<{
-          id: string;
-          completed_at: string | Date | null;
-        }>(
+      pollingCompletedAt: async () => {
+        const storage = getSelectedSyncStorageCapabilities(
           database,
-          remoteSyncStatements.selectPollingRunsByIdForUpdate,
-          [
-            command.expectedSourcePollingRunId,
-            command.expectedTargetPollingRunId,
-          ],
-        )).map(({ completed_at }) =>
-          completed_at === null ? null : timestamp(completed_at)),
+        ).pollingReconciliation;
+        return Promise.all([
+          command.expectedSourcePollingRunId,
+          command.expectedTargetPollingRunId,
+        ].map(async (pollingRunId) => {
+          const loaded = await storage.load({ pollingRunId });
+          return loaded.kind === 'MISSING' ||
+              loaded.value.status !== 'SUCCESS' ||
+              loaded.value.completedAt === null
+            ? null
+            : timestamp(loaded.value.completedAt);
+        }));
+      },
       activationPlan: () =>
         this.bootstrapActivationPlan(database, command.bootstrapRunId),
       applyMapping: async (mapping) => {
@@ -2154,10 +2075,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       });
     } catch (error) {
       if (plan.beginReconciliation !== undefined) {
-        await execute(this.#database, remoteSyncStatements.failReconciliationRun, [
-          `Reconciliation failed: ${errorMessage(error)}`,
-          plan.beginReconciliation.reconciliationRunId,
-        ]);
+        await getSelectedSyncStorageCapabilities(
+          this.#database,
+        ).pollingReconciliation.failReconciliation({
+          ...plan.beginReconciliation,
+          reconciliationRunId:
+            plan.beginReconciliation.reconciliationRunId,
+          message: `Reconciliation failed: ${errorMessage(error)}`,
+        });
       }
       throw error;
     }
@@ -2288,13 +2213,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           'ARCHIVED',
         );
       case 'markSyncLogsState':
-        for (const log of effect.logs) {
-          await execute(
-            database,
-            remoteSyncStatements.updateSyncLogsSetReconciliationStateById,
-            [effect.state, effect.state, log.id],
-          );
-        }
+        await getSelectedSyncStorageCapabilities(
+          database,
+        ).pollingReconciliation.markLogsState({
+          logs: effect.logs,
+          state: effect.state,
+        });
         return genericResult(
           'MARK_SYNC_LOGS_STATE',
           'SYNC_LOG',
@@ -2329,84 +2253,59 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       entityId: string;
     },
   ): Promise<void> {
-    const polling = input.pollingRunId === undefined
-      ? await selectOne<{
-          id: string;
-          status: string;
-          record_count: number;
-          sync_run_id: string | null;
-        }>(
-          this.#database,
-          remoteSyncStatements.selectLatestPollingStatus,
-          [input.sourceSystemId, input.entityId],
-        )
-      : await selectOne<{
-          id: string;
-          status: string;
-          record_count: number;
-          sync_run_id: string | null;
-        }>(
-          this.#database,
-          remoteSyncStatements.selectPollingRunForReconciliation,
-          [
-            input.pollingRunId,
-            input.syncRunId,
-            input.sourceSystemId,
-            input.entityId,
-          ],
-        );
+    const storage = getSelectedSyncStorageCapabilities(
+      this.#database,
+    ).pollingReconciliation;
+    const prerequisite = await storage.loadPrerequisite({
+      ...(input.pollingRunId === undefined
+        ? {}
+        : { pollingRunId: input.pollingRunId }),
+      ...(input.syncRunId === undefined ? {} : { syncRunId: input.syncRunId }),
+      systemId: input.sourceSystemId,
+      entityId: input.entityId,
+    });
+    const polling = prerequisite.kind === 'FOUND'
+      ? prerequisite.value.polling
+      : undefined;
     let pollingComplete = polling?.status === 'SUCCESS';
-    if (pollingComplete && polling !== undefined) {
+    if (pollingComplete && prerequisite.kind === 'FOUND') {
       try {
-        const persisted = await selectAll<{
-          id: string;
-          system_id: string;
-          entity_id: string;
-          external_id: string;
-          sync_run_id: string;
-          polling_run_id: string;
-        }>(
-          this.#database,
-          remoteSyncStatements.selectPollingEvidenceByPollingRunId,
-          [polling.id],
-        );
         assertEnginePersistedPollingEvidence({
-          pollingRunId: polling.id,
+          pollingRunId: polling!.pollingRunId,
           systemId: input.sourceSystemId,
           entityId: input.entityId,
-          syncRunId: polling.sync_run_id ?? '',
-          recordCount: polling.record_count,
-          persisted,
+          syncRunId: polling!.syncRunId ?? '',
+          recordCount: polling!.recordCount,
+          persisted: prerequisite.value.evidence,
         });
       } catch (error) {
-        await execute(
-          this.#database,
-          remoteSyncStatements.updatePollingRunsSetStatusById,
-          [errorMessage(error), polling.id],
-        );
+        await storage.fail({
+          pollingRunId: polling!.pollingRunId,
+          errorMessage: errorMessage(error),
+        });
         pollingComplete = false;
       }
     }
     if (!pollingComplete) {
-      await execute(this.#database, remoteSyncStatements.failIncompleteReconciliationRun, [
-        input.reconciliationRunId,
-        input.sourceSystemId,
-        input.targetSystemId,
-        input.entityId,
-        'Reconciliation requires a complete source snapshot',
-      ]);
+      await storage.failReconciliation({
+        reconciliationRunId: input.reconciliationRunId,
+        sourceSystemId: input.sourceSystemId,
+        targetSystemId: input.targetSystemId,
+        entityId: input.entityId,
+        message: 'Reconciliation requires a complete source snapshot',
+      });
       throw new SyncPersistenceCommandError(
         'INVALID_PHASE',
         `Reconciliation requires a complete source snapshot for run ` +
           input.reconciliationRunId,
       );
     }
-    await execute(this.#database, remoteSyncStatements.insertReconciliationRuns, [
-      input.reconciliationRunId,
-      input.sourceSystemId,
-      input.targetSystemId,
-      input.entityId,
-    ]);
+    await storage.beginReconciliation({
+      reconciliationRunId: input.reconciliationRunId,
+      sourceSystemId: input.sourceSystemId,
+      targetSystemId: input.targetSystemId,
+      entityId: input.entityId,
+    });
   }
 
   private async completeReconciliation(
@@ -2422,22 +2321,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     },
     database: SyncDatabase = this.#database,
   ): Promise<void> {
-    const result = effect.result;
-    await execute(database, remoteSyncStatements.completeReconciliationRunResult, [
-      result.matchedCount,
-      result.unmappedCount,
-      result.pendingManualReviewCount,
-      result.status,
-      Number(result.policySatisfied),
-      result.policySatisfied
-        ? `Reconciliation completed: ${result.matchedCount} matched, ` +
-          `${result.unmappedCount} unmapped, ` +
-          `${result.pendingManualReviewCount} pending manual review; policy satisfied`
-        : `Reconciliation completed: ${result.matchedCount} matched, ` +
-          `${result.unmappedCount} unmapped, ` +
-          `${result.pendingManualReviewCount} pending manual review; policy unsatisfied`,
-      effect.reconciliationRunId,
-    ]);
+    await getSelectedSyncStorageCapabilities(database)
+      .pollingReconciliation.completeReconciliation(effect);
   }
 
   private async recordSyncProcess(input: {
@@ -2600,100 +2485,25 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     return outcome.kind === 'APPLIED';
   }
 
-  private async ensurePollingEntities(
-    system: PollingSystemRegistration,
-    entity: PollingEntityRegistration,
-  ): Promise<void> {
-    await execute(this.#database, remoteSyncStatements.insertSystemsOnConflict, [system.id, system.name, system.connectionType]);
-    await execute(this.#database, remoteSyncStatements.insertEntitiesOnConflict, [entity.id, entity.name, JSON.stringify(entity.schema)]);
-  }
-
-  private async publishPollingRun(
-    database: SyncDatabase,
-    input: AcquirePollingInput,
-    records: readonly PollingRecord[],
-  ): Promise<void> {
-    const externalIds = records.map(({ externalId }) => externalId);
-    await execute(database, remoteSyncStatements.deleteSyncLogsByPollingRunId, [
-      input.pollingRunId,
-    ]);
-    for (const record of records) {
-      const sourceVersion = sourceVersionFromObservation(
-        record.observationMetadata,
-      );
-      await execute(database, remoteSyncStatements.insertSyncLogsOnConflict, [
-        record.id,
-        input.system.id,
-        input.entity.id,
-        record.externalId,
-        record.identifier,
-        JSON.stringify(record.sourceRepresentation),
-        JSON.stringify(record.identityProjection),
-        JSON.stringify(record.transferProjection),
-        JSON.stringify(record.sourceRepresentation),
-        JSON.stringify(record.observationMetadata),
-        input.syncRunId,
-        input.pollingRunId,
-        sourceVersion?.kind ?? null,
-        sourceVersion?.value ?? null,
-      ]);
-    }
-    const persistedEvidence = await selectAll<{
-      id: string;
-      system_id: string;
-      entity_id: string;
-      external_id: string;
-      sync_run_id: string;
-      polling_run_id: string;
-    }>(
-      database,
-      remoteSyncStatements.selectPollingEvidenceByPollingRunId,
-      [input.pollingRunId],
-    );
-    assertEnginePollingEvidence({
-      pollingRunId: input.pollingRunId,
-      systemId: input.system.id,
-      entityId: input.entity.id,
-      syncRunId: input.syncRunId,
-      records,
-      persisted: persistedEvidence,
-    });
-    if (input.preserveMappings !== true && externalIds.length > 0) {
-      await execute(
-        database,
-        remoteSyncStatements.archiveUnseenSyncMappings,
-        [input.entity.id, input.system.id, ...externalIds],
-      );
-    } else if (input.preserveMappings !== true) {
-      await execute(database, remoteSyncStatements.archiveUnpresentedMappings, [input.entity.id, input.system.id]);
-    }
-    await execute(database, remoteSyncStatements.updatePollingRunsSetRecordCountById, [records.length, input.syncRunId, input.pollingRunId]);
-  }
-
   private async pollingResult(
     kind: SyncPersistencePollingResult['kind'],
     pollingRunId: string,
   ): Promise<SyncPersistencePollingResult> {
-    const row = await requireOne<{
-      id: string;
-      status: string;
-      completed_at: string | Date | null;
-      record_count: number;
-      error_message: string | null;
-    }>(
-      this.#database,
-      remoteSyncStatements.selectPollingRunsById,
-      [pollingRunId],
-      `Polling run ${pollingRunId} was not found after command ${kind}`,
-      'CORRUPT_STATE',
-    );
+    const loaded = await getSelectedSyncStorageCapabilities(this.#database)
+      .pollingReconciliation.load({ pollingRunId });
+    if (loaded.kind === 'MISSING') {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Polling run ${pollingRunId} was not found after command ${kind}`,
+      );
+    }
     return {
       kind,
       occurrenceType: 'POLLING_RUN',
-      occurrenceId: row.id,
-      state: row.status,
-      recordCount: row.record_count,
-      revision: digest(row),
+      occurrenceId: loaded.value.pollingRunId,
+      state: loaded.value.status,
+      recordCount: loaded.value.recordCount,
+      revision: digest(loaded.value),
     };
   }
 
@@ -2862,45 +2672,33 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         `Sync Bootstrap run ${bootstrapRunId} lacks activation evidence`,
       );
     }
-    const sourcePolling = await selectOne<{
-      record_count: number | string;
-      status: string;
-    }>(
+    const pollingStorage = getSelectedSyncStorageCapabilities(
       database,
-      remoteSyncStatements.selectPollingRunsById,
-      [run.source_polling_run_id],
-    );
-    if (sourcePolling === undefined || sourcePolling.status !== 'SUCCESS') {
+    ).pollingReconciliation;
+    const sourcePolling = await pollingStorage.load({
+      pollingRunId: run.source_polling_run_id,
+    });
+    if (sourcePolling.kind === 'MISSING' ||
+        sourcePolling.value.status !== 'SUCCESS') {
       throw new Error('Bootstrap activation source snapshot is incomplete');
     }
-    const targetPolling = await selectOne<{
-      record_count: number | string;
-      status: string;
-    }>(
-      database,
-      remoteSyncStatements.selectPollingRunsById,
-      [run.target_polling_run_id],
-    );
-    if (targetPolling === undefined || targetPolling.status !== 'SUCCESS') {
+    const targetPolling = await pollingStorage.load({
+      pollingRunId: run.target_polling_run_id,
+    });
+    if (targetPolling.kind === 'MISSING' ||
+        targetPolling.value.status !== 'SUCCESS') {
       throw new Error('Bootstrap activation target snapshot is incomplete');
     }
-    const sourceLogs = await selectAll<{
-      external_id: string;
-      payload: string | Record<string, unknown>;
-      transfer_projection: string | Record<string, unknown>;
-    }>(
-      database,
-      remoteSyncStatements.selectBootstrapActivationLogs,
-      [run.source_polling_run_id, run.source_system_id, run.entity_id],
-    );
-    const targetLogs = await selectAll<{
-      external_id: string;
-      transfer_projection: string | Record<string, unknown>;
-    }>(
-      database,
-      remoteSyncStatements.selectBootstrapActivationProjections,
-      [run.target_polling_run_id, run.target_system_id, run.entity_id],
-    );
+    const sourceLogs = await pollingStorage.listLogs({
+      pollingRunId: run.source_polling_run_id,
+      systemId: run.source_system_id,
+      entityId: run.entity_id,
+    });
+    const targetLogs = await pollingStorage.listLogs({
+      pollingRunId: run.target_polling_run_id,
+      systemId: run.target_system_id,
+      entityId: run.entity_id,
+    });
     const outcomes = await selectAll<{
       system_id: string;
       external_id: string;
@@ -2917,8 +2715,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       entityId: run.entity_id,
       sourcePollingRunId: run.source_polling_run_id,
       targetPollingRunId: run.target_polling_run_id,
-      sourceRecordCount: Number(sourcePolling.record_count),
-      targetRecordCount: Number(targetPolling.record_count),
+      sourceRecordCount: sourcePolling.value.recordCount,
+      targetRecordCount: targetPolling.value.recordCount,
       outcomes: outcomes.map((outcome) => ({
         systemId: outcome.system_id,
         externalId: outcome.external_id,
@@ -3172,32 +2970,29 @@ async function advancePostgresSyncProcess(
       `Sync Run ${input.syncRunId} was not found`,
     );
   }
-  const polling = input.phase === 'RECONCILING'
-    ? await selectOne(
-      database,
-      remoteSyncStatements.selectReconciliationPollingPrerequisite,
-      [input.pollingRunId ?? '', input.syncRunId],
-    )
-    : undefined;
-  const reconciliation = input.phase === 'ACTIONS_READY' &&
+  const pollingComplete = input.phase === 'RECONCILING'
+    ? await getSelectedSyncStorageCapabilities(database)
+      .pollingReconciliation.isCompleteForPhase({
+        pollingRunId: input.pollingRunId ?? '',
+        syncRunId: input.syncRunId,
+      })
+    : false;
+  const reconciliationComplete = input.phase === 'ACTIONS_READY' &&
     input.pollingRunId !== undefined &&
     input.reconciliationRunId !== undefined
-    ? await selectOne(
-          database,
-          remoteSyncStatements.selectReconciliationRunsBySyncRunIdAndId,
-          [
-            input.pollingRunId,
-            input.syncRunId,
-            input.reconciliationRunId,
-          ],
-        )
-    : undefined;
+    ? await getSelectedSyncStorageCapabilities(database)
+      .pollingReconciliation.isReconciliationCompleteForPhase({
+        pollingRunId: input.pollingRunId,
+        syncRunId: input.syncRunId,
+        reconciliationRunId: input.reconciliationRunId,
+      })
+    : false;
   assertEngineSyncOccurrenceTransition({
     syncRunId: input.syncRunId,
     currentPhase: run.phase,
     requestedPhase: input.phase,
-    pollingComplete: polling !== undefined,
-    reconciliationComplete: reconciliation !== undefined,
+    pollingComplete,
+    reconciliationComplete,
   });
   const claimed = await storage.claimPhase({
     syncRunId: input.syncRunId,
