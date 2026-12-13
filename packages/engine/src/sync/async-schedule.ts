@@ -23,15 +23,15 @@ import {
 } from './occurrence-trigger.js';
 import {
   advanceSyncSchedule,
+  claimSyncSchedule,
+  resumeSyncScheduleClaim,
   type SyncScheduleAdvancementAdapter,
+  type SyncScheduleClaimAdapter,
 } from './schedule-advancement.js';
-import { nextOccurrence, latestOccurrenceAtOrBefore } from './schedule.js';
+import { nextOccurrence } from './schedule-recurrence.js';
 import { normalizeRemoteTimestamp } from '../persistence/remote-values.js';
 import {
-  evaluateEngineSyncScheduleAdmission,
-  executeAsyncEngineSyncOccurrenceRecovery,
   planEngineSyncOccurrenceIdentity,
-  planEngineSyncOccurrenceRecovery,
   shouldEngineAwaitSyncBootstrapStart,
 } from '../persistence/engine-sync-lifecycle.js';
 
@@ -258,103 +258,134 @@ export class AsyncSyncScheduleService {
   ): Promise<SyncRunClaim | undefined> {
     const now = options.now ?? new Date();
     const leaseDurationMs = options.leaseDurationMs ?? 5 * 60_000;
-    const leaseExpiresAt = new Date(
-      now.getTime() + leaseDurationMs,
-    ).toISOString();
     return await this.database.transaction(async (transaction) => {
       await transaction.sync.lockSyncSchedule(processName);
-      const schedule = await this.loadSchedule(transaction, processName);
-      const admission = evaluateEngineSyncScheduleAdmission({
-        scheduleRegistered: schedule !== undefined,
-        bootstrapRequired: schedule === undefined
-          ? false
-          : await transaction.sync.isBootstrapRequired(processName),
-        enabled: schedule?.enabled ?? false,
-      });
-      if (
-        admission !== 'ADMITTED' ||
-        schedule === undefined
-      ) {
-        return undefined;
-      }
-      if (schedule.activeRunId !== undefined) {
-        return await this.resumeActiveRun(
-          transaction,
-          schedule.activeRunId,
-          options.owner,
-          now,
-          leaseExpiresAt,
+      return await claimSyncSchedule(
+        this.createClaimAdapter(transaction),
+        {
           processName,
-        );
-      }
-      if (new Date(schedule.nextDueAt).getTime() > now.getTime()) {
-        return undefined;
-      }
-      const occurrenceAt = latestOccurrenceAtOrBefore(
-        schedule.recurrence,
-        schedule.timeZone,
-        now,
+          owner: options.owner,
+          now,
+          leaseDurationMs,
+        },
       );
-      const nextDueAt = nextOccurrence(
-        schedule.recurrence,
-        schedule.timeZone,
-        occurrenceAt,
-      ).toISOString();
-      const existing = await this.loadRunForOccurrence(
-        transaction,
-        schedule.processName,
-        occurrenceAt.toISOString(),
-      );
-      const recovery = planEngineSyncOccurrenceRecovery({
-        existingRunId: existing?.id,
-        completedAt: existing === undefined
-          ? undefined
-          : this.completedAt(existing),
-        processName: schedule.processName,
-        occurrenceAt: occurrenceAt.toISOString(),
-        owner: options.owner,
+    });
+  }
+
+  private createClaimAdapter(
+    database: AsyncPersistenceOperation,
+  ): SyncScheduleClaimAdapter {
+    return {
+      loadSchedule: (processName) =>
+        this.loadSchedule(database, processName),
+      isBootstrapRequired: (processName) =>
+        database.sync.isBootstrapRequired(processName),
+      loadRun: async (runId, processName) => {
+        const run = await this.loadRun(database, runId);
+        if (run === undefined) {
+          throw new Error(
+            `Schedule ${processName} references missing run ${runId}`,
+          );
+        }
+        return {
+          phase: run.phase,
+          leaseOwner: run.lease_owner,
+          leaseExpiresAt: run.lease_expires_at === null
+            ? null
+            : normalizeRemoteTimestamp(run.lease_expires_at),
+        };
+      },
+      loadClaim: async (runId) => this.toClaim(
+        await this.loadRunOrThrow(database, runId),
+      ),
+      claimExpiredRun: async (
+        runId,
+        owner,
         now,
         leaseExpiresAt,
-        nextDueAt,
-      });
-      return executeAsyncEngineSyncOccurrenceRecovery(recovery, {
-        create: async (occurrence) =>
-          this.toClaim(await this.persistOccurrence(transaction, schedule, {
-            occurrenceAt: occurrence.occurrenceAt,
-            sourceKind: 'schedule',
-            owner: occurrence.owner,
-            leaseExpiresAt: occurrence.leaseExpiresAt,
-            nextDueAt: occurrence.nextDueAt,
-          })),
-        preserve: async (plannedSchedule) => {
-          await this.execute(transaction, `
-            UPDATE sync_schedules
-            SET next_due_at = ?,
-                active_run_id = NULL,
-                lease_owner = NULL,
-                lease_expires_at = NULL,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE process_name = ?
-          `, [plannedSchedule.nextDueAt, plannedSchedule.processName]);
-        },
-        attach: async (attachment) => {
-          await this.execute(transaction, `
-            UPDATE sync_schedules
-            SET active_run_id = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE process_name = ?
-          `, [attachment.runId, attachment.processName]);
-        },
-        resume: (lease) => this.resumeActiveRun(
-          transaction,
-          lease.runId,
-          lease.owner,
-          lease.now,
-          lease.expiresAt,
-          lease.processName,
-        ),
-      });
-    });
+        processName,
+      ) => {
+        const changed = await this.execute(database, `
+          UPDATE sync_runs
+          SET lease_owner = ?,
+              lease_expires_at = ?,
+              attempts = attempts + 1,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+            AND completed_at IS NULL
+            AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+        `, [owner, leaseExpiresAt, runId, now.toISOString()]);
+        if (changed.affectedRows !== 1) {
+          return false;
+        }
+        await this.execute(database, `
+          UPDATE sync_schedules
+          SET lease_owner = ?,
+              lease_expires_at = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `, [owner, leaseExpiresAt, processName]);
+        return true;
+      },
+      loadRunForOccurrence: async (
+        processName,
+        scheduledOccurrenceAt,
+      ) => {
+        const run = await this.loadRunForOccurrence(
+          database,
+          processName,
+          scheduledOccurrenceAt,
+        );
+        return run === undefined
+          ? undefined
+          : { id: run.id, completedAt: this.completedAt(run) };
+      },
+      createClaimedOccurrence: async (schedule, occurrence) =>
+        this.toClaim(await this.persistOccurrence(database, schedule, {
+          occurrenceAt: occurrence.occurrenceAt,
+          sourceKind: 'schedule',
+          owner: occurrence.owner,
+          leaseExpiresAt: occurrence.leaseExpiresAt,
+          nextDueAt: occurrence.nextDueAt,
+        })),
+      preserveOccurrence: async (processName, nextDueAt) => {
+        await this.execute(database, `
+          UPDATE sync_schedules
+          SET next_due_at = ?,
+              active_run_id = NULL,
+              lease_owner = NULL,
+              lease_expires_at = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `, [nextDueAt, processName]);
+      },
+      attachOccurrence: async (processName, runId) => {
+        await this.execute(database, `
+          UPDATE sync_schedules
+          SET active_run_id = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `, [runId, processName]);
+      },
+    };
+  }
+
+  private async resumeActiveRun(
+    database: AsyncPersistenceOperation,
+    runId: string,
+    owner: string,
+    now: Date,
+    leaseExpiresAt: string,
+    processName: string,
+  ): Promise<SyncRunClaim | undefined> {
+    return await resumeSyncScheduleClaim(
+      this.createClaimAdapter(database),
+      runId,
+      owner,
+      now,
+      leaseExpiresAt,
+      processName,
+    );
   }
 
   private async renewLease(
@@ -464,52 +495,6 @@ export class AsyncSyncScheduleService {
       `, [runId, owner]);
       return true;
     });
-  }
-
-  private async resumeActiveRun(
-    database: AsyncPersistenceOperation,
-    runId: string,
-    owner: string,
-    now: Date,
-    leaseExpiresAt: string,
-    processName: string,
-  ): Promise<SyncRunClaim | undefined> {
-    const activeRun = await this.loadRun(database, runId);
-    if (activeRun === undefined) {
-      throw new Error(
-        `Schedule ${processName} references missing run ${runId}`,
-      );
-    }
-    if (activeRun.phase === 'ACTIONS_READY') return undefined;
-    if (
-      activeRun.lease_expires_at !== null &&
-      new Date(activeRun.lease_expires_at).getTime() > now.getTime()
-    ) {
-      return activeRun.lease_owner === owner
-        ? this.toClaim(activeRun)
-        : undefined;
-    }
-    const changed = await this.execute(database, `
-      UPDATE sync_runs
-      SET lease_owner = ?,
-          lease_expires_at = ?,
-          attempts = attempts + 1,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-        AND completed_at IS NULL
-        AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
-    `, [owner, leaseExpiresAt, runId, now.toISOString()]);
-    if (changed.affectedRows !== 1) return undefined;
-    await this.execute(database, `
-      UPDATE sync_schedules
-      SET lease_owner = ?,
-          lease_expires_at = ?,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE process_name = ?
-    `, [owner, leaseExpiresAt, processName]);
-    return this.toClaim(
-      await this.loadRunOrThrow(database, runId),
-    );
   }
 
   private async persistOccurrence(
