@@ -199,12 +199,8 @@ import {
   assertEnginePersistedPollingEvidence,
   assertEnginePollingEvidence,
   assertEngineReconciliationContributionEvidence,
-  assertEngineSyncBootstrapStart,
-  assertEngineSyncBootstrapCurrent,
   assertEngineSyncBootstrapPhase,
-  assertEngineSyncBootstrapRefreshEvidence,
   assertEngineSyncBootstrapReport,
-  assertEngineSyncBootstrapReviewable,
   assertEngineSyncBootstrapRevision,
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
@@ -221,8 +217,6 @@ import {
   planEngineSyncBootstrapPairingReview,
   planEngineSyncBootstrapReviewHandoff,
   planEngineSyncBootstrapTargetClassification,
-  planEngineSyncBootstrapProposalAcceptance,
-  resolveEngineSyncBootstrapOperatorCommand,
   resolveEngineSyncBootstrapScheduleRestoration,
   createAsyncEngineSyncLifecyclePersistenceEffects,
   createSyncEngineSyncLifecyclePersistenceEffects,
@@ -233,6 +227,15 @@ import {
   executeEngineSyncBootstrapActivationCommand,
   executeEngineSyncBootstrapActivationTransition,
 } from './engine-sync-bootstrap-activation-transition.js';
+import {
+  bootstrapRefreshInspection,
+  executeEngineSyncBootstrapPairingReviewTransition,
+  executeEngineSyncBootstrapProposalAcceptanceTransition,
+  executeEngineSyncBootstrapRefreshTransition,
+  executeEngineSyncBootstrapStartTransition,
+  executeEngineSyncBootstrapTargetClassificationTransition,
+  resolveEngineSyncBootstrapOperatorCommand,
+} from './engine-sync-bootstrap-review-transition.js';
 import {
   getAsyncEngineRetention,
   getSyncEngineRetention,
@@ -1965,26 +1968,29 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         const latest = this.#persistence.getLatestSyncBootstrapRun(
           command.processName,
         );
-        assertEngineSyncBootstrapStart(
+        return executeEngineSyncBootstrapStartTransition({
+          command,
           inspection,
-          latest?.id,
-          command.expectedRevision,
-        );
-        const started = this.#database.prepare(`
-          UPDATE sync_bootstrap_runs
-          SET status = 'BOOTSTRAPPING'
-          WHERE id = ?
-            AND status = 'AWAITING_START'
-        `).run(command.bootstrapRunId);
-        if (started.changes !== 1) {
-          throw new SyncPersistenceCommandError(
-            'INVALID_PHASE',
-            `Sync Bootstrap run ${command.bootstrapRunId} could not start`,
-          );
-        }
-        return this.inspectBootstrap({
-          processName: command.processName,
-          bootstrapRunId: command.bootstrapRunId,
+          latestBootstrapRunId: latest?.id,
+        }, {
+          start: () => {
+            const started = this.#database.prepare(`
+              UPDATE sync_bootstrap_runs
+              SET status = 'BOOTSTRAPPING'
+              WHERE id = ?
+                AND status = 'AWAITING_START'
+            `).run(command.bootstrapRunId);
+            if (started.changes !== 1) {
+              throw new SyncPersistenceCommandError(
+                'INVALID_PHASE',
+                `Sync Bootstrap run ${command.bootstrapRunId} could not start`,
+              );
+            }
+          },
+          result: () => this.inspectBootstrap({
+            processName: command.processName,
+            bootstrapRunId: command.bootstrapRunId,
+          }),
         });
       })();
     }
@@ -2050,37 +2056,99 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        assertEngineSyncBootstrapRevision(
-          inspection,
-          command.expectedRevision,
-        );
         const latest = this.#persistence.getLatestSyncBootstrapRun(
           command.processName,
         );
-        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
-        assertEngineSyncBootstrapReviewable(
+        const outcomeRows = this.#database.prepare(`
+          SELECT system_id, external_id, outcome, reason,
+                 candidate_ids, evidence, proposal
+          FROM sync_bootstrap_outcomes
+          WHERE bootstrap_run_id = ?
+        `).all(command.bootstrapRunId) as BootstrapProposalOutcomeRow[];
+        const reviewRows = this.#database.prepare(`
+          SELECT id, system_id, external_id, outcome, reason,
+                 candidate_ids, evidence, proposal, state, decision,
+                 decision_reason, reviewer, decided_at,
+                 approved_source_polling_run_id,
+                 approved_target_polling_run_id, approval_valid
+          FROM sync_bootstrap_review_cases
+          WHERE bootstrap_run_id = ?
+            AND required_for_activation = 1
+            AND snapshot_status = 'CURRENT'
+        `).all(command.bootstrapRunId) as BootstrapProposalReviewCaseRow[];
+        executeEngineSyncBootstrapPairingReviewTransition({
+          command,
           inspection,
-          {
-            sourcePollingRunId: command.expectedSourcePollingRunId,
-            targetPollingRunId: command.expectedTargetPollingRunId,
+          latestBootstrapRunId: latest?.id,
+          ...decodeBootstrapProposalAcceptanceEvidence({
+            outcomes: outcomeRows,
+            reviewCases: reviewRows,
+          }),
+        }, {
+          apply: (plan) => {
+            const caseIds = new Map(reviewRows.map((reviewRow) => [
+              bootstrapProposalRecordKey({
+                systemId: reviewRow.system_id,
+                externalId: reviewRow.external_id,
+              }),
+              reviewRow.id,
+            ]));
+            for (const effect of plan.reviewCases) {
+              const caseId = caseIds.get(
+                bootstrapProposalRecordKey(effect.identity),
+              );
+              if (caseId === undefined) {
+                throw new SyncPersistenceCommandError(
+                  'CORRUPT_STATE',
+                  'Bootstrap review plan is missing its persisted review case',
+                );
+              }
+              this.#database.prepare(`
+                UPDATE sync_bootstrap_review_cases
+                SET state = ?,
+                    decision = ?,
+                    decision_reason = ?,
+                    reviewer = ?,
+                    decided_at = ?,
+                    approved_source_polling_run_id = ?,
+                    approved_target_polling_run_id = ?,
+                    approval_valid = ?,
+                    proposal = ?,
+                    updated_at = ?
+                WHERE id = ?
+              `).run(
+                effect.state,
+                effect.decision,
+                effect.reason,
+                effect.reviewer,
+                effect.reviewedAt,
+                effect.sourcePollingRunId,
+                effect.targetPollingRunId,
+                effect.approvalValid ? 1 : 0,
+                JSON.stringify(effect.proposal),
+                effect.reviewedAt,
+                caseId,
+              );
+            }
+            for (const effect of plan.outcomes) {
+              this.#database.prepare(`
+                UPDATE sync_bootstrap_outcomes
+                SET proposal = ?
+                WHERE bootstrap_run_id = ?
+                  AND system_id = ?
+                  AND external_id = ?
+              `).run(
+                JSON.stringify(effect.proposal),
+                command.bootstrapRunId,
+                effect.identity.systemId,
+                effect.identity.externalId,
+              );
+            }
+            this.#persistence.advanceSyncBootstrapIfReady(
+              command.bootstrapRunId,
+            );
           },
-        );
-        this.#persistence.resolveSyncBootstrapPairing(
-          {
-            bootstrapRunId: command.bootstrapRunId,
-            expectedSourcePollingRunId:
-              command.expectedSourcePollingRunId,
-            expectedTargetPollingRunId:
-              command.expectedTargetPollingRunId,
-            sourceSystemRecordId: command.sourceSystemRecordId,
-            targetSystemRecordId: command.targetSystemRecordId,
-            reviewer: command.reviewer,
-            reason: command.reason,
-          },
-          command.kind === 'APPROVE_BOOTSTRAP_PAIRING'
-            ? 'APPROVE_MAPPING'
-            : 'REJECT_PAIRING',
-        );
+        });
         return this.inspectBootstrap({
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
@@ -2093,31 +2161,88 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        assertEngineSyncBootstrapRevision(
-          inspection,
-          command.expectedRevision,
-        );
         const latest = this.#persistence.getLatestSyncBootstrapRun(
           command.processName,
         );
-        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
-        assertEngineSyncBootstrapReviewable(
+        const outcomeRows = this.#database.prepare(`
+          SELECT system_id, external_id, outcome, reason,
+                 candidate_ids, evidence, proposal
+          FROM sync_bootstrap_outcomes
+          WHERE bootstrap_run_id = ?
+        `).all(command.bootstrapRunId) as BootstrapProposalOutcomeRow[];
+        const reviewRows = this.#database.prepare(`
+          SELECT id, system_id, external_id, outcome, reason,
+                 candidate_ids, evidence, proposal, state, decision,
+                 decision_reason, reviewer, decided_at,
+                 approved_source_polling_run_id,
+                 approved_target_polling_run_id, approval_valid
+          FROM sync_bootstrap_review_cases
+          WHERE bootstrap_run_id = ?
+            AND required_for_activation = 1
+            AND snapshot_status = 'CURRENT'
+        `).all(command.bootstrapRunId) as BootstrapProposalReviewCaseRow[];
+        executeEngineSyncBootstrapTargetClassificationTransition({
+          command,
           inspection,
-          {
-            sourcePollingRunId: command.expectedSourcePollingRunId,
-            targetPollingRunId: command.expectedTargetPollingRunId,
+          latestBootstrapRunId: latest?.id,
+          ...decodeBootstrapProposalAcceptanceEvidence({
+            outcomes: outcomeRows,
+            reviewCases: reviewRows,
+          }),
+        }, {
+          apply: (plan) => {
+            if (plan.reviewCase === undefined || plan.outcome === undefined) {
+              return;
+            }
+            const reviewId = reviewRows.find((reviewRow) =>
+              reviewRow.system_id === plan.reviewCase?.identity.systemId &&
+              reviewRow.external_id === plan.reviewCase?.identity.externalId
+            )?.id;
+            if (reviewId === undefined) {
+              throw new SyncPersistenceCommandError(
+                'CORRUPT_STATE',
+                'Bootstrap classification plan is missing its review case',
+              );
+            }
+            this.#database.prepare(`
+              UPDATE sync_bootstrap_review_cases
+              SET state = 'RESOLVED',
+                  decision = 'CLASSIFY_TARGET_ONLY',
+                  decision_reason = ?,
+                  reviewer = ?,
+                  decided_at = ?,
+                  approved_source_polling_run_id = ?,
+                  approved_target_polling_run_id = ?,
+                  approval_valid = 1,
+                  proposal = ?,
+                  updated_at = ?
+              WHERE id = ?
+            `).run(
+              plan.reviewCase.reason,
+              plan.reviewCase.reviewer,
+              plan.reviewCase.reviewedAt,
+              plan.reviewCase.sourcePollingRunId,
+              plan.reviewCase.targetPollingRunId,
+              JSON.stringify(plan.reviewCase.proposal),
+              plan.reviewCase.reviewedAt,
+              reviewId,
+            );
+            this.#database.prepare(`
+              UPDATE sync_bootstrap_outcomes
+              SET proposal = ?
+              WHERE bootstrap_run_id = ?
+                AND system_id = ?
+                AND external_id = ?
+            `).run(
+              JSON.stringify(plan.outcome.proposal),
+              command.bootstrapRunId,
+              plan.outcome.identity.systemId,
+              plan.outcome.identity.externalId,
+            );
+            this.#persistence.advanceSyncBootstrapIfReady(
+              command.bootstrapRunId,
+            );
           },
-        );
-        this.#persistence.classifySyncBootstrapTargetOnly({
-          bootstrapRunId: command.bootstrapRunId,
-          expectedSourcePollingRunId:
-            command.expectedSourcePollingRunId,
-          expectedTargetPollingRunId:
-            command.expectedTargetPollingRunId,
-          targetSystemRecordId: command.targetSystemRecordId,
-          classification: command.classification,
-          reviewer: command.reviewer,
-          reason: command.reason,
         });
         return this.inspectBootstrap({
           processName: command.processName,
@@ -2131,28 +2256,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        assertEngineSyncBootstrapRevision(
-          inspection,
-          command.expectedRevision,
-        );
-        assertEngineSyncBootstrapReviewable(
-          inspection,
-          {
-            sourcePollingRunId: command.expectedSourcePollingRunId,
-            targetPollingRunId: command.expectedTargetPollingRunId,
-          },
-        );
         const latest = this.#persistence.getLatestSyncBootstrapRun(
           command.processName,
         );
-        assertEngineSyncBootstrapCurrent(inspection, latest?.id);
-        if (inspection.targetSystemId === undefined) {
-          throw new SyncPersistenceCommandError(
-            'CORRUPT_STATE',
-            `Sync Bootstrap run ${inspection.bootstrapRunId} ` +
-              'has no target system',
-          );
-        }
         const outcomes = this.#database.prepare(`
           SELECT system_id, external_id, outcome, reason,
                  candidate_ids, evidence, proposal
@@ -2173,43 +2279,36 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           outcomes,
           reviewCases,
         });
-        const {
-          plan,
-          reviewer,
-          reason,
-          acceptedAt,
-        } = planEngineSyncBootstrapProposalAcceptance({
+        return executeEngineSyncBootstrapProposalAcceptanceTransition({
+          command,
+          inspection,
+          latestBootstrapRunId: latest?.id,
           ...evidence,
-          sourceSystemId: inspection.sourceSystemId,
-          targetSystemId: inspection.targetSystemId,
-          sourcePollingRunId: command.expectedSourcePollingRunId,
-          targetPollingRunId: command.expectedTargetPollingRunId,
-          reviewer: command.reviewer,
-          reason: command.reason,
-          now: command.now,
-        });
-        const casesByRecord = new Map(
-          reviewCases.map((reviewCase) => [
-            bootstrapProposalRecordKey({
-              systemId: reviewCase.system_id,
-              externalId: reviewCase.external_id,
-            }),
-            reviewCase,
-          ]),
-        );
-        for (const group of plan.acceptedGroups) {
-          for (const effect of group.effects) {
-            const existingCase = casesByRecord.get(
-              bootstrapProposalRecordKey(effect.record.identity),
+        }, {
+          apply: ({ plan, reviewer, reason, acceptedAt }) => {
+            const casesByRecord = new Map(
+              reviewCases.map((reviewCase) => [
+                bootstrapProposalRecordKey({
+                  systemId: reviewCase.system_id,
+                  externalId: reviewCase.external_id,
+                }),
+                reviewCase,
+              ]),
             );
-            if (effect.reviewCaseAction === 'CREATE') {
-              if (existingCase !== undefined) {
-                throw new SyncPersistenceCommandError(
-                  'CORRUPT_STATE',
-                  'Bootstrap proposal plan requested a duplicate review case',
+            for (const group of plan.acceptedGroups) {
+              for (const effect of group.effects) {
+                const existingCase = casesByRecord.get(
+                  bootstrapProposalRecordKey(effect.record.identity),
                 );
-              }
-              this.#database.prepare(`
+                if (effect.reviewCaseAction === 'CREATE') {
+                  if (existingCase !== undefined) {
+                    throw new SyncPersistenceCommandError(
+                      'CORRUPT_STATE',
+                      'Bootstrap proposal plan requested a duplicate ' +
+                        'review case',
+                    );
+                  }
+                  this.#database.prepare(`
                 INSERT INTO sync_bootstrap_review_cases (
                   id, bootstrap_run_id, system_id, external_id, reason,
                   candidate_ids, evidence, proposal, outcome, state,
@@ -2241,14 +2340,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
                 command.expectedTargetPollingRunId,
                 acceptedAt,
               );
-            } else {
-              if (existingCase === undefined) {
-                throw new SyncPersistenceCommandError(
-                  'CORRUPT_STATE',
-                  'Bootstrap proposal plan is missing its review case',
-                );
-              }
-              this.#database.prepare(`
+                } else {
+                  if (existingCase === undefined) {
+                    throw new SyncPersistenceCommandError(
+                      'CORRUPT_STATE',
+                      'Bootstrap proposal plan is missing its review case',
+                    );
+                  }
+                  this.#database.prepare(`
                 UPDATE sync_bootstrap_review_cases
                 SET state = 'RESOLVED',
                     decision = ?,
@@ -2272,8 +2371,8 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
                 acceptedAt,
                 existingCase.id,
               );
-            }
-            this.#database.prepare(`
+                }
+                this.#database.prepare(`
               UPDATE sync_bootstrap_outcomes
               SET proposal = ?
               WHERE bootstrap_run_id = ?
@@ -2285,24 +2384,26 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
               effect.record.identity.systemId,
               effect.record.identity.externalId,
             );
+              }
+            }
+            this.#persistence.advanceSyncBootstrapIfReady(
+              command.bootstrapRunId,
+            );
+            return {
+              ...this.inspectBootstrap({
+                processName: command.processName,
+                bootstrapRunId: command.bootstrapRunId,
+              }),
+              reviewer,
+              reason,
+              acceptedAt,
+              acceptedProposalGroupCount: plan.acceptedGroups.length,
+              acceptedCounts: plan.acceptedCounts,
+              userDecidedSkipCount: plan.userDecidedSkipCount,
+              ambiguousSkipCount: plan.ambiguousSkipCount,
+            };
           }
-        }
-        this.#persistence.advanceSyncBootstrapIfReady(
-          command.bootstrapRunId,
-        );
-        return {
-          ...this.inspectBootstrap({
-            processName: command.processName,
-            bootstrapRunId: command.bootstrapRunId,
-          }),
-          reviewer,
-          reason,
-          acceptedAt,
-          acceptedProposalGroupCount: plan.acceptedGroups.length,
-          acceptedCounts: plan.acceptedCounts,
-          userDecidedSkipCount: plan.userDecidedSkipCount,
-          ambiguousSkipCount: plan.ambiguousSkipCount,
-        };
+        });
       })();
     }
     if (command.kind === 'ACTIVATE_BOOTSTRAP') {
@@ -3073,67 +3174,40 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       processName: command.processName,
       bootstrapRunId: command.bootstrapRunId,
     });
-    assertEngineSyncBootstrapRevision(before, command.expectedRevision);
-    assertEngineSyncBootstrapPhase(
-      before,
-      ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
-      'refreshed',
-    );
     const latest = this.#persistence.getLatestSyncBootstrapRun(
       command.processName,
     );
-    assertEngineSyncBootstrapCurrent(before, latest?.id);
-    const contribution = this.contributions.bootstrapRefresh;
-    if (
-      contribution === undefined ||
-      contribution.processName !== command.processName
-    ) {
-      throw new SyncPersistenceCommandError(
-        'MISSING_CONTRIBUTION',
-        `No Bootstrap refresh contribution is registered for ` +
-          command.processName,
-      );
-    }
-
-    let report: SyncBootstrapReport;
-    try {
-      report = await contribution.refresh({
-        bootstrapRunId: command.bootstrapRunId,
-        snapshot: command.snapshot,
-      });
-    } catch (error) {
-      throw new SyncPersistenceCommandError(
-        'CONTRIBUTION_FAILED',
-        `Bootstrap refresh contribution failed for ${command.processName}`,
-        { cause: error },
-      );
-    }
-    assertEngineSyncBootstrapReport(report, command, before);
-    assertEngineSyncBootstrapRefreshEvidence(report, command, before);
-
-    return this.#database.transaction(() => {
-      const current = this.inspectBootstrap({
-        processName: command.processName,
-        bootstrapRunId: command.bootstrapRunId,
-      });
-      assertEngineSyncBootstrapRevision(current, command.expectedRevision);
-      const latest = this.#persistence.getLatestSyncBootstrapRun(
-        command.processName,
-      );
-      assertEngineSyncBootstrapCurrent(current, latest?.id);
-      this.#persistence.completeSyncBootstrap(report);
-      const inspection = this.inspectBootstrap({
-        processName: command.processName,
-        bootstrapRunId: command.bootstrapRunId,
-      });
-      return {
-        ...inspection,
-        refresh: {
-          snapshot: command.snapshot,
-          counts: report.counts,
-        },
-      };
-    })();
+    return executeEngineSyncBootstrapRefreshTransition({
+      command,
+      inspection: before,
+      latestBootstrapRunId: latest?.id,
+      contribution: this.contributions.bootstrapRefresh,
+    }, {
+      handoff: (report, complete) =>
+        this.#database.transaction(() =>
+          complete({
+            inspection: () => this.inspectBootstrap({
+              processName: command.processName,
+              bootstrapRunId: command.bootstrapRunId,
+            }),
+            latestBootstrapRunId: () =>
+              this.#persistence.getLatestSyncBootstrapRun(
+                command.processName,
+              )?.id,
+            complete: (refreshed) => {
+              this.#persistence.completeSyncBootstrap(refreshed);
+            },
+            result: (refreshed) => bootstrapRefreshInspection(
+              this.inspectBootstrap({
+                processName: command.processName,
+                bootstrapRunId: command.bootstrapRunId,
+              }),
+              command,
+              refreshed,
+            ),
+          })
+        )(),
+    });
   }
 
   private pollingResult(

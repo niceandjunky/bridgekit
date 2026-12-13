@@ -3,11 +3,9 @@ import type {
   AcquirePollingInput,
   PollingRecord,
   RecordSyncBootstrapActivationInput,
-  ResolvedSyncBootstrapOperatorCommand,
   ReconciliationContributionEvidence,
   SyncBootstrapActivationContribution,
   SyncBootstrapActivationPlan,
-  SyncPersistenceBootstrapCommand,
   SyncBootstrapReport,
   SyncPersistenceBootstrapInspection,
   SyncPersistenceContributionOutcome,
@@ -176,48 +174,6 @@ export interface EngineSyncBootstrapReviewAttribution {
 export interface EngineSyncBootstrapSnapshotEvidence {
   readonly sourcePollingRunId: string;
   readonly targetPollingRunId: string;
-}
-
-export function resolveEngineSyncBootstrapOperatorCommand(
-  command: ResolvedSyncBootstrapOperatorCommand,
-): SyncPersistenceBootstrapCommand {
-  switch (command.kind) {
-    case 'START':
-      return {
-        ...command,
-        kind: 'START_BOOTSTRAP',
-      };
-    case 'REFRESH':
-      return {
-        ...command,
-        kind: 'REFRESH_BOOTSTRAP',
-      };
-    case 'REVIEW': {
-      const { decision, ...review } = command;
-      if (decision === 'CLASSIFY') {
-        return {
-          ...review,
-          kind: 'CLASSIFY_BOOTSTRAP_TARGET_ONLY',
-        };
-      }
-      return {
-        ...review,
-        kind: decision === 'APPROVE'
-          ? 'APPROVE_BOOTSTRAP_PAIRING'
-          : 'REJECT_BOOTSTRAP_PAIRING',
-      };
-    }
-    case 'APPROVE_ALL':
-      return {
-        ...command,
-        kind: 'ACCEPT_BOOTSTRAP_PROPOSALS',
-      };
-    case 'ACTIVATE':
-      return {
-        ...command,
-        kind: 'ACTIVATE_BOOTSTRAP',
-      };
-  }
 }
 
 export function resolveEngineSyncBootstrapScheduleRestoration(input: {
