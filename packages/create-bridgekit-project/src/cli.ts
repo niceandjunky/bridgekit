@@ -251,7 +251,7 @@ Options:
   --name <name>              Generated npm package name
   --display-name <name>      Human-readable project name
   --template <template>      Template: blank or example
-  --force                    Overwrite template-named files in an occupied target
+  --force                    Overwrite non-documentation template files in an occupied target
   --no-install               Skip npm install and lockfile generation
   --install                  Run npm install and create package-lock.json
   --git                      Initialize a Git repository after generation

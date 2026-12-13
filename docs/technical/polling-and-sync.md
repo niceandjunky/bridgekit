@@ -14,6 +14,10 @@ Bootstrap gates, TAR ordering, and failure reporting.
 The process name, Systems, Canonical Entity Definition, transfer policy, and
 schedule are contribution values. They are not Engine domain concepts.
 
+The Client Project steps for defining snapshots, identity, reconciliation,
+Bootstrap, and delivery are in the generated
+[Sync Job extension guide](../client-project/common/docs/technical/sync-jobs.md).
+
 ## Main objects
 
 ### Sync Process Definition

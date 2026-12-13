@@ -84,9 +84,20 @@ describe('create Bridgekit project executable', () => {
     const expectedFiles = [
       '.env.example',
       '.gitignore',
+      'AGENTS.md',
+      'CLAUDE.md',
+      'GLOSSARY.md',
       'LICENSE',
       'NOTICE',
       'README.md',
+      'docs/agents/README.md',
+      'docs/adr/README.md',
+      'docs/business/README.md',
+      'docs/technical/README.md',
+      'docs/technical/entities.md',
+      'docs/technical/sync-jobs.md',
+      'docs/technical/vendor-adapters.md',
+      'docs/technical/webhooks.md',
       'package.json',
       'src/entities/organisation.ts',
       'src/entities/person.ts',
@@ -107,6 +118,104 @@ describe('create Bridgekit project executable', () => {
       /(?:^|\/)(?:dist|node_modules|coverage|\.cache)(?:\/|$)/u.test(file)
       || /\.db(?:-[a-z]+)?$/u.test(file),
     )).toBe(false);
+  });
+
+  it('generates self-contained docs with working relative links', () => {
+    for (const template of ['blank', 'example'] as const) {
+      const targetDirectory = path.join(
+        mkdtempSync(path.join(tmpdir(), `bridgekit-docs-${template}-`)),
+        'generated',
+      );
+
+      runInitializer(
+        targetDirectory,
+        '--template',
+        template,
+        '--no-install',
+      );
+
+      const markdownFiles = readdirWithDirectories(targetDirectory)
+        .filter((file) => file.endsWith('.md'));
+      expect(markdownFiles).toEqual(expect.arrayContaining([
+        'AGENTS.md',
+        'CLAUDE.md',
+        'GLOSSARY.md',
+        'README.md',
+        'docs/business/README.md',
+        'docs/technical/entities.md',
+        'docs/technical/webhooks.md',
+        'docs/technical/sync-jobs.md',
+        'docs/technical/vendor-adapters.md',
+      ]));
+
+      for (const markdownFile of markdownFiles) {
+        const contents = readFileSync(
+          path.join(targetDirectory, markdownFile),
+          'utf8',
+        );
+        for (const link of relativeMarkdownLinks(contents)) {
+          const linkedPath = path.resolve(
+            path.dirname(path.join(targetDirectory, markdownFile)),
+            link,
+          );
+          expect(
+            existsSync(linkedPath),
+            `${markdownFile} links to missing ${link}`,
+          ).toBe(true);
+          expect(linkedPath.startsWith(targetDirectory)).toBe(true);
+        }
+        expect(contents).not.toContain('/home/ian/bridgekit');
+        expect(contents).not.toMatch(
+          /github\.com\/niceandjunky\/bridgekit\/blob/u,
+        );
+      }
+    }
+  });
+
+  it('uses template-specific and System-neutral business documentation', () => {
+    const blankDirectory = path.join(
+      mkdtempSync(path.join(tmpdir(), 'bridgekit-business-blank-')),
+      'generated',
+    );
+    const exampleDirectory = path.join(
+      mkdtempSync(path.join(tmpdir(), 'bridgekit-business-example-')),
+      'generated',
+    );
+    runInitializer(blankDirectory, '--template', 'blank', '--no-install');
+    runInitializer(exampleDirectory, '--template', 'example', '--no-install');
+
+    const blankBusiness = readFileSync(
+      path.join(blankDirectory, 'docs/business/README.md'),
+      'utf8',
+    );
+    expect(blankBusiness).toContain('blank starter');
+    expect(blankBusiness).toContain('Person');
+    expect(blankBusiness).toContain('Organisation');
+    expect(blankBusiness).toContain('no business-specific Webhooks or Sync Jobs');
+
+    const exampleDocs = readdirWithDirectories(exampleDirectory)
+      .filter((file) => file.endsWith('.md'))
+      .map((file) =>
+        readFileSync(path.join(exampleDirectory, file), 'utf8'))
+      .join('\n');
+    expect(exampleDocs).toContain('HR System');
+    expect(exampleDocs).toContain('Learning System');
+    expect(exampleDocs).not.toMatch(/\b(?:Cornerstone|Zellis)\b/u);
+  });
+
+  it('refuses to overwrite existing generated documentation with force', () => {
+    const targetDirectory = mkdtempSync(
+      path.join(tmpdir(), 'bridgekit-initializer-doc-collision-'),
+    );
+    const readmePath = path.join(targetDirectory, 'README.md');
+    writeFileSync(readmePath, 'keep my documentation');
+
+    expect(() => runInitializer(
+      targetDirectory,
+      '--no-install',
+      '--force',
+    )).toThrow(/Refusing to overwrite existing generated documentation/u);
+    expect(readFileSync(readmePath, 'utf8')).toBe('keep my documentation');
   });
 
   it('rejects a non-empty target without overwriting it', () => {
@@ -177,4 +286,10 @@ function readdirWithDirectories(directory: string): string[] {
         .map((nested) => `${relativePath}/${nested}`)
       : [relativePath];
   });
+}
+
+function relativeMarkdownLinks(contents: string): string[] {
+  return [...contents.matchAll(/\[[^\]]+\]\((?!https?:|mailto:|#)([^)#]+)(?:#[^)]+)?\)/gu)]
+    .map((match) => match[1])
+    .filter((link): link is string => link !== undefined);
 }

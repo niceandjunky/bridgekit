@@ -10,6 +10,7 @@ Documentation is separated by audience and ownership:
 | [`technical/`](./technical/) | Engineers, integrators, and operators | Current routes, configuration, schemas, persistence, workers, deployment, debugging, and integration mechanics |
 | [`agents/`](./agents/) | AI agents contributing to the repository | Repository workflow, issue policy, triage policy, and documentation navigation |
 | [`adr/`](./adr/) | Maintainers and contributors | Active architectural decisions, tradeoffs, and archived superseded decisions |
+| [`client-project/`](./client-project/) | Initializer maintainers and generated-project owners | Canonical, copyable Client Project documentation for shared technical guidance and template-specific business context |
 
 Shared domain terminology belongs in the root [`GLOSSARY.md`](../GLOSSARY.md); it is not an implementation scratch pad.
 
@@ -30,5 +31,8 @@ creation and Linux deployment belong to the
 - Put verified runtime facts in one technical document and link to that document from other audiences.
 - Put agent-specific policy in `agents/`; do not copy runtime or product claims there.
 - Keep active, forward-looking decisions in `adr/`. Superseded decisions belong in [`adr/archive/`](./adr/archive/) and point to active replacements.
+- Keep generated Client Project guidance in `client-project/` and distribute
+  whole configured folders. Do not maintain a second per-template copy of
+  shared technical guidance.
 
 Use the [root status vocabulary](../README.md#status-language) whenever a document distinguishes implemented behavior from future capability.
