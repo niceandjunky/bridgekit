@@ -261,4 +261,4 @@ export class SyncScheduleService {
 export {
   nextOccurrence,
   latestOccurrenceAtOrBefore,
-} from './schedule-recurrence.js';
+} from '../domain/sync-transitions.js';

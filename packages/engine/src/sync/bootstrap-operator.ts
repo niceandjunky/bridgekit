@@ -17,7 +17,7 @@ import {
   type SyncPersistenceBootstrapInspection,
 } from '../persistence/index.js';
 import { z } from 'zod';
-import { resolveBootstrapPairing } from './bootstrap-pairing.js';
+import { resolveBootstrapPairing } from '../domain/sync-transitions.js';
 
 export { SyncBootstrapInspectionError } from '../persistence/index.js';
 

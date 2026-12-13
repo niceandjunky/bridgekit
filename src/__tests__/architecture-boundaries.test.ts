@@ -309,6 +309,37 @@ function resolveImport(importer: string, specifier: string): string | undefined 
     : candidate;
 }
 
+function enginePersistenceToSyncViolations(
+  sourceModules: readonly SourceModule[],
+): string[] {
+  return sourceModules.flatMap(({ relativePath, imports }) =>
+    relativePath.startsWith('persistence/')
+      ? imports.flatMap((specifier) => {
+          const resolved = resolveImport(relativePath, specifier);
+          return resolved?.startsWith('sync/')
+            ? [`${relativePath} -> ${resolved}`]
+            : [];
+        })
+      : []
+  );
+}
+
+function engineSyncToPersistenceViolations(
+  sourceModules: readonly SourceModule[],
+): string[] {
+  return sourceModules.flatMap(({ relativePath, imports }) =>
+    relativePath.startsWith('sync/')
+      ? imports.flatMap((specifier) => {
+          const resolved = resolveImport(relativePath, specifier);
+          return resolved?.startsWith('persistence/')
+            && resolved !== 'persistence/index.ts'
+            ? [`${relativePath} -> ${resolved}`]
+            : [];
+        })
+      : []
+  );
+}
+
 function reachableModules(
   start: string,
   graph: ReadonlyMap<string, readonly string[]>,
@@ -1324,16 +1355,74 @@ describe('architecture boundaries', () => {
   });
 
   it('keeps Engine persistence independent from Sync orchestration', () => {
-    const persistenceModules = enginePackageModules.filter(({ relativePath }) =>
-      relativePath.startsWith('persistence/'));
-    const violations = persistenceModules.flatMap(({ relativePath, imports }) =>
-      imports.some((specifier) =>
-        resolveImport(relativePath, specifier)?.startsWith('sync/')
-      )
-        ? [relativePath]
-        : []);
+    expect(enginePersistenceToSyncViolations(enginePackageModules)).toEqual([]);
+  });
 
-    expect(violations).toEqual([]);
+  it('keeps Engine Sync on the intentional persistence facade', () => {
+    expect(engineSyncToPersistenceViolations(enginePackageModules)).toEqual([]);
+  });
+
+  it('removes obsolete Engine Sync transition shims', () => {
+    const obsoleteModules = [
+      'sync/bootstrap-pairing.ts',
+      'sync/bootstrap-proposal-acceptance.ts',
+      'sync/schedule-recurrence.ts',
+    ];
+    const remainingModules = enginePackageModules
+      .map(({ relativePath }) => relativePath)
+      .filter((relativePath) => obsoleteModules.includes(relativePath));
+
+    expect(remainingModules).toEqual([]);
+  });
+
+  it.each([
+    ['static', `import { value } from '../sync/private.js';`],
+    ['type-only', `import type { Value } from '../sync/private.js';`],
+    ['re-export', `export * from '../sync/private.js';`],
+    ['dynamic', `type Value = import('../sync/private.js').Value;`],
+  ])(
+    'detects a %s Engine persistence to Sync import',
+    (_kind, source) => {
+      const violations = enginePersistenceToSyncViolations([{
+        relativePath: 'persistence/example.ts',
+        contents: source,
+        imports: extractImports(source),
+      }]);
+
+      expect(violations).toEqual([
+        'persistence/example.ts -> sync/private.ts',
+      ]);
+    },
+  );
+
+  it.each([
+    ['static', `import { value } from '../persistence/private.js';`],
+    ['type-only', `import type { Value } from '../persistence/private.js';`],
+    ['re-export', `export * from '../persistence/private.js';`],
+    ['dynamic', `type Value = import('../persistence/private.js').Value;`],
+  ])(
+    'detects a %s Engine Sync deep persistence import',
+    (_kind, source) => {
+      const violations = engineSyncToPersistenceViolations([{
+        relativePath: 'sync/example.ts',
+        contents: source,
+        imports: extractImports(source),
+      }]);
+
+      expect(violations).toEqual([
+        'sync/example.ts -> persistence/private.ts',
+      ]);
+    },
+  );
+
+  it('allows Engine Sync imports from the persistence facade', () => {
+    const source = `import type { Value } from '../persistence/index.js';`;
+
+    expect(engineSyncToPersistenceViolations([{
+      relativePath: 'sync/example.ts',
+      contents: source,
+      imports: extractImports(source),
+    }])).toEqual([]);
   });
 
   it('contracts the APP Sync facade to Sync Persistence', () => {
