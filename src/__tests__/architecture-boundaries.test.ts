@@ -715,24 +715,53 @@ describe('architecture boundaries', () => {
 
       return sourceFile.statements.flatMap((statement) => {
         if (
-          !ts.isImportDeclaration(statement)
+          (!ts.isImportDeclaration(statement)
+            && !ts.isExportDeclaration(statement))
+          || statement.moduleSpecifier === undefined
           || !ts.isStringLiteral(statement.moduleSpecifier)
           || resolveImport(
             module.relativePath,
             statement.moduleSpecifier.text,
           ) !== canonicalContract
-          || statement.importClause?.namedBindings === undefined
-          || !ts.isNamedImports(statement.importClause.namedBindings)
         ) {
           return [];
         }
 
-        return statement.importClause.namedBindings.elements
+        if (ts.isImportDeclaration(statement)) {
+          const bindings = statement.importClause?.namedBindings;
+          if (bindings !== undefined && ts.isNamespaceImport(bindings)) {
+            return [
+              `${module.relativePath} imports the canonical contract namespace`,
+            ];
+          }
+          if (
+            bindings === undefined
+            || !ts.isNamedImports(bindings)
+          ) {
+            return [];
+          }
+          return bindings.elements
+            .map((element) =>
+              element.propertyName?.text ?? element.name.text)
+            .filter((name) => protectedTypes.has(name))
+            .map((name) =>
+              `${module.relativePath} imports ${name} from the canonical contract`);
+        }
+
+        if (
+          statement.exportClause === undefined
+          || !ts.isNamedExports(statement.exportClause)
+        ) {
+          return [
+            `${module.relativePath} re-exports the canonical contract namespace`,
+          ];
+        }
+        return statement.exportClause.elements
           .map((element) =>
             element.propertyName?.text ?? element.name.text)
           .filter((name) => protectedTypes.has(name))
           .map((name) =>
-            `${module.relativePath} imports ${name} from the canonical contract`);
+            `${module.relativePath} re-exports ${name} from the canonical contract`);
       });
     });
 
@@ -749,6 +778,7 @@ describe('architecture boundaries', () => {
       true,
       ts.ScriptKind.TS,
     );
+    expect(facadeSource.statements).toHaveLength(1);
     const facadeExports = facadeSource.statements.filter(
       ts.isExportDeclaration,
     );
