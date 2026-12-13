@@ -9,45 +9,42 @@ import type {
   AsyncPersistenceModule,
 } from './app-persistence-contract.js';
 
-const SYNC_SCHEDULE_POLICY_METHODS = [
-  'inspectSyncSchedule',
-  'enableSyncSchedule',
-  'disableSyncSchedule',
-  'updateSyncScheduleRecurrence',
-  'requestManualSyncRun',
-] as const;
-
-const SYNC_BOOTSTRAP_LIFECYCLE_METHODS = [
-  'inspectBootstrap',
-  'beginBootstrap',
-  'executeBootstrapOperatorCommand',
-  'completeBootstrap',
-  'failBootstrap',
-] as const;
-
-const SYNC_OCCURRENCE_LIFECYCLE_METHODS = [
-  'acquirePolling',
-  'applyReconciliationContribution',
-  'applyProcessContribution',
-  'applyFinalizationContribution',
-  'observeDesire',
-  'completeTriggerProcessing',
-] as const;
-
-const SYNC_EVIDENCE_POLICY_METHODS = [
-  'getSyncProcessContributionEvidence',
-  'getReconciliationContributionEvidence',
-] as const;
-
-const ENGINE_SYNC_LIFECYCLE_METHODS = [
-  ...SYNC_SCHEDULE_POLICY_METHODS,
-  ...SYNC_BOOTSTRAP_LIFECYCLE_METHODS,
-  ...SYNC_OCCURRENCE_LIFECYCLE_METHODS,
-  ...SYNC_EVIDENCE_POLICY_METHODS,
-] as const satisfies readonly (keyof SyncPersistenceModule)[];
+const ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES = {
+  schedule: [
+    'inspectSyncSchedule',
+    'enableSyncSchedule',
+    'disableSyncSchedule',
+    'updateSyncScheduleRecurrence',
+    'requestManualSyncRun',
+  ],
+  bootstrap: [
+    'inspectBootstrap',
+    'beginBootstrap',
+    'executeBootstrapOperatorCommand',
+    'completeBootstrap',
+    'failBootstrap',
+  ],
+  occurrence: [
+    'acquirePolling',
+    'applyReconciliationContribution',
+    'applyProcessContribution',
+    'applyFinalizationContribution',
+    'observeDesire',
+    'completeTriggerProcessing',
+  ],
+  evidence: [
+    'getSyncProcessContributionEvidence',
+    'getReconciliationContributionEvidence',
+  ],
+} as const satisfies Record<
+  string,
+  readonly (keyof SyncPersistenceModule)[]
+>;
 
 type EngineSyncLifecycleMethod =
-  typeof ENGINE_SYNC_LIFECYCLE_METHODS[number];
+  typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES[
+    keyof typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES
+  ][number];
 
 const ENGINE_SYNC_LIFECYCLE_READ_METHODS = [
   'inspectSyncSchedule',
@@ -106,25 +103,25 @@ type EngineSyncLifecyclePersistenceResult<
 export type EngineSyncSchedulePolicy =
   Pick<
     SyncPersistenceModule,
-    typeof SYNC_SCHEDULE_POLICY_METHODS[number]
+    typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES.schedule[number]
   >;
 
 export type EngineSyncBootstrapLifecycle =
   Pick<
     SyncPersistenceModule,
-    typeof SYNC_BOOTSTRAP_LIFECYCLE_METHODS[number]
+    typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES.bootstrap[number]
   >;
 
 export type EngineSyncOccurrenceLifecycle =
   Pick<
     SyncPersistenceModule,
-    typeof SYNC_OCCURRENCE_LIFECYCLE_METHODS[number]
+    typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES.occurrence[number]
   >;
 
 export type EngineSyncEvidencePolicy =
   Pick<
     SyncPersistenceModule,
-    typeof SYNC_EVIDENCE_POLICY_METHODS[number]
+    typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES.evidence[number]
   >;
 
 export type SyncEngineSyncLifecycle =
@@ -325,8 +322,25 @@ function createEngineSyncLifecycleFacade(
     | SyncEngineSyncLifecyclePersistenceEffects
     | AsyncEngineSyncLifecyclePersistenceEffects,
 ): SyncEngineSyncLifecycle | AsyncEngineSyncLifecycle {
+  return Object.assign(
+    {},
+    ...Object.values(ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES).map(
+      (methods) => createEngineSyncLifecycleTransitionModule(
+        effects,
+        methods,
+      ),
+    ),
+  ) as AsyncEngineSyncLifecycle;
+}
+
+function createEngineSyncLifecycleTransitionModule(
+  effects:
+    | SyncEngineSyncLifecyclePersistenceEffects
+    | AsyncEngineSyncLifecyclePersistenceEffects,
+  methods: readonly EngineSyncLifecycleMethod[],
+): Record<EngineSyncLifecycleMethod, (...parameters: never[]) => unknown> {
   return Object.fromEntries(
-    ENGINE_SYNC_LIFECYCLE_METHODS.map((method) => [
+    methods.map((method) => [
       method,
       (...parameters: never[]) => dispatchEngineSyncLifecycleEffect(
         effects,
@@ -334,7 +348,10 @@ function createEngineSyncLifecycleFacade(
         parameters,
       ),
     ]),
-  ) as AsyncEngineSyncLifecycle;
+  ) as Record<
+    EngineSyncLifecycleMethod,
+    (...parameters: never[]) => unknown
+  >;
 }
 
 function dispatchEngineSyncLifecycleEffect<
