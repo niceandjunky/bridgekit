@@ -11,7 +11,9 @@ import type {
   OpenSyncPersistenceOptions,
   SyncPersistenceContributionsProvider,
 } from './app-persistence-contract.js';
-import type { DatabaseConnection } from './sqlite-app-persistence.js';
+import type {
+  DatabaseConnectionPort,
+} from '../domain/database-connection-port.js';
 import {
   openPostgresAppPersistence,
   openReadOnlyPostgresAppPersistence,
@@ -25,7 +27,7 @@ export async function openAsyncAppPersistence(
   options: AppPersistenceOptions,
   contractRegistry?: ContractRegistry,
 ): Promise<AsyncAppPersistence & {
-  readonly connection: DatabaseConnection | AsyncAppPersistence;
+  readonly connection: DatabaseConnectionPort | AsyncAppPersistence;
 }> {
   if (options.driver === 'sqlite') {
     const { openSqliteAsyncAppPersistence } = await import(
@@ -237,7 +239,7 @@ async function closeSessionAfterSetupFailure(
 }
 
 function isAsyncAppPersistence(
-  persistence: DatabaseConnection | AsyncAppPersistence,
+  persistence: DatabaseConnectionPort | AsyncAppPersistence,
 ): persistence is AsyncAppPersistence {
   return persistence.driver !== 'sqlite';
 }

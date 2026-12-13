@@ -32,8 +32,8 @@ import type {
   AsyncAppPersistence,
 } from './persistence/app-persistence-contract.js';
 import type {
-  DatabaseConnection,
-} from './persistence/sqlite-app-persistence.js';
+  DatabaseConnectionPort,
+} from './domain/database-connection-port.js';
 import { SyncScheduleService } from './sync/schedule.js';
 import { AsyncSyncScheduleService } from './sync/async-schedule.js';
 import type { EngineConfiguration } from './engine-configuration.js';
@@ -50,7 +50,7 @@ import {
 } from './external-system-connections.js';
 
 export interface EngineBootstrapContext {
-  database: DatabaseConnection | AsyncAppPersistence;
+  database: DatabaseConnectionPort | AsyncAppPersistence;
   scheduler: {
     start(): Promise<void>;
     stop(): Promise<void>;
@@ -118,7 +118,7 @@ export async function bootstrapEngine(
     ?? contribution.syncSchedules
     ?? [];
   await validateScheduleModules(syncSchedules, contribution);
-  let database: DatabaseConnection | AsyncAppPersistence | undefined;
+  let database: DatabaseConnectionPort | AsyncAppPersistence | undefined;
   try {
     const entityPersistence =
       getEntityPersistenceContribution(contribution);
@@ -285,7 +285,7 @@ async function validateScheduleModules(
 }
 
 async function cleanupFailedBootstrap(
-  database: DatabaseConnection | AsyncAppPersistence,
+  database: DatabaseConnectionPort | AsyncAppPersistence,
   connections: Readonly<Record<string, ExternalSystemConnectionState>>,
 ): Promise<void> {
   try {
@@ -296,9 +296,9 @@ async function cleanupFailedBootstrap(
 }
 
 function isSynchronousDatabase(
-  database: DatabaseConnection | AsyncAppPersistence,
-): database is DatabaseConnection {
-  return 'prepare' in database && typeof database.prepare === 'function';
+  database: DatabaseConnectionPort | AsyncAppPersistence,
+): database is DatabaseConnectionPort {
+  return database.driver === 'sqlite';
 }
 
 function contributionRequiresProcessingModule(
