@@ -700,6 +700,10 @@ describe('architecture boundaries', () => {
       'AsyncEntityPersistenceDatabase',
       'AsyncEntityPersistenceSession',
     ]);
+    const isCanonicalContractReference = (
+      relativePath: string,
+      specifier: string,
+    ): boolean => resolveImport(relativePath, specifier) === canonicalContract;
     const persistenceModules = enginePackageModules.filter((module) =>
       module.relativePath.startsWith('persistence/'));
 
@@ -719,16 +723,21 @@ describe('architecture boundaries', () => {
             && !ts.isExportDeclaration(statement))
           || statement.moduleSpecifier === undefined
           || !ts.isStringLiteral(statement.moduleSpecifier)
-          || resolveImport(
+          || !isCanonicalContractReference(
             module.relativePath,
             statement.moduleSpecifier.text,
-          ) !== canonicalContract
+          )
         ) {
           return [];
         }
 
         if (ts.isImportDeclaration(statement)) {
-          const bindings = statement.importClause?.namedBindings;
+          if (statement.importClause === undefined) {
+            return [
+              `${module.relativePath} side-effect imports the canonical contract`,
+            ];
+          }
+          const bindings = statement.importClause.namedBindings;
           if (bindings !== undefined && ts.isNamespaceImport(bindings)) {
             return [
               `${module.relativePath} imports the canonical contract namespace`,
@@ -765,7 +774,60 @@ describe('architecture boundaries', () => {
       });
     });
 
-    expect(directImportViolations).toEqual([]);
+    const nonDeclarationImportViolations = persistenceModules.flatMap(
+      (module) => {
+        if (module.relativePath === localFacade) return [];
+        const sourceFile = ts.createSourceFile(
+          module.relativePath,
+          module.contents,
+          ts.ScriptTarget.Latest,
+          true,
+          ts.ScriptKind.TS,
+        );
+        const violations: string[] = [];
+        const inspect = (node: ts.Node): void => {
+          let specifier: string | undefined;
+          if (
+            ts.isImportTypeNode(node)
+            && ts.isLiteralTypeNode(node.argument)
+            && ts.isStringLiteral(node.argument.literal)
+          ) {
+            specifier = node.argument.literal.text;
+          } else if (
+            ts.isImportEqualsDeclaration(node)
+            && ts.isExternalModuleReference(node.moduleReference)
+            && node.moduleReference.expression !== undefined
+            && ts.isStringLiteral(node.moduleReference.expression)
+          ) {
+            specifier = node.moduleReference.expression.text;
+          } else if (
+            ts.isCallExpression(node)
+            && node.expression.kind === ts.SyntaxKind.ImportKeyword
+            && node.arguments[0] !== undefined
+            && ts.isStringLiteral(node.arguments[0])
+          ) {
+            specifier = node.arguments[0].text;
+          }
+
+          if (
+            specifier !== undefined
+            && isCanonicalContractReference(module.relativePath, specifier)
+          ) {
+            violations.push(
+              `${module.relativePath} references the canonical contract through ${ts.SyntaxKind[node.kind]}`,
+            );
+          }
+          ts.forEachChild(node, inspect);
+        };
+        inspect(sourceFile);
+        return violations;
+      },
+    );
+
+    expect([
+      ...directImportViolations,
+      ...nonDeclarationImportViolations,
+    ]).toEqual([]);
 
     const facade = persistenceModules.find(
       (module) => module.relativePath === localFacade,
