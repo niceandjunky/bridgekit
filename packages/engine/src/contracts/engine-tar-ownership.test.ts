@@ -312,11 +312,9 @@ describe('Engine remaining persistence ownership', () => {
     assertFunctionCalls(
       'src/persistence/remote-sync-persistence.ts',
       [
-        ['requestManualSyncRun', ['engineManualSyncRunRejection']],
         ['archiveSupersededMappings', [
           'selectEngineSupersededMappingIds',
         ]],
-        ['setScheduleEnabled', ['planEngineSyncScheduleIntent']],
         ['bootstrapRequired', ['engineSyncBootstrapRequired']],
       ],
     );

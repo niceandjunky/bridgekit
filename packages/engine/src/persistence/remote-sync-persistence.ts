@@ -94,8 +94,6 @@ import {
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
-  engineManualSyncRunOccurrenceAt,
-  engineManualSyncRunRejection,
   engineSyncReconciliationPollingEvidenceRevision,
   engineSyncBootstrapRequired,
   executeAsyncEngineSyncReconciliationHandoff,
@@ -106,11 +104,13 @@ import {
   planEngineSyncBootstrapReviewHandoff,
   planEngineSyncBootstrapTargetClassification,
   planEngineSyncBootstrapProposalAcceptance,
-  planEngineSyncOccurrenceIdentity,
-  planEngineSyncScheduleIntent,
   resolveEngineSyncBootstrapOperatorCommand,
   resolveEngineSyncBootstrapScheduleRestoration,
 } from './engine-sync-lifecycle.js';
+import {
+  executeAsyncEngineSyncManualRunAdmissionTransition,
+  executeAsyncEngineSyncScheduleIntentTransition,
+} from './engine-sync-schedule-transition.js';
 import {
   executeEngineSyncBootstrapActivationCommand,
   executeEngineSyncBootstrapActivationTransition,
@@ -294,35 +294,38 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         `Sync Schedule ${processName} was not found`,
       );
       const required = await this.bootstrapRequired(database, processName);
-      const intent = planEngineSyncScheduleIntent({
+      return await executeAsyncEngineSyncScheduleIntentTransition({
         bootstrapRequired: required,
         currentEnabled: booleanValue(current.enabled),
         storedBootstrapIntent: current.bootstrap_was_enabled === null
           ? null
           : booleanValue(current.bootstrap_was_enabled),
         requestedEnabled: enabled,
+      }, {
+        apply: async (intent) => {
+          await execute(database, remoteSyncStatements.updateSyncSchedulesSetBootstrapWasEnabledByProcessName, [
+            intent.bootstrapWasEnabled === null
+              ? null
+              : Number(intent.bootstrapWasEnabled),
+            Number(intent.enabled),
+            intent.revisionIncrement,
+            processName,
+          ]);
+          if (enabled && current.active_run_id === null) {
+            const recurrence = parseJsonObject(
+              current.recurrence,
+              'schedule recurrence',
+            ) as SyncScheduleRegistration['recurrence'];
+            await execute(database, remoteSyncStatements.updateSyncSchedulesSetNextDueAtByProcessName, [
+              nextOccurrence(recurrence, current.time_zone, now).toISOString(),
+              processName,
+            ]);
+          }
+          return scheduleRegistration(
+            await this.requireScheduleIn(database, processName),
+          );
+        },
       });
-      await execute(database, remoteSyncStatements.updateSyncSchedulesSetBootstrapWasEnabledByProcessName, [
-        intent.bootstrapWasEnabled === null
-          ? null
-          : Number(intent.bootstrapWasEnabled),
-        Number(intent.enabled),
-        intent.revisionIncrement,
-        processName,
-      ]);
-      if (enabled && current.active_run_id === null) {
-        const recurrence = parseJsonObject(
-          current.recurrence,
-          'schedule recurrence',
-        ) as SyncScheduleRegistration['recurrence'];
-        await execute(database, remoteSyncStatements.updateSyncSchedulesSetNextDueAtByProcessName, [
-          nextOccurrence(recurrence, current.time_zone, now).toISOString(),
-          processName,
-        ]);
-      }
-      return scheduleRegistration(
-        await this.requireScheduleIn(database, processName),
-      );
     });
   }
 
@@ -374,7 +377,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         remoteSyncStatements.lockSyncSchedule,
         [input.processName],
       );
-      const occurrenceAt = engineManualSyncRunOccurrenceAt(input);
+      const requestedAt = input.requestedAt ?? new Date();
+      const occurrenceAt = requestedAt.toISOString();
       const existing = schedule === undefined
         ? undefined
         : await selectOne<{ id: string }>(
@@ -382,57 +386,52 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         remoteSyncStatements.selectSyncRunsByProcessNameAndScheduledOccurrenceAt,
         [input.processName, occurrenceAt],
       );
-      const rejection = engineManualSyncRunRejection({
-        scheduleRegistered: schedule !== undefined,
+      return await executeAsyncEngineSyncManualRunAdmissionTransition({
+        processName: input.processName,
+        requestedAt,
+        schedule: schedule === undefined ? undefined : {
+          enabled: booleanValue(schedule.enabled),
+          ...(schedule.active_run_id === null
+            ? {}
+            : { activeRunId: schedule.active_run_id }),
+          sourceSystem: schedule.source_system,
+          eventType: schedule.event_type,
+        },
         bootstrapRequired: schedule === undefined
           ? false
           : await this.bootstrapRequired(database, input.processName),
-        enabled: schedule === undefined
-          ? false
-          : booleanValue(schedule.enabled),
-        activeRunId: schedule?.active_run_id ?? undefined,
         existingRunId: existing?.id,
+      }, {
+        create: async (occurrence) => {
+          if (schedule === undefined) {
+            throw new Error(
+              'Manual Sync Schedule state was unexpectedly missing',
+            );
+          }
+          const runId = randomUUID();
+          const triggerId = randomUUID();
+          await execute(database, remoteSyncStatements.insertTriggers, [
+            triggerId,
+            occurrence.sourceSystem,
+            occurrence.eventType,
+            occurrence.identity.sourceId,
+            JSON.stringify(occurrence.identity.rawPayload),
+            `${triggerId}#trigger`,
+          ]);
+          await execute(database, remoteSyncStatements.insertSyncRuns, [
+            runId,
+            input.processName,
+            occurrence.scheduledOccurrenceAt,
+            triggerId,
+          ]);
+          await execute(
+            database,
+            remoteSyncStatements.updateSyncSchedulesSetActiveRunIdByProcessName,
+            [runId, input.processName],
+          );
+          return { runId, triggerId };
+        },
       });
-      if (rejection !== undefined) {
-        return rejectedRun(input.processName, rejection, {
-          ...(rejection !== 'ACTIVE_RUN' ||
-              schedule?.active_run_id === null ||
-              schedule?.active_run_id === undefined
-            ? {}
-            : { activeRunId: schedule.active_run_id }),
-          ...(rejection !== 'OCCURRENCE_EXISTS' || existing === undefined
-            ? {}
-            : { existingRunId: existing.id }),
-        });
-      }
-      if (schedule === undefined) {
-        throw new Error('Manual Sync Schedule state was unexpectedly missing');
-      }
-      const runId = randomUUID();
-      const triggerId = randomUUID();
-      const identity = planEngineSyncOccurrenceIdentity({
-        processName: input.processName,
-        scheduledOccurrenceAt: occurrenceAt,
-        sourceKind: 'manual',
-      });
-      await execute(database, remoteSyncStatements.insertTriggers, [
-        triggerId,
-        schedule.source_system,
-        schedule.event_type,
-        identity.sourceId,
-        JSON.stringify(identity.rawPayload),
-        `${triggerId}#trigger`,
-      ]);
-      await execute(database, remoteSyncStatements.insertSyncRuns, [runId, input.processName, occurrenceAt, triggerId]);
-      await execute(database, remoteSyncStatements.updateSyncSchedulesSetActiveRunIdByProcessName, [runId, input.processName]);
-      return {
-        accepted: true,
-        status: 'ACCEPTED',
-        processName: input.processName,
-        runId,
-        triggerId,
-        scheduledOccurrenceAt: occurrenceAt,
-      };
     });
   }
 
@@ -3555,20 +3554,6 @@ function scheduleRegistration(row: ScheduleRow): SyncScheduleRegistration {
       ? undefined
       : timestamp(row.last_occurrence_at),
     activeRunId: row.active_run_id ?? undefined,
-  };
-}
-
-function rejectedRun(
-  processName: string,
-  reason: Extract<ManualSyncRunRequest, { accepted: false }>['reason'],
-  extra: { activeRunId?: string; existingRunId?: string } = {},
-): Extract<ManualSyncRunRequest, { accepted: false }> {
-  return {
-    accepted: false,
-    status: 'REJECTED',
-    processName,
-    reason,
-    ...extra,
   };
 }
 

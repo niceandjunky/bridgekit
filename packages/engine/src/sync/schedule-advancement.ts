@@ -12,9 +12,11 @@ import {
 } from '../contracts/sync-persistence.js';
 import { errorCategory } from '../error-category.js';
 import {
-  evaluateEngineSyncScheduleAdmission,
-  planEngineSyncOccurrenceRecovery,
-} from '../persistence/engine-sync-lifecycle.js';
+  executeEngineSyncScheduleAdmissionTransition,
+} from '../persistence/engine-sync-schedule-transition.js';
+import {
+  executeEngineSyncOccurrenceRecoveryTransition,
+} from '../persistence/engine-sync-occurrence-transition.js';
 import {
   latestOccurrenceAtOrBefore,
   nextOccurrence,
@@ -246,58 +248,55 @@ export function claimSyncSchedule(
       return flatMapResult(
         adapter.isBootstrapRequired(options.processName),
         (bootstrapRequired) => {
-          const admission = evaluateEngineSyncScheduleAdmission({
+          return executeEngineSyncScheduleAdmissionTransition({
             scheduleRegistered: true,
             bootstrapRequired,
             enabled: schedule.enabled,
-          });
-          if (admission !== 'ADMITTED') {
-            return undefined;
-          }
-          if (schedule.activeRunId !== undefined) {
-            return resumeSyncScheduleClaim(
-              adapter,
-              schedule.activeRunId,
-              options.owner,
-              options.now,
-              leaseExpiresAt,
-              schedule.processName,
-            );
-          }
-          if (schedule.nextDueAt > options.now.toISOString()) {
-            return undefined;
-          }
+          }, {
+            reject: () => undefined,
+            admit: () => {
+              if (schedule.activeRunId !== undefined) {
+                return resumeSyncScheduleClaim(
+                  adapter,
+                  schedule.activeRunId,
+                  options.owner,
+                  options.now,
+                  leaseExpiresAt,
+                  schedule.processName,
+                );
+              }
+              if (schedule.nextDueAt > options.now.toISOString()) {
+                return undefined;
+              }
 
-          const occurrenceAt = latestOccurrenceAtOrBefore(
-            schedule.recurrence,
-            schedule.timeZone,
-            options.now,
-          );
-          const nextDueAt = nextOccurrence(
-            schedule.recurrence,
-            schedule.timeZone,
-            occurrenceAt,
-          ).toISOString();
-          return flatMapResult(
-            adapter.loadRunForOccurrence(
-              schedule.processName,
-              occurrenceAt.toISOString(),
-            ),
-            (existing) => executeClaimRecovery(
-              adapter,
-              schedule,
-              planEngineSyncOccurrenceRecovery({
-                existingRunId: existing?.id,
-                completedAt: existing?.completedAt,
-                processName: schedule.processName,
-                occurrenceAt: occurrenceAt.toISOString(),
-                owner: options.owner,
-                now: options.now,
-                leaseExpiresAt,
-                nextDueAt,
-              }),
-            ),
-          );
+              const occurrenceAt = latestOccurrenceAtOrBefore(
+                schedule.recurrence,
+                schedule.timeZone,
+                options.now,
+              );
+              const nextDueAt = nextOccurrence(
+                schedule.recurrence,
+                schedule.timeZone,
+                occurrenceAt,
+              ).toISOString();
+              return flatMapResult(
+                adapter.loadRunForOccurrence(
+                  schedule.processName,
+                  occurrenceAt.toISOString(),
+                ),
+                (existing) => executeClaimRecovery(adapter, schedule, {
+                  existingRunId: existing?.id,
+                  completedAt: existing?.completedAt,
+                  processName: schedule.processName,
+                  occurrenceAt: occurrenceAt.toISOString(),
+                  owner: options.owner,
+                  now: options.now,
+                  leaseExpiresAt,
+                  nextDueAt,
+                }),
+              );
+            },
+          });
         },
       );
     },
@@ -340,34 +339,30 @@ export function resumeSyncScheduleClaim(
 function executeClaimRecovery(
   adapter: SyncScheduleClaimAdapter,
   schedule: SyncScheduleRegistration,
-  recovery: ReturnType<typeof planEngineSyncOccurrenceRecovery>,
+  recovery: Parameters<
+    typeof executeEngineSyncOccurrenceRecoveryTransition
+  >[0],
 ): SyncScheduleAdvancementResult<SyncRunClaim | undefined> {
-  if (recovery.kind === 'CREATE') {
-    return adapter.createClaimedOccurrence(schedule, recovery.occurrence);
-  }
-  if (recovery.kind === 'PRESERVE') {
-    return flatMapResult(
-      adapter.preserveOccurrence(
-        recovery.schedule.processName,
-        recovery.schedule.nextDueAt,
+  return executeEngineSyncOccurrenceRecoveryTransition(recovery, {
+    create: (occurrence) =>
+      adapter.createClaimedOccurrence(schedule, occurrence),
+    preserve: (state) =>
+      adapter.preserveOccurrence(state.processName, state.nextDueAt),
+    attach: (attachment) =>
+      adapter.attachOccurrence(
+        attachment.processName,
+        attachment.runId,
       ),
-      () => undefined,
-    );
-  }
-  return flatMapResult(
-    adapter.attachOccurrence(
-      recovery.attachment.processName,
-      recovery.attachment.runId,
-    ),
-    () => resumeSyncScheduleClaim(
-      adapter,
-      recovery.lease.runId,
-      recovery.lease.owner,
-      recovery.lease.now,
-      recovery.lease.expiresAt,
-      recovery.lease.processName,
-    ),
-  );
+    resume: (lease) =>
+      resumeSyncScheduleClaim(
+        adapter,
+        lease.runId,
+        lease.owner,
+        lease.now,
+        lease.expiresAt,
+        lease.processName,
+      ),
+  });
 }
 
 function advanceClaim(
