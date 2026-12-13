@@ -1617,11 +1617,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (persistenceCommand.kind === 'ACTIVATE_BOOTSTRAP') {
-      return this.entitySession.transaction(async () =>
-        executeEngineSyncBootstrapActivationCommand({
-          checkpoint: (operation) =>
-            this.#persistence.checkpointSyncBootstrapActivation(operation),
-          activate: async () => await this.#execute(persistenceCommand),
+      return this.entitySession.transaction(async () => {
+        const checkpoint = await this.#persistence
+          .checkpointSyncBootstrapActivation(
+            async () => await this.#execute(persistenceCommand),
+          );
+        return executeEngineSyncBootstrapActivationCommand(checkpoint, {
           recordFailure: async (failureMessage) => {
             this.#failBootstrapIn(
               command.processName,
@@ -1630,8 +1631,8 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
               ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
             );
           },
-        }),
-      ).then((outcome) => {
+        });
+      }).then((outcome) => {
         if (outcome.kind === 'FAILED') throw outcome.error;
         return {
           kind: command.kind,

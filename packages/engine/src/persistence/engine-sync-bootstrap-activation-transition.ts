@@ -104,14 +104,11 @@ export async function executeEngineSyncBootstrapActivationTransition<Result>(
   }, effects);
 }
 
-export interface EngineSyncBootstrapActivationCommandEffects<Result> {
-  checkpoint(
-    operation: () => Promise<Result>,
-  ): Promise<
-    | { readonly kind: 'COMPLETED'; readonly value: Result }
-    | { readonly kind: 'ROLLED_BACK'; readonly error: unknown }
-  >;
-  activate(): Promise<Result>;
+export type EngineSyncBootstrapActivationCommandCheckpoint<Result> =
+  | { readonly kind: 'COMPLETED'; readonly value: Result }
+  | { readonly kind: 'ROLLED_BACK'; readonly error: unknown };
+
+export interface EngineSyncBootstrapActivationCommandEffects {
   recordFailure(message: string): Promise<void>;
 }
 
@@ -120,9 +117,9 @@ export type EngineSyncBootstrapActivationCommandOutcome<Result> =
   | { readonly kind: 'FAILED'; readonly error: unknown };
 
 export async function executeEngineSyncBootstrapActivationCommand<Result>(
-  effects: EngineSyncBootstrapActivationCommandEffects<Result>,
+  checkpoint: EngineSyncBootstrapActivationCommandCheckpoint<Result>,
+  effects: EngineSyncBootstrapActivationCommandEffects,
 ): Promise<EngineSyncBootstrapActivationCommandOutcome<Result>> {
-  const checkpoint = await effects.checkpoint(effects.activate);
   if (checkpoint.kind === 'COMPLETED') {
     return { kind: 'COMPLETED', value: checkpoint.value };
   }

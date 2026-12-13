@@ -1040,21 +1040,24 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     let inspection: SyncPersistenceBootstrapInspection |
       SyncPersistenceBootstrapRefreshInspection;
     if (persistenceCommand.kind === 'ACTIVATE_BOOTSTRAP') {
-      const outcome = await this.transaction((database) =>
-        executeEngineSyncBootstrapActivationCommand({
-          checkpoint: (operation) => database.checkpoint(operation),
-          activate: () =>
-            this.executeBootstrapIn(database, persistenceCommand),
-          recordFailure: async (failureMessage) => {
-            await this.failBootstrapIn(
-              database,
-              persistenceCommand,
-              failureMessage,
-              ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
-            );
+      const outcome = await this.transaction(async (database) => {
+        const checkpoint = await database.checkpoint(() =>
+          this.executeBootstrapIn(database, persistenceCommand)
+        );
+        return executeEngineSyncBootstrapActivationCommand(
+          checkpoint,
+          {
+            recordFailure: async (failureMessage) => {
+              await this.failBootstrapIn(
+                database,
+                persistenceCommand,
+                failureMessage,
+                ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
+              );
+            },
           },
-        }),
-      );
+        );
+      });
       if (outcome.kind === 'FAILED') throw outcome.error;
       inspection = outcome.value;
     } else {

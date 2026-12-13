@@ -113,35 +113,22 @@ describe('Engine TAR ownership', () => {
       ]);
     });
 
-  it('records activation failure after rolling back to the same checkpoint',
+  it('records activation failure for a rolled-back checkpoint',
     async () => {
       const operations: string[] = [];
       const failure = new Error('materialization failed');
 
-      const outcome = await executeEngineSyncBootstrapActivationCommand({
-        checkpoint: async (operation) => {
-          operations.push('checkpoint');
-          try {
-            return { kind: 'COMPLETED', value: await operation() };
-          } catch (error) {
-            operations.push('rollback');
-            return { kind: 'ROLLED_BACK', error };
-          }
+      const outcome = await executeEngineSyncBootstrapActivationCommand(
+        { kind: 'ROLLED_BACK', error: failure },
+        {
+          recordFailure: async (message) => {
+            operations.push(`failure:${message}`);
+          },
         },
-        activate: async () => {
-          operations.push('activate');
-          throw failure;
-        },
-        recordFailure: async (message) => {
-          operations.push(`failure:${message}`);
-        },
-      });
+      );
 
       expect(outcome).toEqual({ kind: 'FAILED', error: failure });
       expect(operations).toEqual([
-        'checkpoint',
-        'activate',
-        'rollback',
         'failure:materialization failed',
       ]);
     });
