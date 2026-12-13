@@ -2,7 +2,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import {
   SyncPersistenceCommandError,
@@ -11,6 +11,19 @@ import {
   initializeDatabase,
   openReadOnlySyncBootstrapInspection,
 } from '../../src/persistence/database.js';
+import type {
+  AsyncEntityPersistenceDatabase,
+} from '../../src/contracts/entity-persistence.js';
+import {
+  createRemoteSyncPersistence,
+} from '../../src/persistence/remote-sync-persistence.js';
+import {
+  createRemoteSyncPersistenceDatabase,
+  selectRemoteAppPersistenceExecution,
+} from '../../src/persistence/remote-app-persistence-execution.js';
+import {
+  SyncStorageOperationError,
+} from '../../src/persistence/sync-storage-capabilities.js';
 import {
   createLocalSyncBootstrapOperatorPersistenceGateway,
   SyncBootstrapOperatorService,
@@ -57,6 +70,32 @@ afterEach(() => {
 });
 
 describe('SyncBootstrapOperatorService', () => {
+  it('reports Bootstrap inspection database failures with operation context',
+    async () => {
+      const database = {
+        dialect: 'postgres' as const,
+        execute: async () => {
+          throw new Error('database unavailable');
+        },
+        transaction: vi.fn(),
+      } satisfies AsyncEntityPersistenceDatabase;
+      const execution = selectRemoteAppPersistenceExecution('postgres');
+      const persistence = createRemoteSyncPersistence(
+        createRemoteSyncPersistenceDatabase(execution, {
+          database,
+          transaction: (operation) => operation(database),
+        }),
+      );
+
+      await expect(persistence.inspectBootstrap({
+        processName: 'orders-to-fulfillment',
+      })).rejects.toMatchObject({
+        name: 'SyncStorageOperationError',
+        operation: 'bootstrap.inspect',
+        dialect: 'postgres',
+      } satisfies Partial<SyncStorageOperationError>);
+    });
+
   it('returns a tagged status outcome through the command interface',
     async () => {
     const database = initializeDatabase(':memory:');

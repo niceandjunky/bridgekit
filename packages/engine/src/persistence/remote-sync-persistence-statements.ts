@@ -651,7 +651,8 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        FROM sync_bootstrap_review_cases
        WHERE bootstrap_run_id = ? AND required_for_activation = 1
          AND snapshot_status = 'CURRENT' FOR UPDATE`,
-  selectBootstrapActivationReviewState: `SELECT state, snapshot_status, decision,
+  selectBootstrapActivationReviewState: `SELECT outcome, state,
+              snapshot_status, decision,
               approval_valid, approved_source_polling_run_id,
               approved_target_polling_run_id
        FROM sync_bootstrap_review_cases
@@ -672,8 +673,9 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
   selectOpenBootstrapReviewCase: `SELECT 1 AS present FROM sync_bootstrap_review_cases
        WHERE bootstrap_run_id = ? AND required_for_activation = 1
          AND snapshot_status = 'CURRENT' AND state = 'OPEN' LIMIT 1`,
-  selectBootstrapInspectionReviewCases: `SELECT id, bootstrap_run_id, system_id, external_id, reason,
-              outcome, state, candidate_ids, snapshot_status, proposal
+  selectBootstrapInspectionReviewCases: `SELECT id, bootstrap_run_id,
+              system_id, external_id, reason, outcome, state, candidate_ids,
+              snapshot_status, proposal, updated_at
        FROM sync_bootstrap_review_cases
       WHERE bootstrap_run_id = ? ORDER BY id`,
   selectSyncBootstrapReviewCasesByBootstrapRunIdAndSystemIdForUpdate: `SELECT id, proposal FROM sync_bootstrap_review_cases

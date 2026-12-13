@@ -61,12 +61,6 @@ import { nextOccurrence } from '../sync/schedule.js';
 import {
   bootstrapProposalRecordKey,
 } from '../sync/bootstrap-proposal-acceptance.js';
-import {
-  decodeBootstrapReviewRetention,
-  decodeBootstrapProposalAcceptanceEvidence,
-  type BootstrapProposalOutcomeRow,
-  type BootstrapProposalReviewCaseRow,
-} from './bootstrap-proposal-acceptance-storage.js';
 import { normalizeRemoteTimestamp } from './remote-values.js';
 import {
   assertEngineReconciliationContributionEvidence,
@@ -107,6 +101,7 @@ import {
   executeEngineSyncBootstrapStartTransition,
   executeEngineSyncBootstrapTargetClassificationTransition,
   planEngineSyncBootstrapReviewHandoff,
+  resolveEngineSyncBootstrapReviewPhase,
   resolveEngineSyncBootstrapOperatorCommand,
 } from './engine-sync-bootstrap-review-transition.js';
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
@@ -134,37 +129,6 @@ import {
 type SyncDatabase = RemoteSyncPersistenceDatabase;
 
 type Row = Record<string, unknown>;
-
-interface BootstrapRunRow extends Row {
-  id: string;
-  process_name: string;
-  status: PersistedSyncBootstrapRun['status'];
-  sync_run_id: string;
-  started_at: string | Date;
-  completed_at: string | Date | null;
-  error_message: string | null;
-  source_system_id: string;
-  target_system_id: string | null;
-  source_polling_run_id: string | null;
-  target_polling_run_id: string | null;
-  schedule_was_enabled: number | boolean | null;
-  delivery_status: 'PENDING' | 'SUCCESS' | 'FAILED';
-  report: string | Record<string, unknown> | null;
-}
-
-interface BootstrapReviewDecisionRow extends Row {
-  system_id: string;
-  external_id: string;
-  evidence: string | Record<string, unknown>;
-  proposal: string | Record<string, unknown>;
-  decision: string | null;
-  decision_reason: string | null;
-  reviewer: string | null;
-  decided_at: string | Date | null;
-  approved_source_polling_run_id: string | null;
-  approved_target_polling_run_id: string | null;
-  approval_valid: number | boolean;
-}
 
 export interface RemoteSyncPersistenceOptions {
   readonly entityPersistence?: AsyncEntityPersistenceContribution;
@@ -699,37 +663,23 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async getLatestBootstrapRun(
     processName: string,
   ): Promise<PersistedSyncBootstrapRun | undefined> {
-    const row = await selectOne<{
-      id: string;
-      sync_run_id: string;
-      status: PersistedSyncBootstrapRun['status'];
-    }>(
-      this.#database,
-      remoteSyncStatements.selectLatestBootstrapSummary,
-      [processName],
-    );
-    return row === undefined
+    const stored = await getSelectedSyncStorageCapabilities(this.#database)
+      .bootstrap.loadLatest({ processName });
+    return stored.kind === 'MISSING'
       ? undefined
-      : { id: row.id, syncRunId: row.sync_run_id, status: row.status };
+      : {
+          id: stored.value.bootstrapRunId,
+          syncRunId: stored.value.syncRunId,
+          status: stored.value.status,
+        };
   }
 
   public async getBootstrapSnapshots(
     bootstrapRunId: string,
   ): Promise<PersistedSyncBootstrapSnapshots | undefined> {
-    const row = await selectOne<{
-      source_polling_run_id: string | null;
-      target_polling_run_id: string | null;
-    }>(
-      this.#database,
-      remoteSyncStatements.selectBootstrapSnapshots,
-      [bootstrapRunId],
-    );
-    return row === undefined
-      ? undefined
-      : {
-          sourcePollingRunId: row.source_polling_run_id!,
-          targetPollingRunId: row.target_polling_run_id!,
-        };
+    const stored = await getSelectedSyncStorageCapabilities(this.#database)
+      .bootstrap.loadSnapshots({ bootstrapRunId });
+    return stored.kind === 'MISSING' ? undefined : { ...stored.value };
   }
 
   public isBootstrapRequired(processName: string): Promise<boolean> {
@@ -914,7 +864,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           : anyFailed
             ? 'FAILED'
             : 'PENDING';
-        await execute(database, remoteSyncStatements.updateBootstrapDeliveryStatus, [status, transactionId]);
+        await getSelectedSyncStorageCapabilities(database)
+          .bootstrap.updateDeliveryStatus({
+            bootstrapRunId: transactionId,
+            status,
+          });
       }
       const trigger = await selectOne<{
         trigger_status: string;
@@ -1121,54 +1075,31 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     input: InspectSyncBootstrapInput,
   ): Promise<SyncPersistenceBootstrapInspection> {
-    const run = await selectOne<BootstrapRunRow>(
-      database,
-      input.bootstrapRunId === undefined
-        ? remoteSyncStatements.selectLatestBootstrapRun
-        : remoteSyncStatements.selectBootstrapRunById,
-      [input.bootstrapRunId ?? input.processName],
-    );
-    if (run === undefined) {
+    const inspection = await getSelectedSyncStorageCapabilities(database)
+      .bootstrap.inspect(input);
+    if (inspection.kind === 'MISSING') {
       throw new Error(
         input.bootstrapRunId === undefined
           ? `No ${input.processName} Sync Bootstrap run exists`
           : `Sync Bootstrap run ${input.bootstrapRunId} was not found`,
       );
     }
-    if (run.process_name !== input.processName) {
+    const { run, reviewCases, schedule, activation } = inspection.value;
+    if (run.processName !== input.processName) {
       throw new Error(
-        `Sync Bootstrap run ${run.id} belongs to ${run.process_name}, ` +
+        `Sync Bootstrap run ${run.bootstrapRunId} belongs to ` +
+          `${run.processName}, ` +
           `not ${input.processName}`,
       );
     }
-    const reviewRows = await selectAll<{
-      id: string;
-      bootstrap_run_id: string;
-      system_id: string;
-      external_id: string;
-      reason: string;
-      outcome: string | null;
-      state: 'OPEN' | 'RESOLVED';
-      candidate_ids: string | string[];
-      snapshot_status: string;
-      proposal: string | Record<string, unknown>;
-    }>(
-      database,
-      remoteSyncStatements.selectBootstrapInspectionReviewCases,
-      [run.id],
-    );
-    const cases = reviewRows.flatMap((
+    const cases = reviewCases.flatMap((
       review,
     ): SyncBootstrapInspectionReviewCase[] => {
-      if (review.snapshot_status !== 'CURRENT') {
+      if (review.snapshotStatus !== 'CURRENT') {
         return [];
       }
-      const proposal = parseJsonObject(review.proposal, 'bootstrap proposal');
-      const candidates = parseJsonValue(review.candidate_ids, 'candidate IDs');
       if (
-        typeof proposal.kind !== 'string' ||
-        !Array.isArray(candidates) ||
-        !candidates.every((id) => typeof id === 'string')
+        typeof review.proposal.kind !== 'string'
       ) {
         throw new SyncPersistenceCommandError(
           'CORRUPT_STATE',
@@ -1177,63 +1108,43 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       }
       return [{
         caseId: review.id,
-        bootstrapRunId: review.bootstrap_run_id,
-        systemId: review.system_id,
-        externalId: review.external_id,
+        bootstrapRunId: review.bootstrapRunId,
+        systemId: review.systemId,
+        externalId: review.externalId,
         reason: review.reason,
         outcome: review.outcome ?? undefined,
         state: review.state,
-        candidateRecordIds: candidates,
+        candidateRecordIds: [...review.candidateRecordIds],
         snapshotStatus: 'CURRENT',
-        proposalKind: proposal.kind,
+        proposalKind: review.proposal.kind,
       }];
     });
-    const schedule = await selectOne<{
-      enabled: number | boolean;
-      next_due_at: string | Date;
-    }>(
-      database,
-      remoteSyncStatements.selectScheduleInspectionState,
-      [input.processName],
-    );
-    const activation = await selectOne<{
-      id: string;
-      action_count: number | string;
-      pending_count: number | string;
-      processing_count: number | string;
-      success_count: number | string;
-      failed_count: number | string;
-    }>(
-      database,
-      remoteSyncStatements.selectBootstrapActivationActionCounts,
-      [run.id],
-    );
     return {
-      revision: digest({ run, reviewRows, schedule, activation }),
-      bootstrapRunId: run.id,
-      processName: run.process_name,
+      revision: digest({ run, reviewCases, schedule, activation }),
+      bootstrapRunId: run.bootstrapRunId,
+      processName: run.processName,
       phase: run.status,
-      syncRunId: run.sync_run_id,
-      startedAt: timestamp(run.started_at),
-      completedAt: run.completed_at === null
+      syncRunId: run.syncRunId,
+      startedAt: run.startedAt,
+      completedAt: run.completedAt === null
         ? undefined
-        : timestamp(run.completed_at),
-      errorMessage: run.error_message ?? undefined,
-      sourceSystemId: run.source_system_id,
-      targetSystemId: run.target_system_id ?? undefined,
-      sourceSnapshotId: run.source_polling_run_id ?? undefined,
-      targetSnapshotId: run.target_polling_run_id ?? undefined,
+        : run.completedAt,
+      errorMessage: run.errorMessage ?? undefined,
+      sourceSystemId: run.sourceSystemId,
+      targetSystemId: run.targetSystemId ?? undefined,
+      sourceSnapshotId: run.sourcePollingRunId ?? undefined,
+      targetSnapshotId: run.targetPollingRunId ?? undefined,
       ...(activation === undefined
         ? {}
         : {
-            deliveryStatus: run.delivery_status,
-            triggerId: activation.id,
-            actionCount: Number(activation.action_count),
+            deliveryStatus: run.deliveryStatus ?? undefined,
+            triggerId: activation.triggerId,
+            actionCount: activation.actionCount,
             actionCounts: {
-              pending: Number(activation.pending_count),
-              processing: Number(activation.processing_count),
-              success: Number(activation.success_count),
-              failed: Number(activation.failed_count),
+              pending: activation.pendingCount,
+              processing: activation.processingCount,
+              success: activation.successCount,
+              failed: activation.failedCount,
             },
           }),
       reviewCounts: {
@@ -1246,13 +1157,13 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         registered: schedule !== undefined,
         enabled: schedule === undefined
           ? undefined
-          : booleanValue(schedule.enabled),
+          : schedule.enabled,
         nextDueAt: schedule === undefined
           ? undefined
-          : timestamp(schedule.next_due_at),
-        wasEnabledBeforeBootstrap: run.schedule_was_enabled === null
+          : schedule.nextDueAt,
+        wasEnabledBeforeBootstrap: run.scheduleWasEnabled === null
           ? undefined
-          : booleanValue(run.schedule_was_enabled),
+          : run.scheduleWasEnabled,
       },
     };
   }
@@ -1262,61 +1173,69 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<SyncPersistenceBootstrapInspection> {
     return this.transaction(async (database) => {
       if (command.kind === 'BEGIN_BOOTSTRAP') {
-        const latest = await selectOne<BootstrapRunRow>(
-          database,
-          remoteSyncStatements.selectSyncBootstrapRunsByProcessNameForUpdate,
-          [command.processName],
-        );
+        const bootstrapStorage = getSelectedSyncStorageCapabilities(database)
+          .bootstrap;
+        const latestStored = await bootstrapStorage.loadLatestForUpdate({
+          processName: command.processName,
+        });
+        const latest = latestStored.kind === 'FOUND'
+          ? latestStored.value
+          : undefined;
         if (
           latest !== undefined &&
-          latest.id === command.bootstrapRunId &&
+          latest.bootstrapRunId === command.bootstrapRunId &&
           ['AWAITING_START', 'AWAITING_REVIEW', 'AWAITING_ACTIVATION',
             'SUCCESS'].includes(latest.status)
         ) {
           return this.inspectBootstrapIn(database, command);
         }
-        if (latest !== undefined && latest.id !== command.bootstrapRunId) {
+        if (
+          latest !== undefined &&
+          latest.bootstrapRunId !== command.bootstrapRunId
+        ) {
           if (latest.status !== 'FAILED') {
             throw new SyncPersistenceCommandError(
               'INVALID_PHASE',
-              `Sync Bootstrap run ${latest.id} has phase ${latest.status} ` +
+              `Sync Bootstrap run ${latest.bootstrapRunId} has phase ` +
+                `${latest.status} ` +
                 'and cannot be replaced',
             );
           }
-          const schedule = await selectOne<{ enabled: number | boolean }>(
+          const schedule = await requireOptionalScheduleStorage(
             database,
-            remoteSyncStatements.selectEffectiveScheduleEnabled,
-            [command.processName],
-          );
-          await execute(database, remoteSyncStatements.insertSyncBootstrapRuns, [
-            command.bootstrapRunId,
             command.processName,
-            command.sourceSystemId,
-            command.targetSystemId,
-            command.entityId,
-            command.syncRunId,
-            schedule?.enabled === undefined
+          );
+          await bootstrapStorage.admitForStart({
+            bootstrapRunId: command.bootstrapRunId,
+            processName: command.processName,
+            sourceSystemId: command.sourceSystemId,
+            targetSystemId: command.targetSystemId,
+            entityId: command.entityId,
+            syncRunId: command.syncRunId,
+            scheduleWasEnabled: schedule?.enabled === undefined
               ? null
-              : Number(booleanValue(schedule.enabled)),
-          ]);
+              : schedule.bootstrapWasEnabled ?? schedule.enabled,
+          });
           return this.inspectBootstrapIn(database, command);
         }
-        const schedule = await selectOne<{ enabled: number | boolean }>(
+        await getSelectedSyncStorageCapabilities(database).schedule.lock({
+          processName: command.processName,
+        });
+        const schedule = await requireOptionalScheduleStorage(
           database,
-          remoteSyncStatements.lockEffectiveScheduleEnabled,
-          [command.processName],
-        );
-        await execute(database, remoteSyncStatements.insertSyncBootstrapRunsOnConflict, [
-          command.bootstrapRunId,
           command.processName,
-          command.sourceSystemId,
-          command.targetSystemId,
-          command.entityId,
-          command.syncRunId,
-          schedule?.enabled === undefined
+        );
+        await bootstrapStorage.beginPolling({
+          bootstrapRunId: command.bootstrapRunId,
+          processName: command.processName,
+          sourceSystemId: command.sourceSystemId,
+          targetSystemId: command.targetSystemId,
+          entityId: command.entityId,
+          syncRunId: command.syncRunId,
+          scheduleWasEnabled: schedule === undefined
             ? null
-            : Number(booleanValue(schedule.enabled)),
-        ]);
+            : schedule.bootstrapWasEnabled ?? schedule.enabled,
+        });
         await getSelectedSyncStorageCapabilities(database)
           .schedule.applyBootstrapGate({
             processName: command.processName,
@@ -1332,12 +1251,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         command.kind === 'ACTIVATE_BOOTSTRAP' ||
         command.kind === 'FAIL_BOOTSTRAP'
       ) {
-        const lockedRun = await selectOne<BootstrapRunRow>(
-          database,
-          remoteSyncStatements.selectSyncBootstrapRunByIdForUpdate,
-          [command.bootstrapRunId],
-        );
-        if (lockedRun === undefined) {
+        const lockedRun = await getSelectedSyncStorageCapabilities(database)
+          .bootstrap.loadForUpdate({
+            bootstrapRunId: command.bootstrapRunId,
+          });
+        if (lockedRun.kind === 'MISSING') {
           throw new Error(
             `Sync Bootstrap run ${command.bootstrapRunId} was not found`,
           );
@@ -1354,23 +1272,23 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
       }
       if (command.kind === 'START_BOOTSTRAP') {
-        const latest = await selectOne<{ id: string }>(
-          database,
-          remoteSyncStatements.selectSyncBootstrapRunsByProcessNameForUpdate,
-          [command.processName],
-        );
+        const latest = await getSelectedSyncStorageCapabilities(database)
+          .bootstrap.loadLatestForUpdate({
+            processName: command.processName,
+          });
         await executeEngineSyncBootstrapStartTransition({
           command,
           inspection,
-          latestBootstrapRunId: latest?.id,
+          latestBootstrapRunId: latest.kind === 'FOUND'
+            ? latest.value.bootstrapRunId
+            : undefined,
         }, {
           start: async () => {
-            const updated = await execute(
-              database,
-              remoteSyncStatements.startBootstrapRun,
-              [command.bootstrapRunId],
-            );
-            if (updated.affectedRows !== 1) {
+            const started = await getSelectedSyncStorageCapabilities(database)
+              .bootstrap.start({
+                bootstrapRunId: command.bootstrapRunId,
+              });
+            if (started.kind === 'CONFLICT') {
               throw new SyncPersistenceCommandError(
                 'INVALID_PHASE',
                 `Sync Bootstrap run ${inspection.bootstrapRunId} ` +
@@ -1428,43 +1346,43 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     >,
     inspection: SyncPersistenceBootstrapInspection,
   ): Promise<SyncBootstrapProposalAcceptanceResult> {
-    const latest = await selectOne<BootstrapRunRow>(
-      database,
-      remoteSyncStatements.selectSyncBootstrapRunsByProcessNameForUpdate,
-      [command.processName],
-    );
-    const outcomes = await selectAll<BootstrapProposalOutcomeRow>(
-      database,
-      remoteSyncStatements.selectBootstrapProposalOutcomesForUpdate,
-      [command.bootstrapRunId],
-    );
-    const reviewCases = await selectAll<BootstrapProposalReviewCaseRow>(
-      database,
-      remoteSyncStatements.selectBootstrapProposalReviewCasesForUpdate,
-      [command.bootstrapRunId],
-    );
-    const evidence = decodeBootstrapProposalAcceptanceEvidence({
-      outcomes,
-      reviewCases,
+    const latest = await getSelectedSyncStorageCapabilities(database)
+      .bootstrap.loadLatestForUpdate({
+        processName: command.processName,
+      });
+    const storage = getSelectedSyncStorageCapabilities(database).bootstrap;
+    const evidence = await storage.loadProposalEvidence({
+      bootstrapRunId: command.bootstrapRunId,
+      requiredForActivationOnly: false,
     });
+    const proposals = evidence.outcomes.map((outcome) => ({
+      ...outcome,
+      candidateRecordIds: [...outcome.candidateRecordIds],
+    }));
+    const reviewCases = evidence.reviewCases.map((reviewCase) => ({
+      ...reviewCase,
+      candidateRecordIds: [...reviewCase.candidateRecordIds],
+    }));
     return await executeEngineSyncBootstrapProposalAcceptanceTransition({
       command,
       inspection,
-      latestBootstrapRunId: latest?.id,
-      ...evidence,
+      latestBootstrapRunId: latest.kind === 'FOUND'
+        ? latest.value.bootstrapRunId
+        : undefined,
+      proposals,
+      reviewCases,
     }, {
       apply: async ({
         plan,
         reviewer,
         reason,
         acceptedAt,
-        acceptedDate,
       }) => {
         const casesByRecord = new Map(
           reviewCases.map((reviewCase) => [
             bootstrapProposalRecordKey({
-              systemId: reviewCase.system_id,
-              externalId: reviewCase.external_id,
+              systemId: reviewCase.identity.systemId,
+              externalId: reviewCase.identity.externalId,
             }),
             reviewCase,
           ]),
@@ -1481,29 +1399,23 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
                   'Bootstrap proposal plan requested a duplicate review case',
                 );
               }
-              await execute(
-                database,
-                remoteSyncStatements.insertAcceptedBootstrapReviewCase,
-                [
-                  randomUUID(),
-                  command.bootstrapRunId,
-                  effect.record.identity.systemId,
-                  effect.record.identity.externalId,
-                  effect.record.reason,
-                  JSON.stringify(effect.record.candidateRecordIds),
-                  JSON.stringify(effect.record.evidence),
-                  JSON.stringify(effect.reviewCaseProposal),
-                  effect.record.outcome,
-                  effect.requiredForActivation ? 1 : 0,
-                  effect.decision,
-                  reason,
-                  reviewer,
-                  acceptedDate,
-                  command.expectedSourcePollingRunId,
-                  command.expectedTargetPollingRunId,
-                  acceptedDate,
-                ],
-              );
+              await storage.insertAcceptedReviewCase({
+                reviewCaseId: randomUUID(),
+                bootstrapRunId: command.bootstrapRunId,
+                identity: effect.record.identity,
+                reason: effect.record.reason,
+                candidateRecordIds: effect.record.candidateRecordIds,
+                evidence: effect.record.evidence,
+                proposal: effect.reviewCaseProposal,
+                outcome: effect.record.outcome,
+                requiredForActivation: effect.requiredForActivation,
+                decision: effect.decision,
+                decisionReason: reason,
+                reviewer,
+                decidedAt: acceptedAt,
+                sourcePollingRunId: command.expectedSourcePollingRunId,
+                targetPollingRunId: command.expectedTargetPollingRunId,
+              });
             } else {
               if (existingCase === undefined) {
                 throw new SyncPersistenceCommandError(
@@ -1511,33 +1423,29 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
                   'Bootstrap proposal plan is missing its review case',
                 );
               }
-              await execute(
-                database,
-                remoteSyncStatements.updateAcceptedBootstrapReviewCase,
-                [
-                  effect.decision,
-                  reason,
-                  reviewer,
-                  acceptedDate,
-                  command.expectedSourcePollingRunId,
-                  command.expectedTargetPollingRunId,
-                  JSON.stringify(effect.reviewCaseProposal),
-                  acceptedDate,
-                  existingCase.id,
-                ],
-              );
+              await storage.updateAcceptedReviewCase({
+                reviewCaseId: existingCase.reviewCaseId,
+                bootstrapRunId: command.bootstrapRunId,
+                identity: effect.record.identity,
+                reason: effect.record.reason,
+                candidateRecordIds: effect.record.candidateRecordIds,
+                evidence: effect.record.evidence,
+                proposal: effect.reviewCaseProposal,
+                outcome: effect.record.outcome,
+                requiredForActivation: effect.requiredForActivation,
+                decision: effect.decision,
+                decisionReason: reason,
+                reviewer,
+                decidedAt: acceptedAt,
+                sourcePollingRunId: command.expectedSourcePollingRunId,
+                targetPollingRunId: command.expectedTargetPollingRunId,
+              });
             }
-            await execute(
-              database,
-              remoteSyncStatements
-                .updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId,
-              [
-                JSON.stringify(effect.outcomeProposal),
-                command.bootstrapRunId,
-                effect.record.identity.systemId,
-                effect.record.identity.externalId,
-              ],
-            );
+            await storage.persistOutcomeProposal({
+              bootstrapRunId: command.bootstrapRunId,
+              identity: effect.record.identity,
+              proposal: effect.outcomeProposal,
+            });
           }
         }
         await this.advanceBootstrapIfReady(database, command.bootstrapRunId);
@@ -1563,37 +1471,39 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     >,
     inspection: SyncPersistenceBootstrapInspection,
   ): Promise<void> {
-    const latest = await selectOne<BootstrapRunRow>(
-      database,
-      remoteSyncStatements.selectSyncBootstrapRunsByProcessNameForUpdate,
-      [command.processName],
-    );
-    const outcomes = await selectAll<BootstrapProposalOutcomeRow>(
-      database,
-      remoteSyncStatements.selectBootstrapProposalOutcomesForUpdate,
-      [command.bootstrapRunId],
-    );
-    const rows = await selectAll<BootstrapProposalReviewCaseRow>(
-      database,
-      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate,
-      [command.bootstrapRunId],
-    );
+    const latest = await getSelectedSyncStorageCapabilities(database)
+      .bootstrap.loadLatestForUpdate({
+        processName: command.processName,
+      });
+    const storage = getSelectedSyncStorageCapabilities(database).bootstrap;
+    const evidence = await storage.loadProposalEvidence({
+      bootstrapRunId: command.bootstrapRunId,
+      requiredForActivationOnly: true,
+    });
+    const proposals = evidence.outcomes.map((outcome) => ({
+      ...outcome,
+      candidateRecordIds: [...outcome.candidateRecordIds],
+    }));
+    const rows = evidence.reviewCases.map((reviewCase) => ({
+      ...reviewCase,
+      candidateRecordIds: [...reviewCase.candidateRecordIds],
+    }));
     await executeEngineSyncBootstrapPairingReviewTransition({
       command,
       inspection,
-      latestBootstrapRunId: latest?.id,
-      ...decodeBootstrapProposalAcceptanceEvidence({
-        outcomes,
-        reviewCases: rows,
-      }),
+      latestBootstrapRunId: latest.kind === 'FOUND'
+        ? latest.value.bootstrapRunId
+        : undefined,
+      proposals,
+      reviewCases: rows,
     }, {
       apply: async (plan) => {
         const caseIds = new Map(rows.map((row) => [
           bootstrapProposalRecordKey({
-            systemId: row.system_id,
-            externalId: row.external_id,
+            systemId: row.identity.systemId,
+            externalId: row.identity.externalId,
           }),
-          row.id,
+          row.reviewCaseId,
         ]));
         for (const effect of plan.reviewCases) {
           const caseId = caseIds.get(
@@ -1605,36 +1515,25 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
               'Bootstrap review plan is missing its persisted review case',
             );
           }
-          await execute(
-            database,
-            remoteSyncStatements.recordBootstrapPairingDecision,
-            [
-              effect.state,
-              effect.decision,
-              effect.reason,
-              effect.reviewer,
-              effect.reviewedDate,
-              command.expectedSourcePollingRunId,
-              command.expectedTargetPollingRunId,
-              Number(effect.approvalValid),
-              JSON.stringify(effect.proposal),
-              effect.reviewedDate,
-              caseId,
-            ],
-          );
+          await storage.persistReviewDecision({
+            reviewCaseId: caseId,
+            state: effect.state,
+            decision: effect.decision,
+            reason: effect.reason,
+            reviewer: effect.reviewer,
+            reviewedAt: effect.reviewedAt,
+            sourcePollingRunId: command.expectedSourcePollingRunId,
+            targetPollingRunId: command.expectedTargetPollingRunId,
+            approvalValid: effect.approvalValid,
+            proposal: effect.proposal,
+          });
         }
         for (const outcome of plan.outcomes) {
-          await execute(
-            database,
-            remoteSyncStatements
-              .updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId,
-            [
-              JSON.stringify(outcome.proposal),
-              command.bootstrapRunId,
-              outcome.identity.systemId,
-              outcome.identity.externalId,
-            ],
-          );
+          await storage.persistOutcomeProposal({
+            bootstrapRunId: command.bootstrapRunId,
+            identity: outcome.identity,
+            proposal: outcome.proposal,
+          });
         }
         await this.advanceBootstrapIfReady(database, command.bootstrapRunId);
       },
@@ -1649,69 +1548,63 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     >,
     inspection: SyncPersistenceBootstrapInspection,
   ): Promise<void> {
-    const latest = await selectOne<BootstrapRunRow>(
-      database,
-      remoteSyncStatements.selectSyncBootstrapRunsByProcessNameForUpdate,
-      [command.processName],
-    );
-    const outcomes = await selectAll<BootstrapProposalOutcomeRow>(
-      database,
-      remoteSyncStatements.selectBootstrapProposalOutcomesForUpdate,
-      [command.bootstrapRunId],
-    );
-    const reviews = await selectAll<BootstrapProposalReviewCaseRow>(
-      database,
-      remoteSyncStatements.selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate,
-      [command.bootstrapRunId],
-    );
+    const latest = await getSelectedSyncStorageCapabilities(database)
+      .bootstrap.loadLatestForUpdate({
+        processName: command.processName,
+      });
+    const storage = getSelectedSyncStorageCapabilities(database).bootstrap;
+    const evidence = await storage.loadProposalEvidence({
+      bootstrapRunId: command.bootstrapRunId,
+      requiredForActivationOnly: true,
+    });
+    const proposals = evidence.outcomes.map((outcome) => ({
+      ...outcome,
+      candidateRecordIds: [...outcome.candidateRecordIds],
+    }));
+    const reviews = evidence.reviewCases.map((reviewCase) => ({
+      ...reviewCase,
+      candidateRecordIds: [...reviewCase.candidateRecordIds],
+    }));
     await executeEngineSyncBootstrapTargetClassificationTransition({
       command,
       inspection,
-      latestBootstrapRunId: latest?.id,
-      ...decodeBootstrapProposalAcceptanceEvidence({
-        outcomes,
-        reviewCases: reviews,
-      }),
+      latestBootstrapRunId: latest.kind === 'FOUND'
+        ? latest.value.bootstrapRunId
+        : undefined,
+      proposals,
+      reviewCases: reviews,
     }, {
       apply: async (plan) => {
         if (plan.reviewCase === undefined || plan.outcome === undefined) {
           return;
         }
         const reviewId = reviews.find((review) =>
-          review.system_id === plan.reviewCase?.identity.systemId &&
-          review.external_id === plan.reviewCase?.identity.externalId
-        )?.id;
+          review.identity.systemId === plan.reviewCase?.identity.systemId &&
+          review.identity.externalId === plan.reviewCase?.identity.externalId
+        )?.reviewCaseId;
         if (reviewId === undefined) {
           throw new SyncPersistenceCommandError(
             'CORRUPT_STATE',
             'Bootstrap classification plan is missing its review case',
           );
         }
-        await execute(
-          database,
-          remoteSyncStatements.classifyBootstrapTargetOnly,
-          [
-            plan.reviewCase.reason,
-            plan.reviewCase.reviewer,
-            plan.reviewCase.reviewedDate,
-            JSON.stringify(plan.reviewCase.proposal),
-            command.expectedSourcePollingRunId,
-            command.expectedTargetPollingRunId,
-            plan.reviewCase.reviewedDate,
-            reviewId,
-          ],
-        );
-        await execute(
-          database,
-          remoteSyncStatements
-            .updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId,
-          [
-            JSON.stringify(plan.outcome.proposal),
-            command.bootstrapRunId,
-            plan.outcome.identity.systemId,
-            plan.outcome.identity.externalId,
-          ],
-        );
+        await storage.classifyTargetOnly({
+          reviewCaseId: reviewId,
+          state: plan.reviewCase.state,
+          decision: plan.reviewCase.decision,
+          reason: plan.reviewCase.reason,
+          reviewer: plan.reviewCase.reviewer,
+          reviewedAt: plan.reviewCase.reviewedAt,
+          sourcePollingRunId: command.expectedSourcePollingRunId,
+          targetPollingRunId: command.expectedTargetPollingRunId,
+          approvalValid: plan.reviewCase.approvalValid,
+          proposal: plan.reviewCase.proposal,
+        });
+        await storage.persistOutcomeProposal({
+          bootstrapRunId: command.bootstrapRunId,
+          identity: plan.outcome.identity,
+          proposal: plan.outcome.proposal,
+        });
         await this.advanceBootstrapIfReady(database, command.bootstrapRunId);
       },
     });
@@ -1722,26 +1615,26 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     command: Pick<ImmediateSyncBootstrapCommand, 'bootstrapRunId' |
       'processName'>,
     message: string,
-    allowedStatuses: readonly BootstrapRunRow['status'][],
+    allowedStatuses: readonly PersistedSyncBootstrapRun['status'][],
   ): Promise<void> {
-    const run = await selectOne<BootstrapRunRow>(
-      database,
-      remoteSyncStatements.selectSyncBootstrapRunByIdForUpdate,
-      [command.bootstrapRunId],
-    );
+    const loaded = await getSelectedSyncStorageCapabilities(database)
+      .bootstrap.loadForUpdate({
+        bootstrapRunId: command.bootstrapRunId,
+      });
+    const run = loaded.kind === 'FOUND' ? loaded.value : undefined;
     if (
       run === undefined ||
-      run.process_name !== command.processName ||
+      run.processName !== command.processName ||
       !allowedStatuses.includes(run.status)
     ) {
       return;
     }
-    const failed = await execute(
-      database,
-      remoteSyncStatements.failBootstrapRun,
-      [message, command.bootstrapRunId],
-    );
-    if (failed.affectedRows !== 1) {
+    const failed = await getSelectedSyncStorageCapabilities(database)
+      .bootstrap.fail({
+        bootstrapRunId: command.bootstrapRunId,
+        errorMessage: message,
+      });
+    if (failed.kind === 'CONFLICT') {
       throw new SyncPersistenceCommandError(
         'INVALID_PHASE',
         `Sync Bootstrap run ${command.bootstrapRunId} could not fail`,
@@ -1752,28 +1645,28 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
 
   private async restoreBootstrapScheduleIn(
     database: SyncDatabase,
-    run: Pick<
-      BootstrapRunRow,
-      'process_name' | 'schedule_was_enabled'
-    >,
+    run: {
+      readonly processName: string;
+      readonly scheduleWasEnabled: boolean | null;
+    },
   ): Promise<void> {
     const storage = getSelectedSyncStorageCapabilities(database);
-    await storage.schedule.lock({ processName: run.process_name });
+    await storage.schedule.lock({ processName: run.processName });
     const loaded = await storage.schedule.load({
-      processName: run.process_name,
+      processName: run.processName,
     });
     if (loaded.kind === 'MISSING') return;
     const schedule = loaded.value;
     const restoreEnabled = resolveEngineSyncBootstrapScheduleRestoration({
       storedBootstrapIntent: schedule.bootstrapWasEnabled,
       scheduleWasEnabledBeforeBootstrap:
-        run.schedule_was_enabled === null
+        run.scheduleWasEnabled === null
           ? undefined
-          : booleanValue(run.schedule_was_enabled),
+          : run.scheduleWasEnabled,
       currentEnabled: schedule.enabled,
     });
     await storage.schedule.applyIntent({
-      processName: run.process_name,
+      processName: run.processName,
       bootstrapWasEnabled: null,
       enabled: restoreEnabled,
       revisionIncrement: 0,
@@ -1792,28 +1685,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       inspection,
       contribution: this.#contributions.bootstrapActivation,
     }, {
-      activationReviewCases: async () =>
-        (await selectAll<{
-          state: string;
-          snapshot_status: string;
-          decision: string | null;
-          approval_valid: number | boolean;
-          approved_source_polling_run_id: string | null;
-          approved_target_polling_run_id: string | null;
-        }>(
-          database,
-          remoteSyncStatements.selectBootstrapActivationReviewState,
-          [command.bootstrapRunId],
-        )).map((reviewCase) => ({
-          state: reviewCase.state,
-          snapshotStatus: reviewCase.snapshot_status,
-          decision: reviewCase.decision,
-          approvalValid: booleanValue(reviewCase.approval_valid),
-          sourcePollingRunId:
-            reviewCase.approved_source_polling_run_id,
-          targetPollingRunId:
-            reviewCase.approved_target_polling_run_id,
-        })),
+      activationReviewCases: () =>
+        getSelectedSyncStorageCapabilities(database)
+          .bootstrap.loadActivationReviewState({
+            bootstrapRunId: command.bootstrapRunId,
+          }),
       latestBootstrapRunId: async () =>
         (await this.latestBootstrapIn(database, command.processName))?.id,
       pollingCompletedAt: async () => {
@@ -1884,31 +1760,22 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         });
       },
       completeLifecycle: async (completion) => {
-        const completed = await execute(
-          database,
-          remoteSyncStatements.activateBootstrapRun,
-          [
-            completion.reviewer,
-            completion.reason,
-            completion.sourcePollingRunId,
-            completion.targetPollingRunId,
-            completion.maximumSnapshotAgeMs,
-            completion.activatedAt.toISOString(),
-            completion.activatedAt.toISOString(),
-            completion.bootstrapRunId,
-          ],
-        );
-        if (completed.affectedRows !== 1) {
+        const completed = await getSelectedSyncStorageCapabilities(database)
+          .bootstrap.completeActivation({
+            ...completion,
+            activatedAt: completion.activatedAt.toISOString(),
+          });
+        if (completed.kind === 'NO_CHANGE') {
           throw new Error('Sync Bootstrap run is not awaiting activation');
         }
       },
       restoreSchedule: () =>
         this.restoreBootstrapScheduleIn(database, {
-          process_name: command.processName,
-          schedule_was_enabled:
+          processName: command.processName,
+          scheduleWasEnabled:
             inspection.schedule.wasEnabledBeforeBootstrap === undefined
               ? null
-              : Number(inspection.schedule.wasEnabledBeforeBootstrap),
+              : inspection.schedule.wasEnabledBeforeBootstrap,
         }),
       result: () => undefined,
     });
@@ -2511,38 +2378,49 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     report: SyncBootstrapReport,
   ): Promise<void> {
-    const updated = await execute(database, remoteSyncStatements.updateSyncBootstrapRunsSetSourcePollingRunIdById, [
-      report.sourcePollingRunId,
-      report.targetPollingRunId,
-      report.status === 'SUCCESS' ? 'AWAITING_ACTIVATION' : 'AWAITING_REVIEW',
-      JSON.stringify(report),
-      report.bootstrapRunId,
-    ]);
-    if (updated.affectedRows !== 1) {
-      throw new Error(`Sync Bootstrap run ${report.bootstrapRunId} was not found`);
-    }
-    await execute(database, remoteSyncStatements.deleteSyncBootstrapOutcomesByBootstrapRunId, [report.bootstrapRunId]);
-    const priorReviews = await selectAll<BootstrapReviewDecisionRow>(
-      database,
-      remoteSyncStatements.selectBootstrapReviewDecisions,
-      [report.bootstrapRunId],
-    );
-    await execute(database, remoteSyncStatements.updateSyncBootstrapReviewCasesSetRequiredForActivationByBootstrapRunId, [report.bootstrapRunId]);
-    const logs = await selectAll<{
-      id: string;
-      system_id: string;
-      external_id: string;
-      identity_projection: string | Record<string, unknown>;
-      transfer_projection: string | Record<string, unknown>;
-      polling_run_id: string;
-    }>(
-      database,
-      remoteSyncStatements.selectSyncLogsByPollingRunId,
-      [report.sourcePollingRunId, report.targetPollingRunId],
-    );
+    const storage = getSelectedSyncStorageCapabilities(database).bootstrap;
+    const { priorReviews, logs } = await storage.loadRefreshEvidence({
+      bootstrapRunId: report.bootstrapRunId,
+      sourcePollingRunId: report.sourcePollingRunId,
+      targetPollingRunId: report.targetPollingRunId,
+    });
+    const outcomes: Array<{
+      readonly bootstrapRunId: string;
+      readonly identity: {
+        readonly systemId: string;
+        readonly externalId: string;
+      };
+      readonly outcome: SyncBootstrapOutcome;
+      readonly reason: string;
+      readonly candidateRecordIds: readonly string[];
+      readonly evidence: Readonly<Record<string, unknown>>;
+      readonly proposal: Readonly<Record<string, unknown>>;
+    }> = [];
+    const reviewCases: Array<{
+      readonly reviewCaseId: string;
+      readonly bootstrapRunId: string;
+      readonly identity: {
+        readonly systemId: string;
+        readonly externalId: string;
+      };
+      readonly reason: string;
+      readonly candidateRecordIds: readonly string[];
+      readonly evidence: Readonly<Record<string, unknown>>;
+      readonly proposal: Readonly<Record<string, unknown>>;
+      readonly outcome: SyncBootstrapOutcome;
+      readonly requiredForActivation: boolean;
+      readonly state: 'OPEN' | 'RESOLVED';
+      readonly decision: SyncBootstrapReviewDecision | null;
+      readonly decisionReason: string | null;
+      readonly reviewer: string | null;
+      readonly decidedAt: string | null;
+      readonly sourcePollingRunId: string | null;
+      readonly targetPollingRunId: string | null;
+      readonly approvalValid: boolean;
+    }> = [];
     for (const record of report.records) {
-      const own = logs.find(({ system_id, external_id }) =>
-        system_id === record.systemId && external_id === record.externalId
+      const own = logs.find(({ systemId, externalId }) =>
+        systemId === record.systemId && externalId === record.externalId
       );
       if (own === undefined) {
         throw new Error(
@@ -2550,29 +2428,23 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
       }
       const candidates = logs
-        .filter(({ system_id, external_id }) =>
-          system_id !== record.systemId &&
-          record.candidateIds.includes(external_id)
+        .filter(({ systemId, externalId }) =>
+          systemId !== record.systemId &&
+          record.candidateIds.includes(externalId)
         )
         .map((candidate) => ({
-          systemId: candidate.system_id,
-          systemRecordId: candidate.external_id,
+          systemId: candidate.systemId,
+          systemRecordId: candidate.externalId,
           syncLogId: candidate.id,
-          pollingRunId: candidate.polling_run_id,
-          normalized: parseJsonObject(
-            candidate.identity_projection,
-            'identity projection',
-          ),
+          pollingRunId: candidate.pollingRunId,
+          normalized: candidate.identityProjection,
         }));
       const evidence = {
-        systemId: own.system_id,
-        systemRecordId: own.external_id,
+        systemId: own.systemId,
+        systemRecordId: own.externalId,
         syncLogId: own.id,
-        pollingRunId: own.polling_run_id,
-        normalized: parseJsonObject(
-          own.identity_projection,
-          'identity projection',
-        ),
+        pollingRunId: own.pollingRunId,
+        normalized: own.identityProjection,
         candidates,
       };
       const proposal = buildProposal(
@@ -2583,53 +2455,76 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         report.targetSystemId,
       );
       const previous = priorReviews.find((review) =>
-          review.system_id === record.systemId &&
-          review.external_id === record.externalId
-        );
+        review.identity.systemId === record.systemId &&
+          review.identity.externalId === record.externalId
+      );
       const retained = planEngineSyncBootstrapReviewHandoff({
-        previous: previous === undefined
-          ? undefined
-          : decodeBootstrapReviewRetention(previous),
+        previous,
         evidence,
         proposal,
         outcome: record.outcome,
         sourcePollingRunId: report.sourcePollingRunId,
         targetPollingRunId: report.targetPollingRunId,
       });
-      await execute(database, remoteSyncStatements.insertSyncBootstrapOutcomes, [
-        report.bootstrapRunId,
-        record.systemId,
-        record.externalId,
-        record.outcome,
-        record.reason,
-        JSON.stringify(record.candidateIds),
-        JSON.stringify(evidence),
-        JSON.stringify(retained.outcomeProposal),
-      ]);
+      outcomes.push({
+        bootstrapRunId: report.bootstrapRunId,
+        identity: {
+          systemId: record.systemId,
+          externalId: record.externalId,
+        },
+        outcome: record.outcome,
+        reason: record.reason,
+        candidateRecordIds: record.candidateIds,
+        evidence,
+        proposal: retained.outcomeProposal,
+      });
       if (retained.reviewCase !== undefined) {
-        await execute(database, remoteSyncStatements.insertSyncBootstrapReviewCasesOnConflict, [
-          randomUUID(),
-          report.bootstrapRunId,
-          record.systemId,
-          record.externalId,
-          record.reason,
-          JSON.stringify(record.candidateIds),
-          JSON.stringify(evidence),
-          JSON.stringify(retained.reviewCase.proposal),
-          record.outcome,
-          retained.reviewCase.requiredForActivation ? 1 : 0,
-          retained.reviewCase.state,
-          retained.reviewCase.decision,
-          retained.reviewCase.decisionReason,
-          retained.reviewCase.reviewer,
-          retained.reviewCase.decidedAt,
-          retained.reviewCase.sourcePollingRunId,
-          retained.reviewCase.targetPollingRunId,
-          Number(retained.reviewCase.approvalValid),
-        ]);
+        reviewCases.push({
+          reviewCaseId: randomUUID(),
+          bootstrapRunId: report.bootstrapRunId,
+          identity: {
+            systemId: record.systemId,
+            externalId: record.externalId,
+          },
+          reason: record.reason,
+          candidateRecordIds: record.candidateIds,
+          evidence,
+          proposal: retained.reviewCase.proposal,
+          outcome: record.outcome,
+          requiredForActivation: retained.reviewCase.requiredForActivation,
+          state: retained.reviewCase.state,
+          decision: retained.reviewCase.decision,
+          decisionReason: retained.reviewCase.decisionReason,
+          reviewer: retained.reviewCase.reviewer,
+          decidedAt: retained.reviewCase.decidedAt,
+          sourcePollingRunId: retained.reviewCase.sourcePollingRunId,
+          targetPollingRunId: retained.reviewCase.targetPollingRunId,
+          approvalValid: retained.reviewCase.approvalValid,
+        });
       }
     }
-    await this.advanceBootstrapIfReady(database, report.bootstrapRunId);
+    await storage.persistRefresh({
+      bootstrapRunId: report.bootstrapRunId,
+      sourcePollingRunId: report.sourcePollingRunId,
+      targetPollingRunId: report.targetPollingRunId,
+      status: resolveEngineSyncBootstrapReviewPhase({
+        sourcePollingRunId: report.sourcePollingRunId,
+        targetPollingRunId: report.targetPollingRunId,
+        reviewCases: reviewCases.filter(
+          ({ requiredForActivation }) => requiredForActivation,
+        ).map((reviewCase) => ({
+          outcome: reviewCase.outcome,
+          state: reviewCase.state,
+          snapshotStatus: 'CURRENT',
+          approvalValid: reviewCase.approvalValid,
+          sourcePollingRunId: reviewCase.sourcePollingRunId,
+          targetPollingRunId: reviewCase.targetPollingRunId,
+        })),
+      }),
+      report: { ...report },
+      outcomes,
+      reviewCases,
+    });
   }
 
   private async bootstrapActivationPlan(
@@ -2649,82 +2544,55 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       targetPollingRunId: string;
     }>;
   }> {
-    const run = await requireOne<{
-      source_system_id: string;
-      target_system_id: string | null;
-      entity_id: string | null;
-      source_polling_run_id: string | null;
-      target_polling_run_id: string | null;
-    }>(
-      database,
-      remoteSyncStatements.selectBootstrapActivationEvidence,
-      [bootstrapRunId],
-      `Sync Bootstrap run ${bootstrapRunId} was not found`,
-    );
-    if (
-      run.target_system_id === null ||
-      run.entity_id === null ||
-      run.source_polling_run_id === null ||
-      run.target_polling_run_id === null
-    ) {
+    const evidence = await getSelectedSyncStorageCapabilities(database)
+      .bootstrap.loadActivationEvidence({ bootstrapRunId });
+    if (evidence.kind === 'MISSING') {
       throw new SyncPersistenceCommandError(
         'CORRUPT_STATE',
         `Sync Bootstrap run ${bootstrapRunId} lacks activation evidence`,
       );
     }
+    const run = evidence.value;
     const pollingStorage = getSelectedSyncStorageCapabilities(
       database,
     ).pollingReconciliation;
     const sourcePolling = await pollingStorage.load({
-      pollingRunId: run.source_polling_run_id,
+      pollingRunId: run.sourcePollingRunId,
     });
     if (sourcePolling.kind === 'MISSING' ||
         sourcePolling.value.status !== 'SUCCESS') {
       throw new Error('Bootstrap activation source snapshot is incomplete');
     }
     const targetPolling = await pollingStorage.load({
-      pollingRunId: run.target_polling_run_id,
+      pollingRunId: run.targetPollingRunId,
     });
     if (targetPolling.kind === 'MISSING' ||
         targetPolling.value.status !== 'SUCCESS') {
       throw new Error('Bootstrap activation target snapshot is incomplete');
     }
     const sourceLogs = await pollingStorage.listLogs({
-      pollingRunId: run.source_polling_run_id,
-      systemId: run.source_system_id,
-      entityId: run.entity_id,
+      pollingRunId: run.sourcePollingRunId,
+      systemId: run.sourceSystemId,
+      entityId: run.entityId,
     });
     const targetLogs = await pollingStorage.listLogs({
-      pollingRunId: run.target_polling_run_id,
-      systemId: run.target_system_id,
-      entityId: run.entity_id,
+      pollingRunId: run.targetPollingRunId,
+      systemId: run.targetSystemId,
+      entityId: run.entityId,
     });
-    const outcomes = await selectAll<{
-      system_id: string;
-      external_id: string;
-      outcome: string;
-      proposal: string | Record<string, unknown>;
-    }>(
-      database,
-      remoteSyncStatements.selectSyncBootstrapOutcomesByBootstrapRunId,
-      [bootstrapRunId],
-    );
     return planEngineSyncBootstrapActivation({
-      sourceSystemId: run.source_system_id,
-      targetSystemId: run.target_system_id,
-      entityId: run.entity_id,
-      sourcePollingRunId: run.source_polling_run_id,
-      targetPollingRunId: run.target_polling_run_id,
+      sourceSystemId: run.sourceSystemId,
+      targetSystemId: run.targetSystemId,
+      entityId: run.entityId,
+      sourcePollingRunId: run.sourcePollingRunId,
+      targetPollingRunId: run.targetPollingRunId,
       sourceRecordCount: sourcePolling.value.recordCount,
       targetRecordCount: targetPolling.value.recordCount,
-      outcomes: outcomes.map((outcome) => ({
-        systemId: outcome.system_id,
-        externalId: outcome.external_id,
-        outcome: outcome.outcome as SyncBootstrapOutcome,
-        proposal: parseJsonObject(
-          outcome.proposal,
-          'bootstrap proposal',
-        ),
+      outcomes: run.outcomes.map((outcome) => ({
+        systemId: outcome.identity.systemId,
+        externalId: outcome.identity.externalId,
+        outcome: outcome.outcome,
+        proposal: outcome.proposal,
       })),
       sourceRecords: sourceLogs.map((log) => ({
         externalId: log.external_id,
@@ -2748,58 +2616,45 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     bootstrapRunId: string,
   ): Promise<void> {
-    const open = await selectOne<{ present: number }>(
-      database,
-      remoteSyncStatements.selectOpenBootstrapReviewCase,
-      [bootstrapRunId],
-    );
-    await execute(database, remoteSyncStatements.advanceBootstrapRunPhase, [
-      open === undefined ? 'AWAITING_ACTIVATION' : 'AWAITING_REVIEW',
+    const storage = getSelectedSyncStorageCapabilities(database).bootstrap;
+    const snapshots = await storage.loadSnapshots({ bootstrapRunId });
+    if (snapshots.kind === 'MISSING') return;
+    const reviewCases = await storage.loadActivationReviewState({
       bootstrapRunId,
-    ]);
+    });
+    await storage.setPhase({
+      bootstrapRunId,
+      phase: resolveEngineSyncBootstrapReviewPhase({
+        ...snapshots.value,
+        reviewCases,
+      }),
+    });
   }
 
   private async latestBootstrapIn(
     database: SyncDatabase,
     processName: string,
   ): Promise<{ id: string } | undefined> {
-    return selectOne(
-      database,
-      remoteSyncStatements.selectLatestBootstrapRunId,
-      [processName],
-    );
+    const latest = await getSelectedSyncStorageCapabilities(database)
+      .bootstrap.loadLatestForUpdate({ processName });
+    return latest.kind === 'MISSING'
+      ? undefined
+      : { id: latest.value.bootstrapRunId };
   }
 
   private async bootstrapRequired(
     database: SyncDatabase,
     processName: string,
   ): Promise<boolean> {
-    const latest = await selectOne<{ status: string }>(
-      database,
-      remoteSyncStatements.selectLatestBootstrapStatus,
-      [processName],
-    );
-    const schedule = await selectOne<{ bootstrap_policy: string }>(
-      database,
-      remoteSyncStatements.selectBootstrapPolicy,
-      [processName],
-    );
-    const successful = await selectOne(
-      database,
-      remoteSyncStatements.selectSuccessfulBootstrapRun,
-      [processName],
-    );
+    const state = await getSelectedSyncStorageCapabilities(database)
+      .bootstrap.loadRequirement({ processName });
     return engineSyncBootstrapRequired({
-      policy: schedule?.bootstrap_policy as
-        | 'none'
-        | 'required-once'
-        | undefined,
-      latestStatus: latest?.status as SyncPersistenceBootstrapInspection['phase']
-        | undefined,
-      hasActiveRun: latest !== undefined &&
+      policy: state.policy,
+      latestStatus: state.latestStatus,
+      hasActiveRun: state.latestStatus !== undefined &&
         ['BOOTSTRAPPING', 'AWAITING_REVIEW', 'AWAITING_ACTIVATION']
-          .includes(latest.status),
-      hasSuccessfulRun: successful !== undefined,
+          .includes(state.latestStatus),
+      hasSuccessfulRun: state.hasSuccessfulRun,
     });
   }
 
@@ -3034,13 +2889,24 @@ async function requireScheduleStorage(
   return loaded.value;
 }
 
+async function requireOptionalScheduleStorage(
+  database: SyncDatabase,
+  processName: string,
+): Promise<SyncScheduleStorageSnapshot | undefined> {
+  const loaded =
+    await getSelectedSyncStorageCapabilities(database).schedule.load({
+      processName,
+    });
+  return loaded.kind === 'MISSING' ? undefined : loaded.value;
+}
+
 function buildProposal(
   record: SyncBootstrapReport['records'][number],
   evidence: Record<string, unknown>,
   logs: readonly {
-    system_id: string;
-    external_id: string;
-    transfer_projection: string | Record<string, unknown>;
+    systemId: string;
+    externalId: string;
+    transferProjection: Readonly<Record<string, unknown>>;
   }[],
   sourceSystemId: string,
   targetSystemId: string,
@@ -3055,15 +2921,15 @@ function buildProposal(
     };
   }
   if (record.outcome === 'PLANNED_CREATE') {
-    const source = logs.find(({ system_id, external_id }) =>
-      system_id === sourceSystemId && external_id === record.externalId
+    const source = logs.find(({ systemId, externalId }) =>
+      systemId === sourceSystemId && externalId === record.externalId
     );
     return {
       kind: 'CREATE',
       sourceSystemRecordId: record.externalId,
       payload: source === undefined
         ? {}
-        : parseJsonObject(source.transfer_projection, 'transfer projection'),
+        : source.transferProjection,
     };
   }
   const candidates = evidence.candidates as Array<{
@@ -3078,8 +2944,8 @@ function buildProposal(
     .map(({ systemRecordId }) => systemRecordId);
   const isSource = record.systemId === sourceSystemId;
   const sourceRecordId = isSource ? record.externalId : sourceCandidates[0];
-  const source = logs.find(({ system_id, external_id }) =>
-    system_id === sourceSystemId && external_id === sourceRecordId
+  const source = logs.find(({ systemId, externalId }) =>
+    systemId === sourceSystemId && externalId === sourceRecordId
   );
   return {
     kind: record.outcome === 'AUTO_MATCH'
@@ -3093,7 +2959,7 @@ function buildProposal(
     mappingKey: 'System Record ID',
     payload: source === undefined
       ? {}
-      : parseJsonObject(source.transfer_projection, 'transfer projection'),
+      : source.transferProjection,
   };
 }
 

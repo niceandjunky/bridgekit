@@ -7,7 +7,10 @@ import type {
   ResolveCanonicalIdentityInput,
   UpdateDesiredProjectionInput,
 } from './engine-identity-state.js';
-import type {
+import {
+  SyncPersistenceCommandError,
+} from '../contracts/sync-persistence.js';
+import {
   DesireActionIdentity,
   DesireObservation,
   DesireObservationResult,
@@ -20,6 +23,9 @@ import type {
   ReconciliationDesiredProjection,
   ReconciliationMappingUpdate,
   ReconciliationState,
+  SyncBootstrapInspectionRun,
+  SyncBootstrapOutcome,
+  SyncBootstrapReviewDecision,
 } from '../contracts/sync-persistence.js';
 import type {
   ActionDefinition,
@@ -82,6 +88,14 @@ export class SyncStorageOperationError extends Error {
     this.name = 'SyncStorageOperationError';
     this.operation = operationName;
     this.dialect = operation.dialect;
+  }
+}
+
+export class SyncStorageCorruptStateError
+  extends SyncPersistenceCommandError {
+  public constructor(message: string, options?: ErrorOptions) {
+    super('CORRUPT_STATE', message, options);
+    this.name = 'SyncStorageCorruptStateError';
   }
 }
 
@@ -345,9 +359,253 @@ export interface SyncBootstrapStorageSnapshot {
   readonly errorMessage: string | null;
 }
 
+export interface SyncBootstrapStorageRun {
+  readonly bootstrapRunId: string;
+  readonly processName: string;
+  readonly status: SyncBootstrapInspectionRun['status'];
+  readonly syncRunId: string;
+  readonly startedAt: string;
+  readonly completedAt: string | null;
+  readonly errorMessage: string | null;
+  readonly sourceSystemId: string;
+  readonly targetSystemId: string | null;
+  readonly entityId: string | null;
+  readonly sourcePollingRunId: string | null;
+  readonly targetPollingRunId: string | null;
+  readonly scheduleWasEnabled: boolean | null;
+  readonly deliveryStatus: 'PENDING' | 'SUCCESS' | 'FAILED' | null;
+  readonly report: Readonly<Record<string, unknown>> | null;
+}
+
+export type SyncBootstrapReviewState = 'OPEN' | 'RESOLVED';
+export type SyncBootstrapReviewSnapshotStatus = 'CURRENT' | 'STALE';
+
+export interface SyncBootstrapRecordIdentity {
+  readonly systemId: string;
+  readonly externalId: string;
+}
+
+export interface SyncBootstrapInspectionReviewStorageSnapshot {
+  readonly id: string;
+  readonly bootstrapRunId: string;
+  readonly systemId: string;
+  readonly externalId: string;
+  readonly reason: string;
+  readonly outcome: string | null;
+  readonly state: SyncBootstrapReviewState;
+  readonly candidateRecordIds: readonly string[];
+  readonly snapshotStatus: SyncBootstrapReviewSnapshotStatus;
+  readonly proposal: Readonly<Record<string, unknown>>;
+  readonly updatedAt: string | null;
+}
+
+export interface SyncBootstrapInspectionStorageSnapshot {
+  readonly run: SyncBootstrapStorageRun;
+  readonly reviewCases: readonly SyncBootstrapInspectionReviewStorageSnapshot[];
+  readonly schedule: {
+    readonly enabled: boolean;
+    readonly nextDueAt: string;
+  } | undefined;
+  readonly activation: {
+    readonly triggerId: string;
+    readonly actionCount: number;
+    readonly pendingCount: number;
+    readonly processingCount: number;
+    readonly successCount: number;
+    readonly failedCount: number;
+  } | undefined;
+}
+
+export interface SyncBootstrapProposalEvidenceStorageSnapshot {
+  readonly reviewCaseId: string;
+  readonly identity: SyncBootstrapRecordIdentity;
+  readonly outcome: SyncBootstrapOutcome | null;
+  readonly reason: string;
+  readonly candidateRecordIds: readonly string[];
+  readonly evidence: Readonly<Record<string, unknown>>;
+  readonly proposal: Readonly<Record<string, unknown>>;
+  readonly state: SyncBootstrapReviewState;
+  readonly operatorDecision: {
+    readonly decision: SyncBootstrapReviewDecision;
+    readonly reason: string | null;
+    readonly reviewer: string | null;
+    readonly decidedAt: string | null;
+    readonly sourcePollingRunId: string | null;
+    readonly targetPollingRunId: string | null;
+    readonly approvalValid: boolean;
+  } | undefined;
+}
+
+export interface SyncBootstrapProposalOutcomeStorageSnapshot {
+  readonly identity: SyncBootstrapRecordIdentity;
+  readonly outcome: SyncBootstrapOutcome;
+  readonly reason: string;
+  readonly candidateRecordIds: readonly string[];
+  readonly evidence: Readonly<Record<string, unknown>>;
+  readonly proposal: Readonly<Record<string, unknown>>;
+}
+
+export interface SyncBootstrapProposalEvidence {
+  readonly outcomes: readonly SyncBootstrapProposalOutcomeStorageSnapshot[];
+  readonly reviewCases: readonly SyncBootstrapProposalEvidenceStorageSnapshot[];
+}
+
+export interface PersistSyncBootstrapOutcomeProposalEffect {
+  readonly bootstrapRunId: string;
+  readonly identity: SyncBootstrapRecordIdentity;
+  readonly proposal: Readonly<Record<string, unknown>>;
+}
+
+export interface PersistSyncBootstrapReviewDecisionEffect {
+  readonly reviewCaseId: string;
+  readonly state: SyncBootstrapReviewState;
+  readonly decision: SyncBootstrapReviewDecision;
+  readonly reason: string;
+  readonly reviewer: string;
+  readonly reviewedAt: string;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly approvalValid: boolean;
+  readonly proposal: Readonly<Record<string, unknown>>;
+}
+
+export interface PersistAcceptedSyncBootstrapReviewCaseEffect {
+  readonly reviewCaseId?: string;
+  readonly bootstrapRunId: string;
+  readonly identity: SyncBootstrapRecordIdentity;
+  readonly reason: string;
+  readonly candidateRecordIds: readonly string[];
+  readonly evidence: Readonly<Record<string, unknown>>;
+  readonly proposal: Readonly<Record<string, unknown>>;
+  readonly outcome: SyncBootstrapOutcome;
+  readonly requiredForActivation: boolean;
+  readonly decision: SyncBootstrapReviewDecision;
+  readonly decisionReason: string;
+  readonly reviewer: string;
+  readonly decidedAt: string;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+}
+
 export interface FailSyncBootstrapStorageEffect {
   readonly bootstrapRunId: string;
   readonly errorMessage: string;
+}
+
+export interface CreateSyncBootstrapStorageEffect {
+  readonly bootstrapRunId: string;
+  readonly processName: string;
+  readonly sourceSystemId: string;
+  readonly targetSystemId: string | null;
+  readonly entityId: string | null;
+  readonly syncRunId: string;
+  readonly scheduleWasEnabled: boolean | null;
+}
+
+export interface SyncBootstrapRequirementStorageSnapshot {
+  readonly policy: 'none' | 'required-once' | undefined;
+  readonly latestStatus: SyncBootstrapInspectionRun['status'] | undefined;
+  readonly hasSuccessfulRun: boolean;
+}
+
+export interface SyncBootstrapReviewRetentionStorageSnapshot {
+  readonly identity: SyncBootstrapRecordIdentity;
+  readonly evidence: Readonly<Record<string, unknown>>;
+  readonly proposal: Readonly<Record<string, unknown>>;
+  readonly decision: SyncBootstrapReviewDecision | null;
+  readonly decisionReason: string | null;
+  readonly reviewer: string | null;
+  readonly decidedAt: string | null;
+  readonly sourcePollingRunId: string | null;
+  readonly targetPollingRunId: string | null;
+  readonly approvalValid: boolean;
+}
+
+export interface SyncBootstrapEvidenceLogStorageSnapshot {
+  readonly id: string;
+  readonly systemId: string;
+  readonly externalId: string;
+  readonly identityProjection: Readonly<Record<string, unknown>>;
+  readonly transferProjection: Readonly<Record<string, unknown>>;
+  readonly pollingRunId: string;
+}
+
+export interface SyncBootstrapRefreshEvidenceStorageSnapshot {
+  readonly priorReviews: readonly SyncBootstrapReviewRetentionStorageSnapshot[];
+  readonly logs: readonly SyncBootstrapEvidenceLogStorageSnapshot[];
+}
+
+export interface SyncBootstrapActivationReviewStorageSnapshot {
+  readonly outcome: SyncBootstrapOutcome | null;
+  readonly state: SyncBootstrapReviewState;
+  readonly snapshotStatus: SyncBootstrapReviewSnapshotStatus;
+  readonly decision: SyncBootstrapReviewDecision | null;
+  readonly approvalValid: boolean;
+  readonly sourcePollingRunId: string | null;
+  readonly targetPollingRunId: string | null;
+}
+
+export interface SyncBootstrapActivationEvidenceStorageSnapshot {
+  readonly sourceSystemId: string;
+  readonly targetSystemId: string;
+  readonly entityId: string;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly outcomes: readonly {
+    readonly identity: SyncBootstrapRecordIdentity;
+    readonly outcome: SyncBootstrapOutcome;
+    readonly proposal: Readonly<Record<string, unknown>>;
+  }[];
+}
+
+export interface PersistSyncBootstrapRefreshOutcomeEffect {
+  readonly bootstrapRunId: string;
+  readonly identity: SyncBootstrapRecordIdentity;
+  readonly outcome: SyncBootstrapOutcome;
+  readonly reason: string;
+  readonly candidateRecordIds: readonly string[];
+  readonly evidence: Readonly<Record<string, unknown>>;
+  readonly proposal: Readonly<Record<string, unknown>>;
+}
+
+export interface PersistSyncBootstrapRefreshReviewCaseEffect {
+  readonly reviewCaseId: string;
+  readonly bootstrapRunId: string;
+  readonly identity: SyncBootstrapRecordIdentity;
+  readonly reason: string;
+  readonly candidateRecordIds: readonly string[];
+  readonly evidence: Readonly<Record<string, unknown>>;
+  readonly proposal: Readonly<Record<string, unknown>>;
+  readonly outcome: SyncBootstrapOutcome;
+  readonly requiredForActivation: boolean;
+  readonly state: SyncBootstrapReviewState;
+  readonly decision: SyncBootstrapReviewDecision | null;
+  readonly decisionReason: string | null;
+  readonly reviewer: string | null;
+  readonly decidedAt: string | null;
+  readonly sourcePollingRunId: string | null;
+  readonly targetPollingRunId: string | null;
+  readonly approvalValid: boolean;
+}
+
+export interface PersistSyncBootstrapRefreshEffect {
+  readonly bootstrapRunId: string;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly status: 'AWAITING_REVIEW' | 'AWAITING_ACTIVATION';
+  readonly report: Readonly<Record<string, unknown>>;
+  readonly outcomes: readonly PersistSyncBootstrapRefreshOutcomeEffect[];
+  readonly reviewCases: readonly PersistSyncBootstrapRefreshReviewCaseEffect[];
+}
+
+export interface CompleteSyncBootstrapActivationStorageEffect {
+  readonly bootstrapRunId: string;
+  readonly reviewer: string;
+  readonly reason: string;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly maximumSnapshotAgeMs: number;
+  readonly activatedAt: string;
 }
 
 export interface SyncDesiredProjectionStorageSnapshot {
@@ -646,11 +904,104 @@ export interface SyncStoragePollingReconciliationCapabilities {
 }
 
 export interface SyncStorageBootstrapCapabilities {
+  inspect(input: {
+    readonly processName: string;
+    readonly bootstrapRunId?: string;
+  }): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncBootstrapInspectionStorageSnapshot>
+  >;
   load(input: {
     readonly bootstrapRunId: string;
   }): SyncStorageMaybePromise<
     SyncStorageSnapshot<SyncBootstrapStorageSnapshot>
   >;
+  loadLatest(input: {
+    readonly processName: string;
+  }): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncBootstrapStorageRun>
+  >;
+  loadLatestForUpdate(input: {
+    readonly processName: string;
+  }): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncBootstrapStorageRun>
+  >;
+  loadForUpdate(input: {
+    readonly bootstrapRunId: string;
+  }): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncBootstrapStorageRun>
+  >;
+  loadSnapshots(input: {
+    readonly bootstrapRunId: string;
+  }): SyncStorageMaybePromise<
+    SyncStorageSnapshot<{
+      readonly sourcePollingRunId: string;
+      readonly targetPollingRunId: string;
+    }>
+  >;
+  loadRequirement(input: {
+    readonly processName: string;
+  }): SyncStorageMaybePromise<SyncBootstrapRequirementStorageSnapshot>;
+  beginPolling(effect: CreateSyncBootstrapStorageEffect):
+    SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  admitForStart(effect: CreateSyncBootstrapStorageEffect):
+    SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  start(input: {
+    readonly bootstrapRunId: string;
+  }): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  loadProposalEvidence(input: {
+    readonly bootstrapRunId: string;
+    readonly requiredForActivationOnly: boolean;
+  }): SyncStorageMaybePromise<SyncBootstrapProposalEvidence>;
+  persistOutcomeProposal(
+    effect: PersistSyncBootstrapOutcomeProposalEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  persistReviewDecision(
+    effect: PersistSyncBootstrapReviewDecisionEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  insertAcceptedReviewCase(
+    effect: PersistAcceptedSyncBootstrapReviewCaseEffect & {
+      readonly reviewCaseId: string;
+    },
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  updateAcceptedReviewCase(
+    effect: PersistAcceptedSyncBootstrapReviewCaseEffect & {
+      readonly reviewCaseId: string;
+    },
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  classifyTargetOnly(
+    effect: PersistSyncBootstrapReviewDecisionEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  loadRefreshEvidence(input: {
+    readonly bootstrapRunId: string;
+    readonly sourcePollingRunId: string;
+    readonly targetPollingRunId: string;
+  }): SyncStorageMaybePromise<SyncBootstrapRefreshEvidenceStorageSnapshot>;
+  loadActivationReviewState(input: {
+    readonly bootstrapRunId: string;
+  }): SyncStorageMaybePromise<
+    readonly SyncBootstrapActivationReviewStorageSnapshot[]
+  >;
+  loadActivationEvidence(input: {
+    readonly bootstrapRunId: string;
+  }): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncBootstrapActivationEvidenceStorageSnapshot>
+  >;
+  completeActivation(
+    effect: CompleteSyncBootstrapActivationStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  updateDeliveryStatus(effect: {
+    readonly bootstrapRunId: string;
+    readonly status: 'PENDING' | 'SUCCESS' | 'FAILED';
+    readonly clearError?: boolean;
+    readonly deliveryError?: string | null;
+  }): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  persistRefresh(
+    effect: PersistSyncBootstrapRefreshEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  setPhase(effect: {
+    readonly bootstrapRunId: string;
+    readonly phase: 'AWAITING_REVIEW' | 'AWAITING_ACTIVATION';
+  }): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
   fail(
     effect: FailSyncBootstrapStorageEffect,
   ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
@@ -901,6 +1252,154 @@ export function parseSyncStorageJsonObject(
   return parsed as Readonly<Record<string, unknown>>;
 }
 
+export function parseSyncStorageJsonStringArray(
+  value: unknown,
+  description: string,
+): readonly string[] {
+  const parsed = typeof value === 'string'
+    ? JSON.parse(value) as unknown
+    : value;
+  if (
+    !Array.isArray(parsed) ||
+    !parsed.every((item) => typeof item === 'string')
+  ) {
+    throw new Error(`${description} is not a JSON string array`);
+  }
+  return parsed;
+}
+
+export function normalizeSyncBootstrapInspectionReview(input: {
+  readonly id: string;
+  readonly bootstrapRunId: string;
+  readonly identity: SyncBootstrapRecordIdentity;
+  readonly reason: string;
+  readonly outcome: string | null;
+  readonly state: SyncBootstrapReviewState;
+  readonly candidateRecordIds: unknown;
+  readonly snapshotStatus: SyncBootstrapReviewSnapshotStatus;
+  readonly proposal: unknown;
+  readonly updatedAt: unknown;
+}): SyncBootstrapInspectionReviewStorageSnapshot {
+  try {
+    return {
+      id: input.id,
+      bootstrapRunId: input.bootstrapRunId,
+      systemId: input.identity.systemId,
+      externalId: input.identity.externalId,
+      reason: input.reason,
+      outcome: input.outcome,
+      state: input.state,
+      candidateRecordIds: parseSyncStorageJsonStringArray(
+        input.candidateRecordIds,
+        `Bootstrap review case ${input.id} candidates`,
+      ),
+      snapshotStatus: input.snapshotStatus,
+      proposal: parseSyncStorageJsonObject(
+        input.proposal,
+        `Bootstrap review case ${input.id} proposal`,
+      ),
+      updatedAt: normalizeSyncStorageTimestamp(input.updatedAt),
+    };
+  } catch (error) {
+    throw new SyncStorageCorruptStateError(
+      `Sync Bootstrap Review case ${input.id} contains malformed data`,
+      { cause: error },
+    );
+  }
+}
+
+export function normalizeSyncBootstrapProposalOutcome(input: {
+  readonly identity: SyncBootstrapRecordIdentity;
+  readonly outcome: SyncBootstrapOutcome;
+  readonly reason: string;
+  readonly candidateRecordIds: unknown;
+  readonly evidence: unknown;
+  readonly proposal: unknown;
+}): SyncBootstrapProposalOutcomeStorageSnapshot {
+  const description =
+    `${input.identity.systemId}:${input.identity.externalId}`;
+  try {
+    return {
+      identity: input.identity,
+      outcome: input.outcome,
+      reason: input.reason,
+      candidateRecordIds: parseSyncStorageJsonStringArray(
+        input.candidateRecordIds,
+        `Bootstrap outcome ${description} candidates`,
+      ),
+      evidence: parseSyncStorageJsonObject(
+        input.evidence,
+        `Bootstrap outcome ${description} evidence`,
+      ),
+      proposal: parseSyncStorageJsonObject(
+        input.proposal,
+        `Bootstrap outcome ${description} proposal`,
+      ),
+    };
+  } catch (error) {
+    throw new SyncStorageCorruptStateError(
+      `Bootstrap outcome ${description} contains malformed data`,
+      { cause: error },
+    );
+  }
+}
+
+export function normalizeSyncBootstrapProposalReview(input: {
+  readonly reviewCaseId: string;
+  readonly identity: SyncBootstrapRecordIdentity;
+  readonly outcome: SyncBootstrapOutcome | null;
+  readonly reason: string;
+  readonly candidateRecordIds: unknown;
+  readonly evidence: unknown;
+  readonly proposal: unknown;
+  readonly state: SyncBootstrapReviewState;
+  readonly decision: SyncBootstrapReviewDecision | null;
+  readonly decisionReason: string | null;
+  readonly reviewer: string | null;
+  readonly decidedAt: unknown;
+  readonly sourcePollingRunId: string | null;
+  readonly targetPollingRunId: string | null;
+  readonly approvalValid: unknown;
+}): SyncBootstrapProposalEvidenceStorageSnapshot {
+  try {
+    return {
+      reviewCaseId: input.reviewCaseId,
+      identity: input.identity,
+      outcome: input.outcome,
+      reason: input.reason,
+      candidateRecordIds: parseSyncStorageJsonStringArray(
+        input.candidateRecordIds,
+        `Bootstrap review case ${input.reviewCaseId} candidates`,
+      ),
+      evidence: parseSyncStorageJsonObject(
+        input.evidence,
+        `Bootstrap review case ${input.reviewCaseId} evidence`,
+      ),
+      proposal: parseSyncStorageJsonObject(
+        input.proposal,
+        `Bootstrap review case ${input.reviewCaseId} proposal`,
+      ),
+      state: input.state,
+      operatorDecision: input.decision === null
+        ? undefined
+        : {
+            decision: input.decision,
+            reason: input.decisionReason,
+            reviewer: input.reviewer,
+            decidedAt: normalizeSyncStorageTimestamp(input.decidedAt),
+            sourcePollingRunId: input.sourcePollingRunId,
+            targetPollingRunId: input.targetPollingRunId,
+            approvalValid: normalizeSyncStorageBoolean(input.approvalValid),
+          },
+    };
+  } catch (error) {
+    throw new SyncStorageCorruptStateError(
+      `Bootstrap review case ${input.reviewCaseId} contains malformed data`,
+      { cause: error },
+    );
+  }
+}
+
 export function normalizeSyncStorageTimestamp(
   value: unknown,
 ): string | null {
@@ -921,6 +1420,7 @@ function storageFailure(
   error: unknown,
   conflictOnKnownDuplicate: boolean,
 ): never | SyncStorageMutationOutcome {
+  if (error instanceof SyncStorageCorruptStateError) throw error;
   if (conflictOnKnownDuplicate && isKnownDuplicateError(error)) {
     return { kind: 'CONFLICT', affectedRows: 0 };
   }

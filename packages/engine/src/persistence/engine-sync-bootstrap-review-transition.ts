@@ -432,6 +432,31 @@ export function bootstrapRefreshInspection(
   };
 }
 
+export function resolveEngineSyncBootstrapReviewPhase(input: {
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly reviewCases: readonly {
+    readonly outcome: SyncBootstrapOutcome | null;
+    readonly state: 'OPEN' | 'RESOLVED';
+    readonly snapshotStatus: 'CURRENT' | 'STALE';
+    readonly approvalValid: boolean;
+    readonly sourcePollingRunId: string | null;
+    readonly targetPollingRunId: string | null;
+  }[];
+}): 'AWAITING_REVIEW' | 'AWAITING_ACTIVATION' {
+  const unresolved = input.reviewCases.some((reviewCase) =>
+    reviewCase.state !== 'RESOLVED' ||
+    reviewCase.snapshotStatus !== 'CURRENT' ||
+    !reviewCase.approvalValid ||
+    reviewCase.targetPollingRunId !== input.targetPollingRunId ||
+    (
+      reviewCase.outcome !== 'UNMANAGED' &&
+      reviewCase.sourcePollingRunId !== input.sourcePollingRunId
+    )
+  );
+  return unresolved ? 'AWAITING_REVIEW' : 'AWAITING_ACTIVATION';
+}
+
 
 
 type SyncBootstrapPhase = SyncPersistenceBootstrapInspection['phase'];
