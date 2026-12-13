@@ -199,24 +199,20 @@ import {
   assertEnginePersistedPollingEvidence,
   assertEnginePollingEvidence,
   assertEngineReconciliationContributionEvidence,
-  assertEngineSyncBootstrapEvidence,
   assertEngineSyncBootstrapStart,
   assertEngineSyncBootstrapCurrent,
   assertEngineSyncBootstrapPhase,
   assertEngineSyncBootstrapRefreshEvidence,
   assertEngineSyncBootstrapReport,
-  assertEngineSyncBootstrapActivationReviewState,
   assertEngineSyncBootstrapReviewable,
   assertEngineSyncBootstrapRevision,
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
   engineSyncReconciliationPollingEvidenceRevision,
-  engineSyncBootstrapActivationFailureMessage,
   engineSyncBootstrapCurrentPairingDecisions,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivationFreshness,
-  executeEngineSyncBootstrapActivation,
   planEngineSyncBootstrapActivation,
   type EngineSyncBootstrapActivationCompletion,
   executeEngineSyncReconciliationHandoff,
@@ -233,6 +229,10 @@ import {
   registerAsyncEngineSyncLifecycle,
   registerSyncEngineSyncLifecycle,
 } from './engine-sync-lifecycle.js';
+import {
+  executeEngineSyncBootstrapActivationCommand,
+  executeEngineSyncBootstrapActivationTransition,
+} from './engine-sync-bootstrap-activation-transition.js';
 import {
   getAsyncEngineRetention,
   getSyncEngineRetention,
@@ -1620,25 +1620,22 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (persistenceCommand.kind === 'ACTIVATE_BOOTSTRAP') {
-      return this.entitySession.transaction(async () =>
-        await this.#execute(persistenceCommand),
-      ).then((inspection) => ({
-        kind: command.kind,
-        inspection,
-      }) as SyncBootstrapOperatorPersistenceResult).catch(async (error) => {
-        const failureMessage =
-          engineSyncBootstrapActivationFailureMessage(error);
-        if (failureMessage !== undefined) {
-          await this.entitySession.transaction(() => {
+      return executeEngineSyncBootstrapActivationCommand({
+        activate: () => this.entitySession.transaction(async () =>
+          await this.#execute(persistenceCommand),
+        ),
+        recordFailure: (failureMessage) =>
+          this.entitySession.transaction(() => {
             this.#persistence.failSyncBootstrap(
               command.processName,
               command.bootstrapRunId,
               failureMessage,
             );
-          });
-        }
-        throw error;
-      });
+          }),
+      }).then((inspection) => ({
+        kind: command.kind,
+        inspection,
+      }) as SyncBootstrapOperatorPersistenceResult);
     }
     return {
       kind: command.kind,
@@ -2314,86 +2311,50 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           processName: command.processName,
           bootstrapRunId: command.bootstrapRunId,
         });
-        assertEngineSyncBootstrapRevision(
+        return executeEngineSyncBootstrapActivationTransition({
+          command,
           inspection,
-          command.expectedRevision,
-        );
-        assertEngineSyncBootstrapPhase(
-          inspection,
-          ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
-          'activated',
-        );
-        assertEngineSyncBootstrapEvidence(
-          inspection,
-          {
-            sourcePollingRunId: command.expectedSourcePollingRunId,
-            targetPollingRunId: command.expectedTargetPollingRunId,
-          },
-        );
-        if (inspection.reviewCounts.open !== 0) {
-          throw new SyncPersistenceCommandError(
-              'UNRESOLVED_REVIEW',
-              `Sync Bootstrap run ${inspection.bootstrapRunId} has ` +
-                `${inspection.reviewCounts.open} unresolved review cases`,
-          );
-        }
-        const activationReviewCases = this.#database.prepare(`
-          SELECT state, snapshot_status, decision, approval_valid,
-                   approved_source_polling_run_id,
-                   approved_target_polling_run_id
-          FROM sync_bootstrap_review_cases
-          WHERE bootstrap_run_id = ?
-            AND required_for_activation = 1
-        `).all(command.bootstrapRunId) as Array<{
-          state: string;
-          snapshot_status: string;
-          decision: string | null;
-          approval_valid: number;
-          approved_source_polling_run_id: string | null;
-          approved_target_polling_run_id: string | null;
-        }>;
-        assertEngineSyncBootstrapActivationReviewState({
-          bootstrapRunId: command.bootstrapRunId,
-          sourcePollingRunId: command.expectedSourcePollingRunId,
-          targetPollingRunId: command.expectedTargetPollingRunId,
-          cases: activationReviewCases.map((reviewCase) => ({
-            state: reviewCase.state,
-            snapshotStatus: reviewCase.snapshot_status,
-            decision: reviewCase.decision,
-            approvalValid: reviewCase.approval_valid === 1,
-            sourcePollingRunId:
-                reviewCase.approved_source_polling_run_id,
-            targetPollingRunId:
-                reviewCase.approved_target_polling_run_id,
-          })),
-        });
-        const contribution = this.contributions.bootstrapActivation;
-        if (
-          contribution === undefined ||
-          contribution.processName !== command.processName
-        ) {
-          throw new SyncPersistenceCommandError(
-            'MISSING_CONTRIBUTION',
-            `No Bootstrap activation contribution is registered for ` +
-              command.processName,
-          );
-        }
-
-        const activation = this.#persistence.prepareSyncBootstrapActivation({
-          bootstrapRunId: command.bootstrapRunId,
-          expectedSourcePollingRunId:
-            command.expectedSourcePollingRunId,
-          expectedTargetPollingRunId:
-            command.expectedTargetPollingRunId,
-          reviewer: command.reviewer,
-          reason: command.reason,
-          maximumSnapshotAgeMs: command.maximumSnapshotAgeMs,
-          now: command.now,
-        });
-        return await executeEngineSyncBootstrapActivation({
-          ...activation,
-          contribution,
+          contribution: this.contributions.bootstrapActivation,
         }, {
+          activationReviewCases: () =>
+            (this.#database.prepare(`
+              SELECT state, snapshot_status, decision, approval_valid,
+                     approved_source_polling_run_id,
+                     approved_target_polling_run_id
+              FROM sync_bootstrap_review_cases
+              WHERE bootstrap_run_id = ?
+                AND required_for_activation = 1
+            `).all(command.bootstrapRunId) as Array<{
+              state: string;
+              snapshot_status: string;
+              decision: string | null;
+              approval_valid: number;
+              approved_source_polling_run_id: string | null;
+              approved_target_polling_run_id: string | null;
+            }>).map((reviewCase) => ({
+              state: reviewCase.state,
+              snapshotStatus: reviewCase.snapshot_status,
+              decision: reviewCase.decision,
+              approvalValid: reviewCase.approval_valid === 1,
+              sourcePollingRunId:
+                reviewCase.approved_source_polling_run_id,
+              targetPollingRunId:
+                reviewCase.approved_target_polling_run_id,
+            })),
+          latestBootstrapRunId: () =>
+            this.#persistence.getLatestSyncBootstrapRun(command.processName)
+              ?.id,
+          pollingCompletedAt: () =>
+            (this.#database.prepare(`
+              SELECT completed_at
+              FROM polling_runs
+              WHERE id IN (?, ?)
+                AND status = 'SUCCESS'
+            `).all(
+              command.expectedSourcePollingRunId,
+              command.expectedTargetPollingRunId,
+            ) as Array<{ completed_at: string }>).map(({ completed_at }) =>
+              parseSqlTimestamp(completed_at)),
           activationPlan: () =>
             this.#persistence.getSyncBootstrapActivationPlan(
               command.bootstrapRunId,
