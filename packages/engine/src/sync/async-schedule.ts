@@ -10,7 +10,6 @@ import type {
 import {
   syncScheduleDefinitionSchema,
   type SyncClaimProcessResult,
-  type SyncRecurrence,
   type SyncRunClaim,
   type SyncScheduleAdvancementOptions,
   type SyncScheduleAdvancementOutcome,
@@ -19,9 +18,6 @@ import {
 } from '../contracts/sync-schedule.js';
 import { errorCategory } from '../error-category.js';
 import {
-  ensureAsyncOccurrenceTrigger,
-} from './occurrence-trigger.js';
-import {
   advanceSyncSchedule,
   claimSyncSchedule,
   resumeSyncScheduleClaim,
@@ -29,37 +25,16 @@ import {
   type SyncScheduleClaimAdapter,
 } from './schedule-advancement.js';
 import { nextOccurrence } from './schedule-recurrence.js';
-import { normalizeRemoteTimestamp } from '../persistence/remote-values.js';
 import {
   executeAsyncEngineSyncScheduleBootstrapTransition,
+  engineSyncScheduleRegistrationFromStorage,
   planEngineSyncOccurrenceIdentity,
 } from '../persistence/engine-sync-schedule-transition.js';
-
-interface ScheduleRow {
-  process_name: string;
-  source_system: string;
-  event_type: string;
-  bootstrap_policy: SyncScheduleRegistration['bootstrapPolicy'];
-  revision: number;
-  recurrence: string;
-  time_zone: string;
-  enabled: number | boolean;
-  next_due_at: string | Date;
-  last_occurrence_at: string | Date | null;
-  active_run_id: string | null;
-}
-
-interface RunRow {
-  id: string;
-  process_name: string;
-  scheduled_occurrence_at: string | Date;
-  trigger_id: string;
-  phase: SyncRunClaim['phase'];
-  attempts: number;
-  lease_owner: string | null;
-  lease_expires_at: string | Date | null;
-  completed_at: string | Date | null;
-}
+import {
+  getSelectedSyncStorageCapabilities,
+  type SyncOccurrenceStorageSnapshot,
+  type SyncScheduleStorageSnapshot,
+} from '../persistence/sync-storage-capabilities.js';
 
 type AsyncPersistenceOperation =
   AsyncAppPersistenceTransaction & AsyncEntityPersistenceDatabase;
@@ -85,42 +60,16 @@ export class AsyncSyncScheduleService {
       now,
     );
     const schedule = await this.database.transaction(async (transaction) => {
-      await this.execute(transaction, `
-        INSERT INTO sync_schedules (
-          process_name,
-          source_system,
-          event_type,
-          bootstrap_policy,
-          recurrence,
-          time_zone,
-          enabled,
-          next_due_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(process_name) DO NOTHING
-      `, [
-        definition.processName,
-        definition.sourceSystem,
-        definition.eventType,
-        definition.bootstrapPolicy,
-        JSON.stringify(definition.recurrence),
-        definition.timeZone,
-        definition.enabled ? 1 : 0,
-        nextDueAt.toISOString(),
-      ]);
-      await this.execute(transaction, `
-        UPDATE sync_schedules
-        SET bootstrap_policy = ?,
-            revision = revision + CASE
-              WHEN bootstrap_policy != ? THEN 1
-              ELSE 0
-            END,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `, [
-        definition.bootstrapPolicy,
-        definition.bootstrapPolicy,
-        definition.processName,
-      ]);
+      await this.storage(transaction).schedule.register({
+        processName: definition.processName,
+        sourceSystem: definition.sourceSystem,
+        eventType: definition.eventType,
+        bootstrapPolicy: definition.bootstrapPolicy,
+        recurrence: definition.recurrence,
+        timeZone: definition.timeZone,
+        enabled: definition.enabled,
+        nextDueAt: nextDueAt.toISOString(),
+      });
       return await executeAsyncEngineSyncScheduleBootstrapTransition({
         policy: definition.bootstrapPolicy,
       }, {
@@ -129,11 +78,10 @@ export class AsyncSyncScheduleService {
             definition.processName,
           ))?.id,
         createAwaitingBootstrap: async () => {
-          const state = await this.one<{ enabled: number }>(transaction, `
-            SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
-            FROM sync_schedules
-            WHERE process_name = ?
-          `, [definition.processName]);
+          const state = await this.loadScheduleStorage(
+            transaction,
+            definition.processName,
+          );
           if (state === undefined) {
             throw new Error(
               `Failed to persist schedule ${definition.processName}`,
@@ -149,29 +97,16 @@ export class AsyncSyncScheduleService {
             definition.processName,
             definition.sourceSystem,
             randomUUID(),
-            state.enabled,
+            Number(state.enabled),
           ]);
         },
         bootstrapRequired: () =>
           transaction.sync.isBootstrapRequired(definition.processName),
         applyBootstrapGate: async (bootstrapRequired) => {
-          await this.execute(transaction, `
-            UPDATE sync_schedules
-            SET bootstrap_was_enabled = CASE
-                  WHEN ? THEN COALESCE(bootstrap_was_enabled, enabled)
-                  ELSE NULL
-                END,
-                enabled = CASE
-                  WHEN ? THEN 0
-                  ELSE COALESCE(bootstrap_was_enabled, enabled)
-                END,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE process_name = ?
-          `, [
-            bootstrapRequired ? 1 : 0,
-            bootstrapRequired ? 1 : 0,
-            definition.processName,
-          ]);
+          await this.storage(transaction).schedule.applyBootstrapGate({
+            processName: definition.processName,
+            required: bootstrapRequired,
+          });
           return await this.loadSchedule(
             transaction,
             definition.processName,
@@ -218,12 +153,10 @@ export class AsyncSyncScheduleService {
           );
         }
         return {
-          id: run.id,
-          phase: run.phase,
-          scheduledOccurrenceAt: normalizeRemoteTimestamp(
-            run.scheduled_occurrence_at,
-          ),
-          triggerId: run.trigger_id,
+          id: run.syncRunId,
+          phase: run.phase as SyncRunClaim['phase'],
+          scheduledOccurrenceAt: run.scheduledOccurrenceAt,
+          triggerId: run.triggerId,
         };
       },
       resumeActiveRun: (
@@ -265,7 +198,7 @@ export class AsyncSyncScheduleService {
     const now = options.now ?? new Date();
     const leaseDurationMs = options.leaseDurationMs ?? 5 * 60_000;
     return await this.database.transaction(async (transaction) => {
-      await transaction.sync.lockSyncSchedule(processName);
+      await this.storage(transaction).schedule.lock({ processName });
       return await claimSyncSchedule(
         this.createClaimAdapter(transaction),
         {
@@ -294,11 +227,9 @@ export class AsyncSyncScheduleService {
           );
         }
         return {
-          phase: run.phase,
-          leaseOwner: run.lease_owner,
-          leaseExpiresAt: run.lease_expires_at === null
-            ? null
-            : normalizeRemoteTimestamp(run.lease_expires_at),
+          phase: run.phase as SyncRunClaim['phase'],
+          leaseOwner: run.leaseOwner,
+          leaseExpiresAt: run.leaseExpiresAt,
         };
       },
       loadClaim: async (runId) => this.toClaim(
@@ -311,26 +242,21 @@ export class AsyncSyncScheduleService {
         leaseExpiresAt,
         processName,
       ) => {
-        const changed = await this.execute(database, `
-          UPDATE sync_runs
-          SET lease_owner = ?,
-              lease_expires_at = ?,
-              attempts = attempts + 1,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-            AND completed_at IS NULL
-            AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
-        `, [owner, leaseExpiresAt, runId, now.toISOString()]);
-        if (changed.affectedRows !== 1) {
+        const claimed = await this.storage(database).syncOccurrence.claim({
+          syncRunId: runId,
+          leaseOwner: owner,
+          leaseExpiresAt,
+          now: now.toISOString(),
+        });
+        if (claimed.kind === 'CONFLICT') {
           return false;
         }
-        await this.execute(database, `
-          UPDATE sync_schedules
-          SET lease_owner = ?,
-              lease_expires_at = ?,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE process_name = ?
-        `, [owner, leaseExpiresAt, processName]);
+        await this.storage(database).schedule.claimLease({
+          processName,
+          syncRunId: runId,
+          leaseOwner: owner,
+          leaseExpiresAt,
+        });
         return true;
       },
       loadRunForOccurrence: async (
@@ -344,7 +270,7 @@ export class AsyncSyncScheduleService {
         );
         return run === undefined
           ? undefined
-          : { id: run.id, completedAt: this.completedAt(run) };
+          : { id: run.syncRunId, completedAt: run.completedAt };
       },
       createClaimedOccurrence: async (schedule, occurrence) =>
         this.toClaim(await this.persistOccurrence(database, schedule, {
@@ -355,23 +281,20 @@ export class AsyncSyncScheduleService {
           nextDueAt: occurrence.nextDueAt,
         })),
       preserveOccurrence: async (processName, nextDueAt) => {
-        await this.execute(database, `
-          UPDATE sync_schedules
-          SET next_due_at = ?,
-              active_run_id = NULL,
-              lease_owner = NULL,
-              lease_expires_at = NULL,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE process_name = ?
-        `, [nextDueAt, processName]);
+        await this.storage(database).schedule.preserveOccurrence({
+          processName,
+          nextDueAt,
+        });
       },
       attachOccurrence: async (processName, runId) => {
-        await this.execute(database, `
-          UPDATE sync_schedules
-          SET active_run_id = ?,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE process_name = ?
-        `, [runId, processName]);
+        const run = await this.loadRunOrThrow(database, runId);
+        await this.storage(database).schedule.attachOccurrence({
+          processName,
+          scheduledOccurrenceAt: run.scheduledOccurrenceAt,
+          syncRunId: runId,
+          leaseOwner: run.leaseOwner,
+          leaseExpiresAt: run.leaseExpiresAt,
+        });
       },
     };
   }
@@ -403,24 +326,22 @@ export class AsyncSyncScheduleService {
     await this.database.transaction(async (transaction) => {
       const leaseExpiresAt =
         new Date(now.getTime() + leaseDurationMs).toISOString();
-      const changed = await this.execute(transaction, `
-        UPDATE sync_runs
-        SET lease_expires_at = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-          AND completed_at IS NULL
-          AND lease_owner = ?
-          AND lease_expires_at > ?
-      `, [leaseExpiresAt, runId, owner, now.toISOString()]);
-      if (changed.affectedRows !== 1) {
+      const renewed = await this.storage(transaction).syncOccurrence.renewLease({
+        syncRunId: runId,
+        leaseOwner: owner,
+        leaseExpiresAt,
+        now: now.toISOString(),
+      });
+      if (renewed.kind === 'CONFLICT') {
         throw new Error(`Cannot renew Sync Run ${runId} for owner ${owner}`);
       }
-      await this.execute(transaction, `
-        UPDATE sync_schedules
-        SET lease_expires_at = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE active_run_id = ? AND lease_owner = ?
-      `, [leaseExpiresAt, runId, owner]);
+      const run = await this.loadRunOrThrow(transaction, runId);
+      await this.storage(transaction).schedule.renewLease({
+        processName: run.processName,
+        syncRunId: runId,
+        leaseOwner: owner,
+        leaseExpiresAt,
+      });
     });
   }
 
@@ -474,31 +395,20 @@ export class AsyncSyncScheduleService {
     now: Date,
   ): Promise<boolean> {
     return await this.database.transaction(async (transaction) => {
-      const changed = await this.execute(transaction, `
-        UPDATE sync_runs
-        SET phase = 'PENDING_POLL',
-            error_message = ?,
-            lease_owner = NULL,
-            lease_expires_at = NULL,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-          AND completed_at IS NULL
-          AND lease_owner = ?
-          AND lease_expires_at > ?
-      `, [
-        errorCategory(error),
-        runId,
-        owner,
-        now.toISOString(),
-      ]);
-      if (changed.affectedRows !== 1) return false;
-      await this.execute(transaction, `
-        UPDATE sync_schedules
-        SET lease_owner = NULL,
-            lease_expires_at = NULL,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE active_run_id = ? AND lease_owner = ?
-      `, [runId, owner]);
+      const released =
+        await this.storage(transaction).syncOccurrence.release({
+          syncRunId: runId,
+          leaseOwner: owner,
+          now: now.toISOString(),
+          errorMessage: errorCategory(error),
+        });
+      if (released.kind === 'CONFLICT') return false;
+      const run = await this.loadRunOrThrow(transaction, runId);
+      await this.storage(transaction).schedule.releaseLease({
+        processName: run.processName,
+        syncRunId: runId,
+        leaseOwner: owner,
+      });
       return true;
     });
   }
@@ -513,98 +423,45 @@ export class AsyncSyncScheduleService {
       leaseExpiresAt?: string;
       nextDueAt?: string;
     },
-  ): Promise<RunRow> {
+  ): Promise<SyncOccurrenceStorageSnapshot> {
     const identity = planEngineSyncOccurrenceIdentity({
       processName: schedule.processName,
       scheduledOccurrenceAt: occurrence.occurrenceAt,
       sourceKind: occurrence.sourceKind,
     });
-    const trigger = await ensureAsyncOccurrenceTrigger({
-      find: (sourceSystem, sourceIdentifier) => this.one<{ id: string }>(
-        database,
-        `
-          SELECT id
-          FROM triggers
-          WHERE source_system = ? AND source_id = ?
-        `,
-        [sourceSystem, sourceIdentifier],
-      ),
-      insert: async (candidate) => {
-        await this.execute(database, `
-          INSERT INTO triggers (
-            id,
-            source_system,
-            event_type,
-            source_id,
-            raw_payload,
-            status,
-            idempotency_key
-          ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
-        `, [
-          candidate.id,
-          candidate.sourceSystem,
-          candidate.eventType,
-          candidate.sourceId,
-          JSON.stringify(candidate.rawPayload),
-          candidate.idempotencyKey,
-        ]);
-      },
-    }, {
+    const existingRun = await this.loadRunForOccurrence(
+      database,
+      schedule.processName,
+      occurrence.occurrenceAt,
+    );
+    if (existingRun !== undefined) {
+      return existingRun;
+    }
+    const runId = randomUUID();
+    const run = await this.storage(database).syncOccurrence.create({
+      syncRunId: runId,
+      triggerId: randomUUID(),
+      processName: schedule.processName,
+      scheduledOccurrenceAt: occurrence.occurrenceAt,
       sourceSystem: schedule.sourceSystem,
       eventType: schedule.eventType,
       sourceId: identity.sourceId,
       rawPayload: identity.rawPayload,
+      idempotencyKey: `${runId}#trigger`,
+      leaseOwner: occurrence.owner ?? null,
+      leaseExpiresAt: occurrence.leaseExpiresAt ?? null,
     });
-    const existingRun = await this.one<{
-      id: string;
-      completed_at: string | Date | null;
-    }>(database, `
-      SELECT id, completed_at
-      FROM sync_runs
-      WHERE process_name = ? AND scheduled_occurrence_at = ?
-    `, [schedule.processName, occurrence.occurrenceAt]);
-    if (existingRun !== undefined) {
-      return await this.loadRunOrThrow(database, existingRun.id);
-    }
-    const runId = existingRun?.id ?? randomUUID();
-    await this.execute(database, `
-      INSERT INTO sync_runs (
-        id,
-        process_name,
-        scheduled_occurrence_at,
-        trigger_id,
-        phase,
-        attempts,
-        lease_owner,
-        lease_expires_at
-      ) VALUES (?, ?, ?, ?, 'PENDING_POLL', ?, ?, ?)
-    `, [
-      runId,
-      schedule.processName,
-      occurrence.occurrenceAt,
-      trigger.id,
-      occurrence.owner === undefined ? 0 : 1,
-      occurrence.owner ?? null,
-      occurrence.leaseExpiresAt ?? null,
-    ]);
-    await this.execute(database, `
-      UPDATE sync_schedules
-      SET next_due_at = COALESCE(?, next_due_at),
-          last_occurrence_at = ?,
-          active_run_id = ?,
-          lease_owner = ?,
-          lease_expires_at = ?,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE process_name = ?
-    `, [
-      occurrence.nextDueAt ?? null,
-      occurrence.occurrenceAt,
-      runId,
-      occurrence.owner ?? null,
-      occurrence.leaseExpiresAt ?? null,
-      schedule.processName,
-    ]);
-    return await this.loadRunOrThrow(database, runId);
+    await this.storage(database).schedule.attachOccurrence({
+      processName: schedule.processName,
+      scheduledOccurrenceAt: occurrence.occurrenceAt,
+      syncRunId: runId,
+      leaseOwner: occurrence.owner ?? null,
+      leaseExpiresAt: occurrence.leaseExpiresAt ?? null,
+      ...(occurrence.nextDueAt === undefined
+        ? {}
+        : { nextDueAt: occurrence.nextDueAt }),
+    });
+    return run;
   }
 
   private async requiresBootstrap(processName: string): Promise<boolean> {
@@ -615,14 +472,18 @@ export class AsyncSyncScheduleService {
     database: AsyncPersistenceOperation,
     processName: string,
   ): Promise<SyncScheduleRegistration | undefined> {
-    const row = await this.one<ScheduleRow>(database, `
-      SELECT process_name, source_system, event_type, recurrence, time_zone,
-             bootstrap_policy, enabled, next_due_at, last_occurrence_at,
-             active_run_id, revision
-      FROM sync_schedules
-      WHERE process_name = ?
-    `, [processName]);
-    return row === undefined ? undefined : this.toRegistration(row);
+    const row = await this.loadScheduleStorage(database, processName);
+    return row === undefined
+      ? undefined
+      : engineSyncScheduleRegistrationFromStorage(row);
+  }
+
+  private async loadScheduleStorage(
+    database: AsyncPersistenceOperation,
+    processName: string,
+  ): Promise<SyncScheduleStorageSnapshot | undefined> {
+    const loaded = await this.storage(database).schedule.load({ processName });
+    return loaded.kind === 'FOUND' ? loaded.value : undefined;
   }
 
   private async loadScheduleOrThrow(
@@ -639,19 +500,17 @@ export class AsyncSyncScheduleService {
   private async loadRun(
     database: AsyncPersistenceOperation,
     runId: string,
-  ): Promise<RunRow | undefined> {
-    return await this.one<RunRow>(database, `
-      SELECT id, process_name, scheduled_occurrence_at, trigger_id, phase,
-             attempts, lease_owner, lease_expires_at, completed_at
-      FROM sync_runs
-      WHERE id = ?
-    `, [runId]);
+  ): Promise<SyncOccurrenceStorageSnapshot | undefined> {
+    const loaded = await this.storage(database).syncOccurrence.load({
+      syncRunId: runId,
+    });
+    return loaded.kind === 'FOUND' ? loaded.value : undefined;
   }
 
   private async loadRunOrThrow(
     database: AsyncPersistenceOperation,
     runId: string,
-  ): Promise<RunRow> {
+  ): Promise<SyncOccurrenceStorageSnapshot> {
     const run = await this.loadRun(database, runId);
     if (run === undefined) throw new Error(`Sync Run ${runId} does not exist`);
     return run;
@@ -661,22 +520,13 @@ export class AsyncSyncScheduleService {
     database: AsyncPersistenceOperation,
     processName: string,
     scheduledOccurrenceAt: string,
-  ): Promise<RunRow | undefined> {
-    return await this.one<RunRow>(database, `
-      SELECT id, process_name, scheduled_occurrence_at, trigger_id, phase,
-             attempts, lease_owner, lease_expires_at, completed_at
-      FROM sync_runs
-      WHERE process_name = ? AND scheduled_occurrence_at = ?
-    `, [processName, scheduledOccurrenceAt]);
-  }
-
-  private async one<Row extends Record<string, unknown>>(
-    database: AsyncPersistenceOperation,
-    sql: string,
-    parameters: readonly unknown[],
-  ): Promise<Row | undefined> {
-    const result = await this.execute<Row>(database, sql, parameters);
-    return result.rows[0];
+  ): Promise<SyncOccurrenceStorageSnapshot | undefined> {
+    const loaded =
+      await this.storage(database).syncOccurrence.loadForOccurrence({
+        processName,
+        scheduledOccurrenceAt,
+      });
+    return loaded.kind === 'FOUND' ? loaded.value : undefined;
   }
 
   private async execute<
@@ -698,52 +548,24 @@ export class AsyncSyncScheduleService {
     return sql.replaceAll('?', () => `$${index += 1}`);
   }
 
-  private toRegistration(row: ScheduleRow): SyncScheduleRegistration {
-    return {
-      processName: row.process_name,
-      sourceSystem: row.source_system,
-      eventType: row.event_type,
-      bootstrapPolicy: row.bootstrap_policy,
-      revision: String(row.revision),
-      recurrence: JSON.parse(row.recurrence) as SyncRecurrence,
-      timeZone: row.time_zone,
-      enabled: row.enabled === true || row.enabled === 1,
-      nextDueAt: normalizeRemoteTimestamp(row.next_due_at),
-      ...(row.last_occurrence_at === null
-        ? {}
-        : {
-            lastOccurrenceAt: normalizeRemoteTimestamp(
-              row.last_occurrence_at,
-            ),
-          }),
-      ...(row.active_run_id === null
-        ? {}
-        : { activeRunId: row.active_run_id }),
-    };
-  }
-
-  private toClaim(row: RunRow): SyncRunClaim {
-    if (row.lease_owner === null || row.lease_expires_at === null) {
-      throw new Error(`Sync Run ${row.id} has no active lease`);
+  private toClaim(row: SyncOccurrenceStorageSnapshot): SyncRunClaim {
+    if (row.leaseOwner === null || row.leaseExpiresAt === null) {
+      throw new Error(`Sync Run ${row.syncRunId} has no active lease`);
     }
     return {
-      id: row.id,
-      processName: row.process_name,
-      scheduledOccurrenceAt: normalizeRemoteTimestamp(
-        row.scheduled_occurrence_at,
-      ),
-      triggerId: row.trigger_id,
-      phase: row.phase,
+      id: row.syncRunId,
+      processName: row.processName,
+      scheduledOccurrenceAt: row.scheduledOccurrenceAt,
+      triggerId: row.triggerId,
+      phase: row.phase as SyncRunClaim['phase'],
       attempts: row.attempts,
-      leaseOwner: row.lease_owner,
-      leaseExpiresAt: normalizeRemoteTimestamp(row.lease_expires_at),
+      leaseOwner: row.leaseOwner,
+      leaseExpiresAt: row.leaseExpiresAt,
     };
   }
 
-  private completedAt(row: RunRow): string | null {
-    return row.completed_at === null
-      ? null
-      : normalizeRemoteTimestamp(row.completed_at);
+  private storage(database: AsyncPersistenceOperation) {
+    return getSelectedSyncStorageCapabilities(database);
   }
 
   private assertTimeZone(timeZone: string): void {

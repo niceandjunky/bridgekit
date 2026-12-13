@@ -194,6 +194,7 @@ import {
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
+  planEngineSyncOccurrenceFinalization,
 } from './engine-sync-occurrence-transition.js';
 import {
   createAsyncEngineSyncLifecyclePersistenceEffects,
@@ -207,6 +208,7 @@ import {
   assertEnginePollingEvidence,
 } from './engine-sync-polling-transition.js';
 import {
+  getSelectedSyncStorageCapabilities,
   registerSelectedSyncStorageCapabilities,
   normalizeSyncStorageBoolean,
   normalizeSyncStorageNumber,
@@ -638,12 +640,6 @@ export function openReadOnlySqliteSyncPersistence(
 }
 
 interface SyncPersistenceStorage {
-  setSyncProcessPhase(input: {
-    syncRunId: string;
-    leaseOwner: string;
-    leaseFenceAt?: string;
-    phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
-  }): void;
   ensurePollingEntities(
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,
@@ -1704,18 +1700,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   private reconciliationHandoffSnapshot(
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
   ): EngineSyncReconciliationHandoffSnapshot {
-    const run = this.#database.prepare(`
-      SELECT phase, lease_owner, lease_expires_at, completed_at
-      FROM sync_runs
-      WHERE id = ?
-    `).get(input.syncRunId) as
-      | {
-          phase: string;
-          lease_owner: string | null;
-          lease_expires_at: string | null;
-          completed_at: string | null;
-        }
-      | undefined;
+    const loaded = getSelectedSyncStorageCapabilities(this.#persistence)
+      .syncOccurrence.load({ syncRunId: input.syncRunId });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous occurrence storage returned a Promise');
+    }
+    const run = loaded.kind === 'FOUND' ? loaded.value : undefined;
     const polling = this.#database.prepare(`
       SELECT id, status, record_count, sync_run_id, system_id, entity_id
       FROM polling_runs
@@ -1765,7 +1755,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       polling_run_id: string;
     }>;
     return {
-      run,
+      run: run === undefined
+        ? undefined
+        : {
+            phase: run.phase,
+            leaseOwner: run.leaseOwner,
+            leaseExpiresAt: run.leaseExpiresAt,
+            completedAt: run.completedAt,
+          },
       currentPollingRunId: current?.id,
       polling,
       pollingEvidence: persisted,
@@ -2746,24 +2743,19 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (command.kind === 'SET_SYNC_PROCESS_PHASE') {
-      const activeRun = this.#database.prepare(`
-        SELECT phase, lease_owner, lease_expires_at, completed_at
-        FROM sync_runs
-        WHERE id = ?
-      `).get(command.syncRunId) as
-        | {
-            phase: string;
-            lease_owner: string | null;
-            lease_expires_at: string | null;
-            completed_at: string | null;
-          }
-        | undefined;
+      const storage =
+        getSelectedSyncStorageCapabilities(this.#persistence).syncOccurrence;
+      const loaded = storage.load({ syncRunId: command.syncRunId });
+      if (loaded instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      const activeRun = loaded.kind === 'FOUND' ? loaded.value : undefined;
       assertEngineSyncRunLease({
         syncRunId: command.syncRunId,
         phase: activeRun?.phase,
-        leaseOwner: activeRun?.lease_owner,
-        leaseExpiresAt: activeRun?.lease_expires_at,
-        completedAt: activeRun?.completed_at,
+        leaseOwner: activeRun?.leaseOwner,
+        leaseExpiresAt: activeRun?.leaseExpiresAt,
+        completedAt: activeRun?.completedAt,
         expectedLeaseOwner: command.leaseOwner,
         ...(command.leaseFenceAt === undefined
           ? {}
@@ -2810,14 +2802,21 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         pollingComplete: completedPolling !== undefined,
         reconciliationComplete: completedReconciliation !== undefined,
       });
-      this.#persistence.setSyncProcessPhase({
+      const claimed = storage.claimPhase({
         syncRunId: command.syncRunId,
         leaseOwner: command.leaseOwner,
+        leaseFenceAt: command.leaseFenceAt ?? null,
         phase: command.phase,
-        ...(command.leaseFenceAt === undefined
-          ? {}
-          : { leaseFenceAt: command.leaseFenceAt }),
       });
+      if (claimed instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (claimed.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          command.leaseFenceAt === undefined ? 'INVALID_PHASE' : 'LEASE_LOST',
+          `Sync Run ${command.syncRunId} lease is no longer active`,
+        );
+      }
       return this.syncRunResult(command.kind, command.syncRunId);
     }
     if (command.kind === 'COMPLETE_SYNC_CLAIM') {
@@ -3242,12 +3241,12 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     kind: InternalSyncPersistenceLifecycleCommand['kind'],
     syncRunId: string,
   ): SyncPersistenceOccurrenceResult {
-    const row = this.#database.prepare(`
-      SELECT id, phase, completed_at, updated_at, lease_owner
-      FROM sync_runs
-      WHERE id = ?
-    `).get(syncRunId) as Record<string, unknown> | undefined;
-    if (row === undefined) {
+    const loaded = getSelectedSyncStorageCapabilities(this.#persistence)
+      .syncOccurrence.load({ syncRunId });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous occurrence storage returned a Promise');
+    }
+    if (loaded.kind === 'MISSING') {
       throw new SyncPersistenceCommandError(
         'CORRUPT_STATE',
         `Sync Run ${syncRunId} was not found after command ${kind}`,
@@ -3257,9 +3256,9 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       kind,
       occurrenceType: 'SYNC_RUN',
       occurrenceId: syncRunId,
-      state: String(row.phase),
+      state: loaded.value.phase,
       revision: createHash('sha256')
-        .update(JSON.stringify(row))
+        .update(JSON.stringify(loaded.value))
         .digest('hex'),
     };
   }
@@ -4020,6 +4019,50 @@ function createSqliteSyncStorageCapabilities(
   }
   return {
     schedule: {
+      register: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'schedule',
+          name: 'register',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: (storageOperation) => {
+          persistence.prepare(`
+            INSERT INTO sync_schedules (
+              process_name, source_system, event_type, bootstrap_policy,
+              recurrence, time_zone, enabled, next_due_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(process_name) DO NOTHING
+          `).run(
+            effect.processName,
+            effect.sourceSystem,
+            effect.eventType,
+            effect.bootstrapPolicy,
+            JSON.stringify(effect.recurrence),
+            effect.timeZone,
+            Number(effect.enabled),
+            effect.nextDueAt,
+          );
+          return syncStorageMutationOutcome({
+            operation: storageOperation,
+            affectedRows: persistence.prepare(`
+              UPDATE sync_schedules
+              SET bootstrap_policy = ?,
+                  revision = revision + CASE
+                    WHEN bootstrap_policy != ? THEN 1
+                    ELSE 0
+                  END,
+                  updated_at = CURRENT_TIMESTAMP
+              WHERE process_name = ?
+            `).run(
+              effect.bootstrapPolicy,
+              effect.bootstrapPolicy,
+              effect.processName,
+            ).changes,
+            expectedRows: 1,
+          });
+        },
+      }),
       load: ({ processName }) => runSyncStorageOperation({
         operation: {
           dialect: 'sqlite',
@@ -4028,21 +4071,33 @@ function createSqliteSyncStorageCapabilities(
         },
         execute: () => {
           const row = persistence.prepare(`
-            SELECT process_name, recurrence, time_zone, enabled, next_due_at,
-              active_run_id, revision
+            SELECT process_name, source_system, event_type, bootstrap_policy,
+              recurrence, time_zone, enabled, next_due_at, last_occurrence_at,
+              active_run_id, bootstrap_was_enabled, lease_owner,
+              lease_expires_at, revision
             FROM sync_schedules
             WHERE process_name = ?
           `).get<{
             process_name: string;
+            source_system: string;
+            event_type: string;
+            bootstrap_policy: 'none' | 'required-once';
             recurrence: string;
             time_zone: string;
             enabled: number;
             next_due_at: string;
+            last_occurrence_at: string | null;
             active_run_id: string | null;
+            bootstrap_was_enabled: number | null;
+            lease_owner: string | null;
+            lease_expires_at: string | null;
             revision: number;
           }>(processName);
           return syncStorageSnapshot(row === undefined ? undefined : {
             processName: row.process_name,
+            sourceSystem: row.source_system,
+            eventType: row.event_type,
+            bootstrapPolicy: row.bootstrap_policy,
             recurrence: parseSyncStorageJsonObject(
               row.recurrence,
               'Sync Schedule recurrence',
@@ -4050,10 +4105,77 @@ function createSqliteSyncStorageCapabilities(
             timeZone: row.time_zone,
             enabled: normalizeSyncStorageBoolean(row.enabled),
             nextDueAt: requireSqliteSyncTimestamp(row.next_due_at),
+            lastOccurrenceAt: normalizeSyncStorageTimestamp(
+              row.last_occurrence_at,
+            ),
             activeRunId: row.active_run_id,
+            bootstrapWasEnabled: row.bootstrap_was_enabled === null
+              ? null
+              : normalizeSyncStorageBoolean(row.bootstrap_was_enabled),
+            leaseOwner: row.lease_owner,
+            leaseExpiresAt: normalizeSyncStorageTimestamp(
+              row.lease_expires_at,
+            ),
             revision: normalizeSyncStorageNumber(row.revision),
           });
         },
+      }),
+      lock: () => undefined,
+      applyBootstrapGate: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'schedule',
+          name: 'applyBootstrapGate',
+        },
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_schedules
+            SET bootstrap_was_enabled = CASE
+                  WHEN ? THEN COALESCE(bootstrap_was_enabled, enabled)
+                  ELSE NULL
+                END,
+                enabled = CASE
+                  WHEN ? THEN 0
+                  ELSE COALESCE(bootstrap_was_enabled, enabled)
+                END,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+          `).run(
+            Number(effect.required),
+            Number(effect.required),
+            effect.processName,
+          ).changes,
+          expectedRows: 1,
+        }),
+      }),
+      applyIntent: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'schedule',
+          name: 'applyIntent',
+        },
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_schedules
+            SET bootstrap_was_enabled = ?,
+                enabled = ?,
+                next_due_at = COALESCE(?, next_due_at),
+                revision = revision + ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+          `).run(
+            effect.bootstrapWasEnabled === null
+              ? null
+              : Number(effect.bootstrapWasEnabled),
+            Number(effect.enabled),
+            effect.nextDueAt ?? null,
+            effect.revisionIncrement,
+            effect.processName,
+          ).changes,
+          expectedRows: 1,
+        }),
       }),
       updateRecurrence: (effect) => runSyncStorageOperation({
         operation: {
@@ -4080,8 +4202,150 @@ function createSqliteSyncStorageCapabilities(
           zero: 'CONFLICT',
         }),
       }),
+      attachOccurrence: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'schedule',
+          name: 'attachOccurrence',
+        },
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_schedules
+            SET next_due_at = COALESCE(?, next_due_at),
+                last_occurrence_at = ?,
+                active_run_id = ?,
+                lease_owner = ?,
+                lease_expires_at = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+          `).run(
+            effect.nextDueAt ?? null,
+            effect.scheduledOccurrenceAt,
+            effect.syncRunId,
+            effect.leaseOwner,
+            effect.leaseExpiresAt,
+            effect.processName,
+          ).changes,
+          expectedRows: 1,
+        }),
+      }),
+      preserveOccurrence: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'schedule',
+          name: 'preserveOccurrence',
+        },
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_schedules
+            SET next_due_at = ?,
+                active_run_id = NULL,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+          `).run(effect.nextDueAt, effect.processName).changes,
+          expectedRows: 1,
+        }),
+      }),
+      claimLease: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'schedule',
+          name: 'claimLease',
+        },
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_schedules
+            SET lease_owner = ?,
+                lease_expires_at = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ? AND active_run_id = ?
+          `).run(
+            effect.leaseOwner,
+            effect.leaseExpiresAt,
+            effect.processName,
+            effect.syncRunId,
+          ).changes,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+      renewLease: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'schedule',
+          name: 'renewLease',
+        },
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_schedules
+            SET lease_expires_at = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+              AND active_run_id = ?
+              AND lease_owner = ?
+          `).run(
+            effect.leaseExpiresAt,
+            effect.processName,
+            effect.syncRunId,
+            effect.leaseOwner,
+          ).changes,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+      releaseLease: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'schedule',
+          name: 'releaseLease',
+        },
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_schedules
+            SET lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+              AND active_run_id = ?
+              AND lease_owner = ?
+          `).run(
+            effect.processName,
+            effect.syncRunId,
+            effect.leaseOwner,
+          ).changes,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+      completeOccurrence: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'schedule',
+          name: 'completeOccurrence',
+        },
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_schedules
+            SET active_run_id = NULL,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ? AND active_run_id = ?
+          `).run(effect.processName, effect.syncRunId).changes,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
     },
     syncOccurrence: {
+      lock: () => undefined,
       load: ({ syncRunId }) => runSyncStorageOperation({
         operation: {
           dialect: 'sqlite',
@@ -4090,26 +4354,235 @@ function createSqliteSyncStorageCapabilities(
         },
         execute: () => {
           const row = persistence.prepare(`
-            SELECT id, phase, lease_owner, lease_expires_at, completed_at
+            SELECT id, process_name, scheduled_occurrence_at, trigger_id,
+              phase, attempts, lease_owner, lease_expires_at, completed_at,
+              error_message
             FROM sync_runs
             WHERE id = ?
           `).get<{
             id: string;
+            process_name: string;
+            scheduled_occurrence_at: string;
+            trigger_id: string;
             phase: string;
+            attempts: number;
             lease_owner: string | null;
             lease_expires_at: string | null;
             completed_at: string | null;
+            error_message: string | null;
           }>(syncRunId);
+          return syncStorageSnapshot(
+            row === undefined ? undefined : sqliteOccurrenceStorage(row),
+          );
+        },
+      }),
+      loadForOccurrence: ({ processName, scheduledOccurrenceAt }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'syncOccurrence',
+            name: 'loadForOccurrence',
+          },
+          execute: () => {
+            const row = persistence.prepare(`
+              SELECT id, process_name, scheduled_occurrence_at, trigger_id,
+                phase, attempts, lease_owner, lease_expires_at, completed_at,
+                error_message
+              FROM sync_runs
+              WHERE process_name = ? AND scheduled_occurrence_at = ?
+            `).get<SqliteOccurrenceStorageRow>(
+              processName,
+              scheduledOccurrenceAt,
+            );
+            return syncStorageSnapshot(
+              row === undefined ? undefined : sqliteOccurrenceStorage(row),
+            );
+          },
+        }),
+      loadFinalization: ({ triggerId }) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncOccurrence',
+          name: 'loadFinalization',
+        },
+        execute: () => {
+          const row = persistence.prepare(`
+            SELECT sync_runs.id, sync_runs.process_name,
+              sync_runs.lease_owner, sync_runs.completed_at,
+              EXISTS (
+                SELECT 1 FROM sync_logs
+                WHERE sync_logs.sync_run_id = sync_runs.id
+                  AND sync_logs.reconciliation_state =
+                    'PENDING_MANUAL_REVIEW'
+              ) AS has_pending_manual_review,
+              EXISTS (
+                SELECT 1 FROM actions
+                WHERE actions.transaction_id = ?
+                  AND actions.status != 'SUCCESS'
+              ) AS has_incomplete_action
+            FROM sync_runs
+            WHERE sync_runs.trigger_id = ?
+          `).get<{
+            id: string;
+            process_name: string;
+            lease_owner: string | null;
+            completed_at: string | null;
+            has_pending_manual_review: number;
+            has_incomplete_action: number;
+          }>(triggerId, triggerId);
           return syncStorageSnapshot(row === undefined ? undefined : {
             syncRunId: row.id,
-            phase: row.phase,
+            processName: row.process_name,
             leaseOwner: row.lease_owner,
-            leaseExpiresAt: normalizeSyncStorageTimestamp(
-              row.lease_expires_at,
-            ),
             completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+            hasPendingManualReview: normalizeSyncStorageBoolean(
+              row.has_pending_manual_review,
+            ),
+            hasIncompleteAction: normalizeSyncStorageBoolean(
+              row.has_incomplete_action,
+            ),
           });
         },
+      }),
+      create: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncOccurrence',
+          name: 'create',
+        },
+        execute: () => {
+          const existingTrigger = persistence.prepare(`
+            SELECT id FROM triggers
+            WHERE source_system = ? AND source_id = ?
+          `).get<{ id: string }>(effect.sourceSystem, effect.sourceId);
+          const triggerId = existingTrigger?.id ?? effect.triggerId;
+          if (existingTrigger === undefined) {
+            persistence.prepare(`
+              INSERT INTO triggers (
+                id, source_system, event_type, source_id, raw_payload,
+                status, idempotency_key
+              ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+            `).run(
+              effect.triggerId,
+              effect.sourceSystem,
+              effect.eventType,
+              effect.sourceId,
+              JSON.stringify(effect.rawPayload),
+              effect.idempotencyKey,
+            );
+          }
+          persistence.prepare(`
+            INSERT INTO sync_runs (
+              id, process_name, scheduled_occurrence_at, trigger_id, phase,
+              attempts, lease_owner, lease_expires_at
+            ) VALUES (?, ?, ?, ?, 'PENDING_POLL', ?, ?, ?)
+          `).run(
+            effect.syncRunId,
+            effect.processName,
+            effect.scheduledOccurrenceAt,
+            triggerId,
+            effect.leaseOwner === null ? 0 : 1,
+            effect.leaseOwner,
+            effect.leaseExpiresAt,
+          );
+          const created = persistence.prepare(`
+            SELECT id, process_name, scheduled_occurrence_at, trigger_id,
+              phase, attempts, lease_owner, lease_expires_at, completed_at,
+              error_message
+            FROM sync_runs
+            WHERE id = ?
+          `).get<SqliteOccurrenceStorageRow>(effect.syncRunId);
+          if (created === undefined) {
+            throw new Error(`Sync Run ${effect.syncRunId} was not created`);
+          }
+          return sqliteOccurrenceStorage(created);
+        },
+      }),
+      claim: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncOccurrence',
+          name: 'claim',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_runs
+            SET lease_owner = ?,
+                lease_expires_at = ?,
+                attempts = attempts + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+              AND completed_at IS NULL
+              AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+          `).run(
+            effect.leaseOwner,
+            effect.leaseExpiresAt,
+            effect.syncRunId,
+            effect.now,
+          ).changes,
+          expectedRows: 1,
+          success: 'CLAIMED',
+          zero: 'CONFLICT',
+        }),
+      }),
+      renewLease: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncOccurrence',
+          name: 'renewLease',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_runs
+            SET lease_expires_at = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+              AND completed_at IS NULL
+              AND lease_owner = ?
+              AND lease_expires_at > ?
+          `).run(
+            effect.leaseExpiresAt,
+            effect.syncRunId,
+            effect.leaseOwner,
+            effect.now,
+          ).changes,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+      release: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncOccurrence',
+          name: 'release',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_runs
+            SET phase = 'PENDING_POLL',
+                error_message = ?,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+              AND completed_at IS NULL
+              AND lease_owner = ?
+              AND (? IS NULL OR lease_expires_at > ?)
+          `).run(
+            effect.errorMessage,
+            effect.syncRunId,
+            effect.leaseOwner,
+            effect.now ?? null,
+            effect.now ?? null,
+          ).changes,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
       }),
       claimPhase: (effect) => runSyncStorageOperation({
         operation: {
@@ -4134,6 +4607,48 @@ function createSqliteSyncStorageCapabilities(
           ).changes,
           expectedRows: 1,
           success: 'CLAIMED',
+          zero: 'CONFLICT',
+        }),
+      }),
+      finalize: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncOccurrence',
+          name: 'finalize',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_runs
+            SET phase = ?,
+                error_message = NULL,
+                completed_at = CURRENT_TIMESTAMP,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND completed_at IS NULL
+              AND lease_owner IS NOT NULL
+          `).run(effect.phase, effect.syncRunId).changes,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+      updateFinalPhase: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncOccurrence',
+          name: 'updateFinalPhase',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_runs
+            SET phase = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `).run(effect.phase, effect.syncRunId).changes,
+          expectedRows: 1,
           zero: 'CONFLICT',
         }),
       }),
@@ -4352,6 +4867,38 @@ function createSqliteSyncStorageCapabilities(
         }),
       }),
     },
+  };
+}
+
+interface SqliteOccurrenceStorageRow extends Record<string, unknown> {
+  readonly id: string;
+  readonly process_name: string;
+  readonly scheduled_occurrence_at: string;
+  readonly trigger_id: string;
+  readonly phase: string;
+  readonly attempts: number;
+  readonly lease_owner: string | null;
+  readonly lease_expires_at: string | null;
+  readonly completed_at: string | null;
+  readonly error_message: string | null;
+}
+
+function sqliteOccurrenceStorage(
+  row: SqliteOccurrenceStorageRow,
+): import('./sync-storage-capabilities.js').SyncOccurrenceStorageSnapshot {
+  return {
+    syncRunId: row.id,
+    processName: row.process_name,
+    scheduledOccurrenceAt: requireSqliteSyncTimestamp(
+      row.scheduled_occurrence_at,
+    ),
+    triggerId: row.trigger_id,
+    phase: row.phase,
+    attempts: normalizeSyncStorageNumber(row.attempts),
+    leaseOwner: row.lease_owner,
+    leaseExpiresAt: normalizeSyncStorageTimestamp(row.lease_expires_at),
+    completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+    errorMessage: row.error_message,
   };
 }
 
@@ -5654,12 +6201,16 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
 
   public beginSyncBootstrap(input: BeginSyncBootstrapInput): void {
     this.database.transaction(() => {
-      const schedule = this.database.prepare(`
-        SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
-        FROM sync_schedules
-        WHERE process_name = ?
-      `).get(input.processName) as { enabled: number } | undefined;
-      const scheduleWasEnabled = schedule?.enabled ?? null;
+      const storage = getSelectedSyncStorageCapabilities(this);
+      const loaded = storage.schedule.load({
+        processName: input.processName,
+      });
+      if (loaded instanceof Promise) {
+        throw new Error('Synchronous schedule storage returned a Promise');
+      }
+      const scheduleWasEnabled = loaded.kind === 'FOUND'
+        ? Number(loaded.value.bootstrapWasEnabled ?? loaded.value.enabled)
+        : null;
       this.database.prepare(`
         INSERT INTO sync_bootstrap_runs (
           id, process_name, source_system_id, target_system_id,
@@ -5688,21 +6239,23 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         input.syncRunId,
         scheduleWasEnabled,
       );
-      this.database.prepare(`
-        UPDATE sync_schedules
-        SET enabled = 0, updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `).run(input.processName);
+      const gated = storage.schedule.applyBootstrapGate({
+        processName: input.processName,
+        required: true,
+      });
+      if (gated instanceof Promise) {
+        throw new Error('Synchronous schedule storage returned a Promise');
+      }
     })();
   }
 
   public awaitSyncBootstrap(input: BeginSyncBootstrapInput): void {
     this.database.transaction(() => {
-      const schedule = this.database.prepare(`
-        SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
-        FROM sync_schedules
-        WHERE process_name = ?
-      `).get(input.processName) as { enabled: number } | undefined;
+      const loaded = getSelectedSyncStorageCapabilities(this)
+        .schedule.load({ processName: input.processName });
+      if (loaded instanceof Promise) {
+        throw new Error('Synchronous schedule storage returned a Promise');
+      }
       this.database.prepare(`
         INSERT INTO sync_bootstrap_runs (
           id, process_name, source_system_id, target_system_id,
@@ -5715,7 +6268,9 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         input.targetSystemId,
         input.entityId,
         input.syncRunId,
-        schedule?.enabled ?? null,
+        loaded.kind === 'FOUND'
+          ? Number(loaded.value.bootstrapWasEnabled ?? loaded.value.enabled)
+          : null,
       );
     })();
   }
@@ -5926,34 +6481,31 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     processName: string,
     scheduleWasEnabled: number | null,
   ): void {
-    const schedule = this.database.prepare(`
-      SELECT enabled, bootstrap_was_enabled
-      FROM sync_schedules
-      WHERE process_name = ?
-    `).get(processName) as
-      | {
-          enabled: number;
-          bootstrap_was_enabled: number | null;
-        }
-      | undefined;
-    if (schedule === undefined) return;
+    const loaded = getSelectedSyncStorageCapabilities(this)
+      .schedule.load({ processName });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous schedule storage returned a Promise');
+    }
+    if (loaded.kind === 'MISSING') return;
+    const schedule = loaded.value;
     const restoredEnabled = resolveEngineSyncBootstrapScheduleRestoration({
-      storedBootstrapIntent: schedule.bootstrap_was_enabled === null
-        ? null
-        : schedule.bootstrap_was_enabled === 1,
+      storedBootstrapIntent: schedule.bootstrapWasEnabled,
       scheduleWasEnabledBeforeBootstrap:
         scheduleWasEnabled === null
           ? undefined
           : scheduleWasEnabled === 1,
-      currentEnabled: schedule.enabled === 1,
+      currentEnabled: schedule.enabled,
     });
-    this.database.prepare(`
-      UPDATE sync_schedules
-      SET enabled = ?,
-          bootstrap_was_enabled = NULL,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE process_name = ?
-    `).run(restoredEnabled ? 1 : 0, processName);
+    const restored = getSelectedSyncStorageCapabilities(this)
+      .schedule.applyIntent({
+        processName,
+        bootstrapWasEnabled: null,
+        enabled: restoredEnabled,
+        revisionIncrement: 0,
+      });
+    if (restored instanceof Promise) {
+      throw new Error('Synchronous schedule storage returned a Promise');
+    }
   }
 
   public getLatestSyncBootstrapRun(
@@ -6301,132 +6853,62 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public completeSyncProcess(
     input: CompleteSyncProcessInput,
   ): void {
-    const run = this.database.prepare(`
-      SELECT id
-      FROM sync_runs
-      WHERE trigger_id = ?
-        AND completed_at IS NULL
-    `).get(input.transactionId) as { id: string } | undefined;
-    if (run === undefined) return;
-    const review = this.database.prepare(`
-      SELECT EXISTS (
-        SELECT 1
-        FROM sync_logs
-        WHERE sync_run_id = ?
-          AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
-      ) AS pending
-    `).get(run.id) as { pending: number };
-    const action = this.database.prepare(`
-      SELECT COUNT(*) AS count
-      FROM actions
-      WHERE transaction_id = ?
-        AND status != 'SUCCESS'
-    `).get(input.transactionId) as { count: number };
-    const status = review.pending !== 0 ||
-      action.count !== 0
-      ? 'PARTIAL'
-      : 'COMPLETE';
-    const completed = this.database.prepare(`
-      UPDATE sync_runs
-      SET phase = ?,
-          error_message = NULL,
-          completed_at = CURRENT_TIMESTAMP,
-          lease_owner = NULL,
-          lease_expires_at = NULL,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND lease_owner IS NOT NULL
-    `).run(status, run.id);
-    if (completed.changes !== 1) {
+    const storage = getSelectedSyncStorageCapabilities(this);
+    const loaded = storage.syncOccurrence.loadFinalization({
+      triggerId: input.transactionId,
+    });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous occurrence storage returned a Promise');
+    }
+    if (
+      loaded.kind === 'MISSING' ||
+      loaded.value.completedAt !== null
+    ) return;
+    const finalized = storage.syncOccurrence.finalize({
+      syncRunId: loaded.value.syncRunId,
+      phase: planEngineSyncOccurrenceFinalization({
+        hasPendingManualReview: loaded.value.hasPendingManualReview,
+        hasIncompleteAction: loaded.value.hasIncompleteAction,
+      }),
+    });
+    if (finalized instanceof Promise) {
+      throw new Error('Synchronous occurrence storage returned a Promise');
+    }
+    if (finalized.kind === 'CONFLICT') {
       throw new Error(
-        `Sync Run ${run.id} is no longer actively leased`,
+        `Sync Run ${loaded.value.syncRunId} is no longer actively leased`,
       );
     }
-    const released = this.database.prepare(`
-      UPDATE sync_schedules
-      SET active_run_id = NULL,
-          lease_owner = NULL,
-          lease_expires_at = NULL,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE active_run_id = ?
-    `).run(run.id);
-    if (released.changes !== 1) {
+    const released = storage.schedule.completeOccurrence({
+      processName: loaded.value.processName,
+      syncRunId: loaded.value.syncRunId,
+    });
+    if (released instanceof Promise) {
+      throw new Error('Synchronous schedule storage returned a Promise');
+    }
+    if (released.kind === 'CONFLICT') {
       throw new Error(
-        `Schedule did not release active Sync Run ${run.id}`,
+        `Schedule did not release active Sync Run ${loaded.value.syncRunId}`,
       );
     }
   }
 
   public updateSyncProcessDeliveryStatus(transactionId: string): void {
-    const row = this.database.prepare(`
-      SELECT sync_runs.id, sync_runs.phase
-      FROM sync_runs
-      WHERE sync_runs.trigger_id = ?
-    `).get(transactionId) as
-      | { id: string; phase: 'COMPLETE' | 'PARTIAL' }
-      | undefined;
-    if (row === undefined) return;
-    const aggregate = this.database.prepare(`
-      SELECT
-        EXISTS (
-          SELECT 1
-          FROM sync_logs
-          WHERE sync_run_id = ?
-            AND reconciliation_state = 'PENDING_MANUAL_REVIEW'
-        ) AS has_review,
-        EXISTS (
-          SELECT 1
-          FROM actions
-          WHERE transaction_id = ?
-            AND status != 'SUCCESS'
-        ) AS has_incomplete_action
-    `).get(row.id, transactionId) as {
-      has_review: number;
-      has_incomplete_action: number;
-    };
-    const phase = aggregate.has_review !== 0 ||
-      aggregate.has_incomplete_action !== 0
-      ? 'PARTIAL'
-      : 'COMPLETE';
-    this.database.prepare(`
-      UPDATE sync_runs
-      SET phase = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(phase, row.id);
-  }
-
-  public setSyncProcessPhase(
-    input: {
-      syncRunId: string;
-      leaseOwner: string;
-      leaseFenceAt?: string;
-      phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
-    },
-  ): void {
-    const run = this.database.prepare(`
-      SELECT id
-      FROM sync_runs
-      WHERE id = ? AND completed_at IS NULL
-    `).get(input.syncRunId);
-    if (run === undefined) return;
-    const updated = this.database.prepare(`
-      UPDATE sync_runs
-      SET phase = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-        AND lease_owner = ?
-        AND completed_at IS NULL
-        AND (? IS NULL OR lease_expires_at > ?)
-    `).run(
-      input.phase,
-      input.syncRunId,
-      input.leaseOwner,
-      input.leaseFenceAt ?? null,
-      input.leaseFenceAt ?? null,
-    );
-    if (updated.changes !== 1) {
-      throw new SyncPersistenceCommandError(
-        input.leaseFenceAt === undefined ? 'INVALID_PHASE' : 'LEASE_LOST',
-        `Sync Run ${input.syncRunId} lease is no longer active`,
-      );
+    const storage = getSelectedSyncStorageCapabilities(this);
+    const loaded = storage.syncOccurrence.loadFinalization({ triggerId: transactionId });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous occurrence storage returned a Promise');
+    }
+    if (loaded.kind === 'MISSING') return;
+    const updated = storage.syncOccurrence.updateFinalPhase({
+      syncRunId: loaded.value.syncRunId,
+      phase: planEngineSyncOccurrenceFinalization({
+        hasPendingManualReview: loaded.value.hasPendingManualReview,
+        hasIncompleteAction: loaded.value.hasIncompleteAction,
+      }),
+    });
+    if (updated instanceof Promise) {
+      throw new Error('Synchronous occurrence storage returned a Promise');
     }
   }
 

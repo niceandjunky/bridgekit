@@ -23,9 +23,9 @@ import {
 
 export interface EngineSyncReconciliationHandoffRun {
   readonly phase: string;
-  readonly lease_owner: string | null;
-  readonly lease_expires_at: string | null;
-  readonly completed_at: string | null;
+  readonly leaseOwner: string | null;
+  readonly leaseExpiresAt: string | null;
+  readonly completedAt: string | null;
 }
 
 export interface EngineSyncReconciliationHandoffPollingRun {
@@ -141,9 +141,9 @@ export function planEngineSyncReconciliationHandoff(
   assertEngineSyncRunLease({
     syncRunId: input.syncRunId,
     phase: snapshot.run?.phase,
-    leaseOwner: snapshot.run?.lease_owner,
-    leaseExpiresAt: snapshot.run?.lease_expires_at,
-    completedAt: snapshot.run?.completed_at,
+    leaseOwner: snapshot.run?.leaseOwner,
+    leaseExpiresAt: snapshot.run?.leaseExpiresAt,
+    completedAt: snapshot.run?.completedAt,
     expectedLeaseOwner: input.leaseOwner,
     ...(input.leaseFenceAt === undefined
       ? {}
@@ -461,9 +461,9 @@ export function planEngineSyncReconciliationHandoffFailure(input: {
     assertEngineSyncRunLease({
       syncRunId: input.command.syncRunId,
       phase: input.snapshot.run?.phase,
-      leaseOwner: input.snapshot.run?.lease_owner,
-      leaseExpiresAt: input.snapshot.run?.lease_expires_at,
-      completedAt: input.snapshot.run?.completed_at,
+      leaseOwner: input.snapshot.run?.leaseOwner,
+      leaseExpiresAt: input.snapshot.run?.leaseExpiresAt,
+      completedAt: input.snapshot.run?.completedAt,
       expectedLeaseOwner: input.command.leaseOwner,
       ...(input.command.leaseFenceAt === undefined
         ? {}

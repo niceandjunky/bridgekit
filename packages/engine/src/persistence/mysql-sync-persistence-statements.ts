@@ -7,6 +7,13 @@ import {
 const mysqlSyncSql: Partial<
   Record<RemoteSyncPersistenceStatement, string>
 > = {
+  registerSyncScheduleStorage: `
+    INSERT INTO sync_schedules (
+      process_name, source_system, event_type, bootstrap_policy, recurrence,
+      time_zone, enabled, next_due_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON DUPLICATE KEY UPDATE process_name = process_name
+  `,
   upsertBootstrapActivationAction: `
         INSERT INTO actions (
           id, transaction_id, action_index, target_system,
@@ -199,6 +206,18 @@ const mysqlSyncSql: Partial<
     UPDATE sync_runs
     SET phase = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ? AND lease_owner = ? AND completed_at IS NULL
+      AND (? IS NULL OR lease_expires_at > ?)
+  `,
+  releaseSyncOccurrenceStorage: `
+    UPDATE sync_runs
+    SET phase = 'PENDING_POLL',
+        error_message = ?,
+        lease_owner = NULL,
+        lease_expires_at = NULL,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+      AND completed_at IS NULL
+      AND lease_owner = ?
       AND (? IS NULL OR lease_expires_at > ?)
   `,
   selectPollingRuns: `

@@ -63,11 +63,18 @@ export type SyncStorageMaybePromise<Result> = Result | Promise<Result>;
 
 export interface SyncScheduleStorageSnapshot {
   readonly processName: string;
+  readonly sourceSystem: string;
+  readonly eventType: string;
+  readonly bootstrapPolicy: 'none' | 'required-once';
   readonly recurrence: Readonly<Record<string, unknown>>;
   readonly timeZone: string;
   readonly enabled: boolean;
   readonly nextDueAt: string;
+  readonly lastOccurrenceAt: string | null;
   readonly activeRunId: string | null;
+  readonly bootstrapWasEnabled: boolean | null;
+  readonly leaseOwner: string | null;
+  readonly leaseExpiresAt: string | null;
   readonly revision: number;
 }
 
@@ -79,19 +86,117 @@ export interface UpdateSyncScheduleStorageEffect {
   readonly expectedRevision: number;
 }
 
+export interface RegisterSyncScheduleStorageEffect {
+  readonly processName: string;
+  readonly sourceSystem: string;
+  readonly eventType: string;
+  readonly bootstrapPolicy: 'none' | 'required-once';
+  readonly recurrence: Readonly<Record<string, unknown>>;
+  readonly timeZone: string;
+  readonly enabled: boolean;
+  readonly nextDueAt: string;
+}
+
+export interface ApplySyncScheduleBootstrapGateStorageEffect {
+  readonly processName: string;
+  readonly required: boolean;
+}
+
+export interface ApplySyncScheduleIntentStorageEffect {
+  readonly processName: string;
+  readonly bootstrapWasEnabled: boolean | null;
+  readonly enabled: boolean;
+  readonly revisionIncrement: 0 | 1;
+  readonly nextDueAt?: string;
+}
+
+export interface AttachSyncScheduleOccurrenceStorageEffect {
+  readonly processName: string;
+  readonly scheduledOccurrenceAt: string;
+  readonly syncRunId: string;
+  readonly leaseOwner: string | null;
+  readonly leaseExpiresAt: string | null;
+  readonly nextDueAt?: string;
+}
+
+export interface PreserveSyncScheduleOccurrenceStorageEffect {
+  readonly processName: string;
+  readonly nextDueAt: string;
+}
+
+export interface UpdateSyncScheduleLeaseStorageEffect {
+  readonly processName: string;
+  readonly syncRunId: string;
+  readonly leaseOwner: string;
+  readonly leaseExpiresAt: string;
+}
+
+export interface ReleaseSyncScheduleLeaseStorageEffect {
+  readonly processName: string;
+  readonly syncRunId: string;
+  readonly leaseOwner: string;
+}
+
 export interface SyncOccurrenceStorageSnapshot {
   readonly syncRunId: string;
+  readonly processName: string;
+  readonly scheduledOccurrenceAt: string;
+  readonly triggerId: string;
   readonly phase: string;
+  readonly attempts: number;
   readonly leaseOwner: string | null;
   readonly leaseExpiresAt: string | null;
   readonly completedAt: string | null;
+  readonly errorMessage: string | null;
+}
+
+export interface CreateSyncOccurrenceStorageEffect {
+  readonly syncRunId: string;
+  readonly triggerId: string;
+  readonly processName: string;
+  readonly scheduledOccurrenceAt: string;
+  readonly sourceSystem: string;
+  readonly eventType: string;
+  readonly sourceId: string;
+  readonly rawPayload: Readonly<Record<string, unknown>>;
+  readonly idempotencyKey: string;
+  readonly leaseOwner: string | null;
+  readonly leaseExpiresAt: string | null;
 }
 
 export interface ClaimSyncOccurrenceStorageEffect {
   readonly syncRunId: string;
   readonly leaseOwner: string;
-  readonly leaseFenceAt: string | null;
-  readonly phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+  readonly leaseExpiresAt: string;
+  readonly now: string;
+}
+
+export interface RenewSyncOccurrenceStorageEffect {
+  readonly syncRunId: string;
+  readonly leaseOwner: string;
+  readonly leaseExpiresAt: string;
+  readonly now: string;
+}
+
+export interface ReleaseSyncOccurrenceStorageEffect {
+  readonly syncRunId: string;
+  readonly leaseOwner: string;
+  readonly now?: string;
+  readonly errorMessage: string;
+}
+
+export interface FinalizeSyncOccurrenceStorageEffect {
+  readonly syncRunId: string;
+  readonly phase: 'COMPLETE' | 'PARTIAL';
+}
+
+export interface SyncOccurrenceFinalizationStorageSnapshot {
+  readonly syncRunId: string;
+  readonly processName: string;
+  readonly leaseOwner: string | null;
+  readonly completedAt: string | null;
+  readonly hasPendingManualReview: boolean;
+  readonly hasIncompleteAction: boolean;
 }
 
 export interface SyncPollingStorageSnapshot {
@@ -151,24 +256,92 @@ export interface CompleteSyncTarMaterializationStorageEffect {
 }
 
 export interface SyncStorageScheduleCapabilities {
+  register(
+    effect: RegisterSyncScheduleStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
   load(input: {
     readonly processName: string;
   }): SyncStorageMaybePromise<
     SyncStorageSnapshot<SyncScheduleStorageSnapshot>
   >;
+  lock(input: {
+    readonly processName: string;
+  }): SyncStorageMaybePromise<void>;
+  applyBootstrapGate(
+    effect: ApplySyncScheduleBootstrapGateStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  applyIntent(
+    effect: ApplySyncScheduleIntentStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
   updateRecurrence(
     effect: UpdateSyncScheduleStorageEffect,
   ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  attachOccurrence(
+    effect: AttachSyncScheduleOccurrenceStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  preserveOccurrence(
+    effect: PreserveSyncScheduleOccurrenceStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  claimLease(
+    effect: UpdateSyncScheduleLeaseStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  renewLease(
+    effect: UpdateSyncScheduleLeaseStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  releaseLease(
+    effect: ReleaseSyncScheduleLeaseStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  completeOccurrence(effect: {
+    readonly processName: string;
+    readonly syncRunId: string;
+  }): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
 }
 
 export interface SyncStorageOccurrenceCapabilities {
+  lock(input: {
+    readonly syncRunId: string;
+  }): SyncStorageMaybePromise<void>;
   load(input: {
     readonly syncRunId: string;
   }): SyncStorageMaybePromise<
     SyncStorageSnapshot<SyncOccurrenceStorageSnapshot>
   >;
-  claimPhase(
+  loadForOccurrence(input: {
+    readonly processName: string;
+    readonly scheduledOccurrenceAt: string;
+  }): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncOccurrenceStorageSnapshot>
+  >;
+  loadFinalization(input: {
+    readonly triggerId: string;
+  }): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncOccurrenceFinalizationStorageSnapshot>
+  >;
+  create(
+    effect: CreateSyncOccurrenceStorageEffect,
+  ): SyncStorageMaybePromise<SyncOccurrenceStorageSnapshot>;
+  claim(
     effect: ClaimSyncOccurrenceStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  renewLease(
+    effect: RenewSyncOccurrenceStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  release(
+    effect: ReleaseSyncOccurrenceStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  claimPhase(
+    effect: {
+      readonly syncRunId: string;
+      readonly leaseOwner: string;
+      readonly leaseFenceAt: string | null;
+      readonly phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+    },
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  finalize(
+    effect: FinalizeSyncOccurrenceStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  updateFinalPhase(
+    effect: FinalizeSyncOccurrenceStorageEffect,
   ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
 }
 
@@ -250,6 +423,12 @@ export function getSelectedSyncStorageCapabilities(
   return capabilities;
 }
 
+export function hasSelectedSyncStorageCapabilities(
+  adapter: object,
+): boolean {
+  return selectedCapabilities.has(adapter);
+}
+
 export function syncStorageSnapshot<Snapshot>(
   value: Snapshot | null | undefined,
 ): SyncStorageSnapshot<Snapshot> {
@@ -323,7 +502,8 @@ export function runSyncStorageOperation<Result>(input: {
   try {
     const result = input.execute(input.operation);
     if (!isPromiseLike(result)) return result;
-    return Promise.resolve(result).catch((error: unknown) =>
+    return Promise.resolve<Result>(result).catch<SyncStorageMutationOutcome>(
+      (error: unknown) =>
       storageFailure(
         input.operation,
         error,
@@ -334,7 +514,7 @@ export function runSyncStorageOperation<Result>(input: {
       input.operation,
       error,
       input.conflictOnKnownDuplicate === true,
-    );
+    ) as never;
   }
 }
 

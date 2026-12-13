@@ -43,6 +43,15 @@ export type EngineSyncOccurrenceRecoveryPlan =
       };
     };
 
+export function planEngineSyncOccurrenceFinalization(input: {
+  readonly hasPendingManualReview: boolean;
+  readonly hasIncompleteAction: boolean;
+}): 'COMPLETE' | 'PARTIAL' {
+  return input.hasPendingManualReview || input.hasIncompleteAction
+    ? 'PARTIAL'
+    : 'COMPLETE';
+}
+
 export function planEngineSyncOccurrenceRecovery(input: {
   readonly existingRunId: string | undefined;
   readonly completedAt: string | null | undefined;
