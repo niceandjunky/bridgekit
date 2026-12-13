@@ -70,6 +70,19 @@ export {
   openReadOnlySyncBootstrapInspection,
   openSyncPersistence,
 } from './app-persistence.js';
+export {
+  createAppPersistenceFacade,
+} from './app-persistence-facade.js';
+export type {
+  AppPersistenceFacade,
+  ArchiveAppMappingByExternalIdCommand,
+  ArchiveAppMappingCommand,
+  PersistDeliveryStateCommand,
+  RecordDeliveredProjectionCommand,
+  ReplaceAppMappingCommand,
+  ResolveCanonicalIdentityCommand,
+  ResolveTargetMappingCommand,
+} from './app-persistence-facade.js';
 export type {
   AppPersistence,
   AppPersistenceOptions,
