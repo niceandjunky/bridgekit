@@ -971,6 +971,62 @@ describe('Sync Bootstrap activation persistence', () => {
     });
   });
 
+  it('preserves successful delivery when an activation Action is superseded',
+    async () => {
+      const database = initializeDatabase(
+        ':memory:',
+        undefined,
+        undefined,
+        {
+          bootstrapActivation: {
+            processName: 'orders-to-fulfillment',
+            contribute: () => ({
+              sourceSystem: 'orders',
+              eventType: 'orders-bootstrap-activated',
+              sourceId: 'superseded-work',
+              payload: { bootstrapRunId: 'bootstrap-run-3' },
+              actions: [{
+                actionIndex: 0,
+                targetSystem: 'fulfillment',
+                transformedPayload: { orderId: 'order-1' },
+                operation: 'orders.create',
+              }],
+            }),
+          },
+        },
+      );
+      databases.push(database);
+      arrangeActivationPlan(database);
+      const inspection = database.sync.inspectBootstrap({
+        processName: 'orders-to-fulfillment',
+      });
+
+      await executeBootstrapOperatorCommand(database.sync, {
+        kind: 'ACTIVATE',
+        processName: 'orders-to-fulfillment',
+        bootstrapRunId: 'bootstrap-run-3',
+        expectedRevision: inspection.revision,
+        expectedSourcePollingRunId: 'poll-source-3',
+        expectedTargetPollingRunId: 'poll-target-3',
+        reviewer: 'operator@example.test',
+        reason: 'approve superseded activation',
+        maximumSnapshotAgeMs: 60_000,
+        now: new Date(),
+      });
+      database.prepare(`
+        UPDATE actions SET status = 'SUPERSEDED'
+        WHERE transaction_id = 'bootstrap-run-3'
+      `).run();
+
+      database.sync.updateDeliveryStatus('bootstrap-run-3');
+
+      expect(database.sync.inspectBootstrap({
+        processName: 'orders-to-fulfillment',
+      })).toMatchObject({
+        deliveryStatus: 'SUCCESS',
+      });
+    });
+
   it('persists failure when TAR persistence rejects the Action set', async () => {
     const database = initializeDatabase(
       ':memory:',

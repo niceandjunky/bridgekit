@@ -43,11 +43,12 @@ import {
   registerAsyncEngineRetention,
 } from './engine-retention.js';
 import {
-  createRemoteAppPersistenceIdentityEffects,
-  createRemoteSyncStorageCapabilities,
   createRemoteSyncPersistenceDatabase,
   selectRemoteAppPersistenceExecution,
 } from './remote-app-persistence-execution.js';
+import {
+  createRemoteAppPersistenceIdentityEffects,
+} from './remote-sync-storage.js';
 import type {
   RemoteAppPersistenceDialect,
   RemoteAppPersistenceExecution,
@@ -57,9 +58,6 @@ import {
   createRemoteSyncPersistence,
   type RemoteSyncPersistenceModule,
 } from './remote-sync-persistence.js';
-import {
-  remoteSyncStatements,
-} from './remote-sync-persistence-statements.js';
 import {
   registerSelectedSyncStorageCapabilities,
 } from './sync-storage-capabilities.js';
@@ -266,12 +264,7 @@ abstract class RemotePersistenceOperations {
   }
 
   public getSyncObservability(): Promise<SyncObservability> {
-    return readRemoteSyncObservability(
-      createRemoteSyncPersistenceDatabase(
-        this.execution,
-        this.executionHost,
-      ),
-    );
+    return this.execution.loadSyncObservability(this.executionHost);
   }
 }
 
@@ -323,10 +316,7 @@ implements AsyncAppPersistence {
     );
     registerSelectedSyncStorageCapabilities(
       this,
-      createRemoteSyncStorageCapabilities(
-        this.execution,
-        this.executionHost,
-      ),
+      this.execution.syncStorage(this.executionHost),
     );
   }
 
@@ -472,10 +462,7 @@ implements AsyncAppPersistenceTransaction {
     );
     registerSelectedSyncStorageCapabilities(
       this,
-      createRemoteSyncStorageCapabilities(
-        this.execution,
-        this.executionHost,
-      ),
+      this.execution.syncStorage(this.executionHost),
     );
   }
 
@@ -763,94 +750,6 @@ async function tarOperation<Result>(
       `Failed to ${action}: ${errorMessage(error)}`,
     );
   }
-}
-
-async function readRemoteSyncObservability(
-  database: AsyncEntityPersistenceDatabase,
-): Promise<SyncObservability> {
-  const schedules = (await database.execute<{
-    process_name: string;
-    enabled: number | boolean;
-    next_due_at: string;
-    active_run_id: string | null;
-    lease_owner: string | null;
-    lease_expires_at: string | null;
-  }>(remoteSyncStatements.selectSyncSchedules)).rows;
-  const runs = (await database.execute<{
-    id: string;
-    process_name: string;
-    phase: string;
-    attempts: number;
-    lease_owner: string | null;
-    lease_expires_at: string | null;
-    updated_at: string;
-  }>(remoteSyncStatements.selectSyncRuns)).rows;
-  const snapshot = (await database.execute<{
-    success: number;
-    incomplete: number;
-    records: number;
-  }>(remoteSyncStatements.selectPollingRuns)).rows[0] ??
-    { success: 0, incomplete: 0, records: 0 };
-  const actionRows = (await database.execute<{
-    status: string;
-    count: number;
-  }>(remoteSyncStatements.selectActions)).rows;
-  const retry = (await database.execute<{ count: number }>(
-    remoteSyncStatements.selectResults,
-  )).rows[0]?.count ?? 0;
-  const ambiguous = (await database.execute<{ count: number }>(
-    remoteSyncStatements.selectActionDeliveryAttemptsByAttemptNumber,
-  )).rows[0]?.count ?? 0;
-  const review = (await database.execute<{
-    id: string;
-    sync_run_id: string;
-    source: 'NORMAL_SYNC' | 'BOOTSTRAP';
-    reason: string;
-    created_at: string;
-  }>(remoteSyncStatements.selectSyncLogs)).rows[0];
-  const actionCounts = Object.fromEntries(
-    actionRows.map(({ status, count }) => [status, Number(count)]),
-  );
-  return {
-    schedules: schedules.map((row) => ({
-      processName: row.process_name,
-      enabled: row.enabled === true || row.enabled === 1,
-      nextDueAt: row.next_due_at,
-      activeRunId: row.active_run_id,
-      leaseOwner: row.lease_owner,
-      leaseExpiresAt: row.lease_expires_at,
-    })),
-    activeRuns: runs.map((row) => ({
-      id: row.id,
-      processName: row.process_name,
-      phase: row.phase,
-      attempts: row.attempts,
-      leaseOwner: row.lease_owner,
-      leaseExpiresAt: row.lease_expires_at,
-      updatedAt: row.updated_at,
-    })),
-    snapshots: {
-      success: Number(snapshot.success),
-      incomplete: Number(snapshot.incomplete),
-      records: Number(snapshot.records),
-    },
-    actions: {
-      pending: actionCounts.PENDING ?? 0,
-      processing: actionCounts.PROCESSING ?? 0,
-      success: actionCounts.SUCCESS ?? 0,
-      failed: actionCounts.FAILED ?? 0,
-      retryPending: Number(retry),
-      ambiguous: Number(ambiguous),
-      superseded: actionCounts.SUPERSEDED ?? 0,
-    },
-    oldestReviewCase: review === undefined ? null : {
-      id: review.id,
-      syncRunId: review.sync_run_id,
-      source: review.source,
-      reason: review.reason,
-      createdAt: review.created_at,
-    },
-  };
 }
 
 function errorMessage(error: unknown): string {

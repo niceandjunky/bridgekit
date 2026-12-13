@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
-  resolveRemoteSyncStatement,
-  type RemoteSyncPersistenceStatement,
-} from './remote-sync-persistence-statements.js';
+  postgresSyncStorageSql,
+} from './postgres-sync-storage-queries.js';
 
-const mysqlSyncSql: Partial<
-  Record<RemoteSyncPersistenceStatement, string>
-> = {
+const mysqlSyncStorageQueries: Record<string, string> = {
   registerSyncScheduleStorage: `
     INSERT INTO sync_schedules (
       process_name, source_system, event_type, bootstrap_policy, recurrence,
@@ -14,22 +11,7 @@ const mysqlSyncSql: Partial<
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON DUPLICATE KEY UPDATE process_name = process_name
   `,
-  upsertBootstrapActivationAction: `
-        INSERT INTO actions (
-          id, transaction_id, action_index, target_system,
-          transformed_payload, status, idempotency_key, operation,
-          target_id, mapping_intent, dependency_action_indexes
-        ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE
-          target_system = VALUES(target_system),
-          transformed_payload = VALUES(transformed_payload),
-          status = VALUES(status),
-          idempotency_key = VALUES(idempotency_key),
-          operation = VALUES(operation), target_id = VALUES(target_id),
-          mapping_intent = VALUES(mapping_intent),
-          dependency_action_indexes = VALUES(dependency_action_indexes)
-      `,
-  upsertSyncAction: `
+    upsertSyncAction: `
           INSERT INTO actions (
             id, transaction_id, action_index, target_system,
             transformed_payload, status, idempotency_key, operation,
@@ -54,25 +36,7 @@ const mysqlSyncSql: Partial<
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
           ON DUPLICATE KEY UPDATE entity_id = entity_id
         `,
-  insertDesiredProjectionsOnConflict: `
-      INSERT INTO desired_projections (
-        entity_id, internal_id, source_system_id, source_external_id,
-        target_system_id, projection, source_present, polling_run_id,
-        delivered_projection, delivered_at, source_version_kind,
-        source_version, desire_generation
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE source_external_id = VALUES(source_external_id),
-        projection = VALUES(projection),
-        delivered_projection = VALUES(delivered_projection),
-        delivered_at = VALUES(delivered_at),
-        source_present = VALUES(source_present),
-        polling_run_id = VALUES(polling_run_id),
-        source_version_kind = VALUES(source_version_kind),
-        source_version = VALUES(source_version),
-        desire_generation = VALUES(desire_generation),
-        updated_at = CURRENT_TIMESTAMP
-    `,
-  insertEntitiesOnConflict: `
+    insertEntitiesOnConflict: `
       INSERT INTO entities (id, name, zod_schema)
       VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE id = id
     `,
@@ -88,36 +52,13 @@ const mysqlSyncSql: Partial<
           END,
           updated_at = CURRENT_TIMESTAMP
       `,
-  upsertMappedIdentity: `
-      INSERT INTO mappings (
-        id, entity_id, system_id, internal_id, external_id, state
-      ) VALUES (?, ?, ?, ?, ?, 'MAPPED')
-      ON DUPLICATE KEY UPDATE state = 'MAPPED',
-        updated_at = CURRENT_TIMESTAMP,
-        archived_at = NULL
-    `,
-  insertPollingRunsOnConflict: `
+    insertPollingRunsOnConflict: `
       INSERT INTO polling_runs (
         id, system_id, entity_id, record_count, status
       ) VALUES (?, ?, ?, 0, 'RUNNING')
       ON DUPLICATE KEY UPDATE id = id
     `,
-  completeReconciliationRun: `
-        INSERT INTO reconciliation_runs (
-          id, source_system_id, target_system_id, entity_id,
-          matched_count, unmapped_count, pending_manual_review_count,
-          status, policy_satisfied, completed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-        ON DUPLICATE KEY UPDATE
-          matched_count = VALUES(matched_count),
-          unmapped_count = VALUES(unmapped_count),
-          pending_manual_review_count =
-            VALUES(pending_manual_review_count),
-          status = VALUES(status),
-          policy_satisfied = VALUES(policy_satisfied),
-          completed_at = VALUES(completed_at)
-      `,
-  failIncompleteReconciliationRun: `
+    failIncompleteReconciliationRun: `
         INSERT INTO reconciliation_runs (
           id, source_system_id, target_system_id, entity_id,
           status, completed_at, policy_satisfied, status_message
@@ -197,12 +138,7 @@ const mysqlSyncSql: Partial<
         ) VALUES (?, ?, ?, ?, ?)
         ON DUPLICATE KEY UPDATE raw_payload = VALUES(raw_payload)
       `,
-  selectCanonicalIdentity: `SELECT internal_id, system_id, external_id, state
-       FROM mappings
-       WHERE entity_id = ?
-         AND external_id = ?
-       `,
-  updateSyncRunsSetPhaseByIdAndLeaseOwner: `
+    updateSyncRunsSetPhaseByIdAndLeaseOwner: `
     UPDATE sync_runs
     SET phase = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ? AND lease_owner = ? AND completed_at IS NULL
@@ -254,10 +190,10 @@ const mysqlSyncSql: Partial<
   `,
 };
 
-export function resolveMysqlRemoteSyncStatement(
-  operation: RemoteSyncPersistenceStatement,
+export function mysqlSyncStorageSql(
+  operation: string,
   parameters: readonly unknown[],
 ): string {
-  return mysqlSyncSql[operation] ??
-    resolveRemoteSyncStatement(operation, parameters);
+  return mysqlSyncStorageQueries[operation] ??
+    postgresSyncStorageSql(operation, parameters);
 }

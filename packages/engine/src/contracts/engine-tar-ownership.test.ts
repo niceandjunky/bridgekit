@@ -319,7 +319,7 @@ describe('Engine remaining persistence ownership', () => {
       ],
     );
     assertFunctionCalls(
-      'src/persistence/remote-app-persistence-execution.ts',
+      'src/persistence/remote-sync-storage.ts',
       [
         ['archiveSupersededMappings', [
           'selectEngineSupersededMappingIds',

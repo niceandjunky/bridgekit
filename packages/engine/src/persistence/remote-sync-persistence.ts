@@ -61,7 +61,6 @@ import { nextOccurrence } from '../sync/schedule.js';
 import {
   bootstrapProposalRecordKey,
 } from '../sync/bootstrap-proposal-acceptance.js';
-import { normalizeRemoteTimestamp } from './remote-values.js';
 import {
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncOccurrenceTransition,
@@ -109,6 +108,8 @@ import {
   getSelectedSyncStorageCapabilities,
   SyncStorageOperationError,
   type SyncScheduleStorageSnapshot,
+  type SyncStorageSnapshot,
+  type SyncTarMaterializationStorageSnapshot,
 } from './sync-storage-capabilities.js';
 import type {
   AsyncPersistenceModule,
@@ -123,15 +124,8 @@ import {
 import type {
   RemoteSyncPersistenceDatabase,
 } from './remote-app-persistence-execution-contract.js';
-import {
-  remoteSyncStatements,
-  type RemoteSyncPersistenceReadStatement,
-  type RemoteSyncPersistenceWriteStatement,
-} from './remote-sync-persistence-statements.js';
 
 type SyncDatabase = RemoteSyncPersistenceDatabase;
-
-type Row = Record<string, unknown>;
 
 export interface RemoteSyncPersistenceOptions {
   readonly entityPersistence?: AsyncEntityPersistenceContribution;
@@ -597,14 +591,30 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     transactionId: string,
   ): Promise<SyncProcessContributionEvidence> {
-    const row = await requireOne<{ raw_payload: string }>(
-      database,
-      remoteSyncStatements.selectSyncProcessPayload,
-      [transactionId],
-      `Sync Process occurrence ${transactionId} was not found`,
-      'CORRUPT_STATE',
-    );
-    const payload = parseJsonObject(row.raw_payload, 'Sync Process payload');
+    let stored: SyncStorageSnapshot<SyncTarMaterializationStorageSnapshot>;
+    try {
+      stored = await getSelectedSyncStorageCapabilities(database)
+        .syncTarMaterialization.load({ transactionId });
+    } catch (error) {
+      if (
+        error instanceof SyncStorageOperationError &&
+        error.cause instanceof SyntaxError
+      ) {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Process occurrence ${transactionId} has malformed payload`,
+          { cause: error.cause },
+        );
+      }
+      throw error;
+    }
+    if (stored.kind === 'MISSING') {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Sync Process occurrence ${transactionId} was not found`,
+      );
+    }
+    const payload = stored.value.rawPayload;
     const parsed = z.object({
       processName: z.string(),
       syncRunId: z.string(),
@@ -751,13 +761,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   }
 
   public async countExclusiveMappingViolations(entityId: string): Promise<number> {
-    const row = await requireOne<{ count: number | string }>(
-      this.#database,
-      remoteSyncStatements.selectMappingsByEntityId,
-      [entityId],
-      `Unable to count mapping violations for ${entityId}`,
-    );
-    return Number(row.count);
+    return getSelectedSyncStorageCapabilities(this.#database)
+      .identityDesiredState.countExclusiveMappingViolations({ entityId });
   }
 
   public async hasOtherMappedExternalRecord(
@@ -765,139 +770,68 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     log: PersistedSyncLog,
     internalId: string,
   ): Promise<boolean> {
-    return (await selectOne(
-      this.#database,
-      remoteSyncStatements.selectOtherMappedExternalRecord,
-      [entityId, log.system_id, internalId, log.external_id],
-    )) !== undefined;
+    return getSelectedSyncStorageCapabilities(this.#database)
+      .identityDesiredState.hasOtherMappedExternalRecord({
+        entityId,
+        log,
+        internalId,
+      });
   }
 
   public async hasActiveSyncMapping(
     entityId: string,
     internalId: string,
   ): Promise<boolean> {
-    return (await selectOne(
-      this.#database,
-      remoteSyncStatements.selectActiveIdentityMapping,
-      [entityId, internalId],
-    )) !== undefined;
+    return getSelectedSyncStorageCapabilities(this.#database)
+      .identityDesiredState.hasActiveMapping({ entityId, internalId });
   }
 
   public async isActionEligibleForDelivery(actionId: string): Promise<boolean> {
-    const action = await selectOne<{
-      desire_entity_id: string | null;
-      desire_source_system_id: string | null;
-      desire_source_external_id: string | null;
-      desire_target_system_id: string | null;
-      desire_generation: number | null;
-      status: string;
-      delivery_phase: string;
-    }>(
-      this.#database,
-      remoteSyncStatements.selectActionsById,
-      [actionId],
-    );
-    if (action === undefined) return false;
-    if (
-      action.desire_entity_id === null ||
-      action.desire_source_system_id === null ||
-      action.desire_source_external_id === null ||
-      action.desire_target_system_id === null ||
-      action.desire_generation === null
-    ) return true;
-    const current = await selectOne<{ generation: number }>(
-      this.#database,
-      remoteSyncStatements.selectDesireObservationsByEntityIdAndSourceSystemId,
-      [
-        action.desire_entity_id,
-        action.desire_source_system_id,
-        action.desire_source_external_id,
-        action.desire_target_system_id,
-      ],
-    );
-    if (
-      current !== undefined &&
-      current.generation !== action.desire_generation
-    ) {
-      if (
-        action.status === 'PROCESSING' ||
-        action.delivery_phase === 'MAPPING_PERSISTENCE'
-      ) return true;
-      const latest = await selectOne<{ ambiguous: number | boolean }>(
-        this.#database,
-        remoteSyncStatements.selectActionDeliveryAttemptsByActionId,
-        [actionId],
-      );
-      return booleanValue(latest?.ambiguous);
-    }
-    return (await selectOne(
-      this.#database,
-      remoteSyncStatements.selectActionsByDesireEntityIdAndDesireSourceSystemId,
-      [
-        action.desire_entity_id,
-        action.desire_source_system_id,
-        action.desire_source_external_id,
-        action.desire_target_system_id,
-        action.desire_generation,
-      ],
-    )) === undefined;
+    return getSelectedSyncStorageCapabilities(this.#database)
+      .syncTarMaterialization.isActionEligibleForDelivery({ actionId });
   }
 
   public async updateDeliveryStatus(transactionId: string): Promise<void> {
     await this.transaction(async (database) => {
-      await selectAll(
-        database,
-        remoteSyncStatements.selectActionsByTransactionIdForUpdate,
-        [transactionId],
-      );
-      const result = await selectOne<{
-        total: number | string;
-        success: number | string;
-        failed: number | string;
-      }>(
-        database,
-        remoteSyncStatements.selectActionsByTransactionId,
-        [transactionId],
-      );
-      if (result !== undefined && Number(result.total) > 0) {
-        const allSuccess = Number(result.success) === Number(result.total);
-        const anyFailed = Number(result.failed) > 0;
+      const storage = getSelectedSyncStorageCapabilities(database);
+      const delivery = await storage.syncTarMaterialization.loadDelivery({
+        transactionId,
+      });
+      if (delivery.actionCount > 0) {
+        const allSuccess =
+          delivery.successCount === delivery.actionCount;
+        const anyFailed = delivery.failedCount > 0;
         const status = allSuccess
           ? 'SUCCESS'
           : anyFailed
             ? 'FAILED'
             : 'PENDING';
-        await getSelectedSyncStorageCapabilities(database)
-          .bootstrap.updateDeliveryStatus({
-            bootstrapRunId: transactionId,
-            status,
-          });
+        await storage.bootstrap.updateDeliveryStatus({
+          bootstrapRunId: transactionId,
+          status,
+        });
       }
-      const trigger = await selectOne<{
-        trigger_status: string;
-        action_count: number | string;
-        pending: number | string;
-      }>(
-        database,
-        remoteSyncStatements.selectTriggerDeliverySummary,
-        [transactionId],
-      );
-      if (trigger !== undefined && Number(trigger.pending ?? 0) === 0) {
-        await execute(database, remoteSyncStatements.updateTriggerStatusFromActionResult, [trigger.trigger_status, transactionId]);
+      if (
+        delivery.triggerStatus !== undefined &&
+        delivery.pendingCount === 0
+      ) {
+        await storage.syncTarMaterialization.updateTriggerDeliveryStatus({
+          transactionId,
+          status: delivery.triggerStatus,
+        });
       }
       const occurrence =
-        await getSelectedSyncStorageCapabilities(database)
-          .syncOccurrence.loadFinalization({ triggerId: transactionId });
+        await storage.syncOccurrence.loadFinalization({
+          triggerId: transactionId,
+        });
       if (occurrence.kind === 'FOUND') {
-        await getSelectedSyncStorageCapabilities(database)
-          .syncOccurrence.updateFinalPhase({
-            syncRunId: occurrence.value.syncRunId,
-            phase: planEngineSyncOccurrenceFinalization({
-              hasPendingManualReview:
-                occurrence.value.hasPendingManualReview,
-              hasIncompleteAction: occurrence.value.hasIncompleteAction,
-            }),
-          });
+        await storage.syncOccurrence.updateFinalPhase({
+          syncRunId: occurrence.value.syncRunId,
+          phase: planEngineSyncOccurrenceFinalization({
+            hasPendingManualReview: occurrence.value.hasPendingManualReview,
+            hasIncompleteAction: occurrence.value.hasIncompleteAction,
+          }),
+        });
       }
     });
   }
@@ -1722,7 +1656,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
               loaded.value.status !== 'SUCCESS' ||
               loaded.value.completedAt === null
             ? null
-            : timestamp(loaded.value.completedAt);
+            : loaded.value.completedAt;
         }));
       },
       activationPlan: () =>
@@ -2649,64 +2583,6 @@ function contributionKey(
   return `${kind}:${name}`;
 }
 
-function execute(
-  database: SyncDatabase,
-  operation: RemoteSyncPersistenceWriteStatement,
-  parameters: readonly unknown[] = [],
-): Promise<{ rows: Row[]; affectedRows: number }> {
-  return database.write === undefined
-    ? database.execute(operation, parameters)
-    : database.write(operation, parameters);
-}
-
-async function selectOne<RowType extends object>(
-  database: SyncDatabase,
-  operation: RemoteSyncPersistenceReadStatement,
-  parameters: readonly unknown[] = [],
-): Promise<RowType | undefined> {
-  const result = await read(database, operation, parameters);
-  return result.rows[0] as
-    | RowType
-    | undefined;
-}
-
-async function selectAll<RowType extends object>(
-  database: SyncDatabase,
-  operation: RemoteSyncPersistenceReadStatement,
-  parameters: readonly unknown[] = [],
-): Promise<RowType[]> {
-  const result = await read(database, operation, parameters);
-  return result.rows as
-    RowType[];
-}
-
-function read<RowType extends Row>(
-  database: SyncDatabase,
-  operation: RemoteSyncPersistenceReadStatement,
-  parameters: readonly unknown[],
-): Promise<{ rows: RowType[]; affectedRows: number }> {
-  return database.read === undefined
-    ? database.execute<RowType>(operation, parameters)
-    : database.read<RowType>(operation, parameters);
-}
-
-async function requireOne<RowType extends object>(
-  database: SyncDatabase,
-  operation: RemoteSyncPersistenceReadStatement,
-  parameters: readonly unknown[],
-  message: string,
-  code: 'CORRUPT_STATE' | 'INVALID_PHASE' = 'INVALID_PHASE',
-): Promise<RowType> {
-  const row = await selectOne<RowType>(database, operation, parameters);
-  if (row === undefined) {
-    if (code === 'CORRUPT_STATE') {
-      throw new SyncPersistenceCommandError(code, message);
-    }
-    throw new Error(message);
-  }
-  return row;
-}
-
 function genericResult(
   kind: SyncPersistenceOccurrenceResult['kind'],
   occurrenceType: SyncPersistenceOccurrenceResult['occurrenceType'],
@@ -2922,10 +2798,6 @@ function parseJsonObject(
   return parsed as Record<string, unknown>;
 }
 
-function booleanValue(value: unknown): boolean {
-  return value === true || value === 1 || value === '1';
-}
-
 function assertTimeZone(timeZone: string): void {
   try {
     new Intl.DateTimeFormat('en-US', { timeZone }).format(new Date());
@@ -2934,9 +2806,6 @@ function assertTimeZone(timeZone: string): void {
   }
 }
 
-function timestamp(value: string | Date): string {
-  return normalizeRemoteTimestamp(value);
-}
 
 function errorMessage(error: unknown): string {
   if (error instanceof SyncStorageOperationError) {

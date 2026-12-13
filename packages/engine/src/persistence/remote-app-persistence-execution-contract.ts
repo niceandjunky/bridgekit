@@ -11,9 +11,9 @@ import type {
   PendingAction,
   PendingTrigger,
   StoredResult,
+  SyncObservability,
 } from './app-persistence-contract.js';
 import type {
-  AsyncEngineIdentityState,
   AsyncEngineMappingPersistenceEffects,
   EngineCanonicalIdentityCandidate,
   EngineDesiredProjectionState,
@@ -28,10 +28,7 @@ import type {
 import type {
   AsyncEngineRetentionPersistenceEffects,
 } from './engine-retention.js';
-import type {
-  RemoteSyncPersistenceReadStatement,
-  RemoteSyncPersistenceWriteStatement,
-} from './remote-sync-persistence-statements.js';
+import type { SyncStorageCapabilities } from './sync-storage-capabilities.js';
 
 export type RemoteAppPersistenceDialect = 'postgres' | 'mysql' | 'mariadb';
 
@@ -59,18 +56,7 @@ export type RemoteSyncTransactionCheckpoint<Result> =
   | { readonly kind: 'COMPLETED'; readonly value: Result }
   | { readonly kind: 'ROLLED_BACK'; readonly error: unknown };
 
-export interface RemoteSyncPersistenceDatabase
-  extends AsyncEntityPersistenceDatabase {
-  readonly identity: AsyncEngineIdentityState;
-  readonly syncLifecycle: RemoteSyncPersistenceLifecycleEffects;
-  read?<Row extends Record<string, unknown> = Record<string, unknown>>(
-    operation: RemoteSyncPersistenceReadStatement,
-    parameters?: readonly unknown[],
-  ): Promise<{ rows: Row[]; affectedRows: number }>;
-  write?<Row extends Record<string, unknown> = Record<string, unknown>>(
-    operation: RemoteSyncPersistenceWriteStatement,
-    parameters?: readonly unknown[],
-  ): Promise<{ rows: Row[]; affectedRows: number }>;
+export interface RemoteSyncPersistenceDatabase {
   transaction<Result>(
     operation: (
       database: RemoteSyncPersistenceDatabase,
@@ -202,54 +188,6 @@ export interface RemoteAppPersistenceIdentityPersistenceEffects {
   ): Promise<void>;
 }
 
-export interface RemoteAppPersistenceSyncStatementEffects {
-  read<Row extends Record<string, unknown> = Record<string, unknown>>(
-    host: RemoteAppPersistenceExecutionHost,
-    operation: RemoteSyncPersistenceReadStatement,
-    parameters?: readonly unknown[],
-  ): Promise<{ rows: Row[]; affectedRows: number }>;
-  write<Row extends Record<string, unknown> = Record<string, unknown>>(
-    host: RemoteAppPersistenceExecutionHost,
-    operation: RemoteSyncPersistenceWriteStatement,
-    parameters?: readonly unknown[],
-  ): Promise<{ rows: Row[]; affectedRows: number }>;
-}
-
-export interface RemoteSyncRunLeaseState {
-  readonly phase: string;
-  readonly lease_owner: string | null;
-  readonly lease_expires_at: string | Date | null;
-  readonly completed_at: string | Date | null;
-}
-
-export interface RemoteAppPersistenceSyncLifecycleEffects {
-  loadRunForUpdate(
-    host: RemoteAppPersistenceExecutionHost,
-    syncRunId: string,
-  ): Promise<RemoteSyncRunLeaseState | undefined>;
-  updateRunPhase(
-    host: RemoteAppPersistenceExecutionHost,
-    input: {
-      readonly syncRunId: string;
-      readonly leaseOwner: string;
-      readonly leaseFenceAt: string | undefined;
-      readonly phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
-    },
-  ): Promise<number>;
-}
-
-export interface RemoteSyncPersistenceLifecycleEffects {
-  loadRunForUpdate(
-    syncRunId: string,
-  ): Promise<RemoteSyncRunLeaseState | undefined>;
-  updateRunPhase(input: {
-    readonly syncRunId: string;
-    readonly leaseOwner: string;
-    readonly leaseFenceAt: string | undefined;
-    readonly phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
-  }): Promise<number>;
-}
-
 export interface RemoteAppPersistenceExecution
   extends RemoteAppPersistenceTarPersistenceEffects,
     RemoteAppPersistenceIdentityPersistenceEffects {
@@ -284,8 +222,12 @@ export interface RemoteAppPersistenceExecution
   releaseMigrationLock?(
     database: AsyncEntityPersistenceDatabase,
   ): Promise<void>;
-  readonly syncStatements: RemoteAppPersistenceSyncStatementEffects;
-  readonly syncLifecycle: RemoteAppPersistenceSyncLifecycleEffects;
+  syncStorage(
+    host: RemoteAppPersistenceExecutionHost,
+  ): SyncStorageCapabilities;
+  loadSyncObservability(
+    host: RemoteAppPersistenceExecutionHost,
+  ): Promise<SyncObservability>;
   retentionEffects(
     host: RemoteAppPersistenceExecutionHost,
   ): AsyncEngineRetentionPersistenceEffects;

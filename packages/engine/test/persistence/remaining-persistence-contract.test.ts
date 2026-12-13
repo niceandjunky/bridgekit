@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   classifyEngineSyncRunHistory,
@@ -17,7 +20,70 @@ import {
   openTestAppPersistence,
 } from '../support/live-app-database.js';
 
+const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
+
 describe('Engine Sync lifecycle persistence contract', () => {
+  it('removes the legacy remote Sync statement route', () => {
+    const removedFiles = [
+      'src/persistence/remote-sync-persistence-statements.ts',
+      'src/persistence/mysql-sync-persistence-statements.ts',
+      'src/persistence/remote-sync-lifecycle-effects.ts',
+    ];
+    for (const relativePath of removedFiles) {
+      expect(existsSync(path.join(packageRoot, relativePath))).toBe(false);
+    }
+
+    for (const relativePath of [
+      'src/persistence/remote-sync-persistence.ts',
+      'src/persistence/remote-app-persistence-execution-contract.ts',
+      'src/persistence/remote-app-persistence-execution.ts',
+      'src/persistence/remote-app-persistence.ts',
+    ]) {
+      const source = readFileSync(path.join(
+        packageRoot,
+        relativePath,
+      ), 'utf8');
+      expect(source).not.toContain('remote-sync-persistence-statements');
+      expect(source).not.toContain('mysql-sync-persistence-statements');
+      expect(source).not.toMatch(/\bremoteSyncStatements\b/u);
+      expect(source).not.toMatch(/\bsyncStatements\b/u);
+    }
+  });
+
+  it('keeps remote Sync orchestration free of Dialect storage knowledge', () => {
+    const orchestration = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/remote-sync-persistence.ts',
+    ), 'utf8');
+
+    expect(orchestration).not.toMatch(
+      /\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE TABLE|ALTER TABLE)\b/u,
+    );
+    expect(orchestration).not.toMatch(/\baffectedRows\b/u);
+    expect(orchestration).not.toMatch(
+      /\braw_payload\b|\binterface Remote.*Row\b/u,
+    );
+    expect(orchestration).not.toContain('./remote-values.js');
+    expect(orchestration).not.toContain('sync-storage-queries');
+
+    const executionContract = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/remote-app-persistence-execution-contract.ts',
+    ), 'utf8');
+    expect(executionContract).not.toMatch(
+      /\b(?:read|write)\??<Row|\bRemoteSyncPersistence.*Statement/u,
+    );
+    const databaseContract = executionContract.slice(
+      executionContract.indexOf(
+        'export interface RemoteSyncPersistenceDatabase',
+      ),
+      executionContract.indexOf(
+        'export type RemoteAppPersistenceLogActionContext',
+      ),
+    );
+    expect(databaseContract).not.toMatch(/\bexecute\b/u);
+  });
+
   it.each([
     [{ current: true }, 'CURRENT', true],
     [{ failedRecoverable: true }, 'FAILED_RECOVERABLE', true],
