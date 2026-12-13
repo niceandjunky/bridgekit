@@ -7,12 +7,8 @@ import {
   type AsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import {
-  compareSourceVersions,
-  parseObservationMetadata,
   sourceVersionFromObservation,
-  type DesireActionIdentity,
   type DesireObservation,
-  type DesireObservationResult,
 } from '../contracts/desire-generation.js';
 import {
   isSyncPersistenceContributionRegistration,
@@ -65,9 +61,6 @@ import {
   type UpdateSyncScheduleRecurrenceInput,
   updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
-import {
-  selectEngineSupersededMappingIds,
-} from './engine-identity-state.js';
 import { nextOccurrence } from '../sync/schedule.js';
 import {
   bootstrapProposalRecordKey,
@@ -124,6 +117,7 @@ import {
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
 import {
   getSelectedSyncStorageCapabilities,
+  SyncStorageOperationError,
   type SyncScheduleStorageSnapshot,
 } from './sync-storage-capabilities.js';
 import type {
@@ -132,10 +126,7 @@ import type {
   SetSyncProcessPhaseCommand,
   SyncPersistenceContributionsProvider,
 } from './app-persistence-contract.js';
-import {
-  completeProcessedTrigger,
-  type CurrentDesireActionLink,
-} from './engine-tar.js';
+import { completeProcessedTrigger } from './engine-tar.js';
 import type {
   RemoteSyncPersistenceDatabase,
 } from './remote-app-persistence-execution-contract.js';
@@ -442,17 +433,23 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     systemId: string,
     externalId: string,
   ): Promise<string | undefined> {
-    return this.#database.identity.resolveCanonicalIdentity({
+    const result = await getSelectedSyncStorageCapabilities(
+      this.#database,
+    ).identityDesiredState.resolveCanonicalIdentity({
       entityId,
       systemId,
       externalId,
     });
+    return result.kind === 'FOUND' ? result.value.internalId : undefined;
   }
 
   public async observeDesire(
     observation: DesireObservation,
   ): Promise<SyncPersistenceDesireObservationResult> {
-    const result = await this.recordDesireObservation(observation);
+    const result = await this.transaction((database) =>
+      getSelectedSyncStorageCapabilities(
+        database,
+      ).identityDesiredState.recordDesireObservation(observation));
     return {
       ...genericResult(
         'RECORD_DESIRE_OBSERVATION',
@@ -483,44 +480,43 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           targetId,
           mappingIntent,
           dependencyActionIndexes,
-        ) => {
-          const id = `${transactionId}:${actionIndex}`;
-          await execute(database, remoteSyncStatements.upsertSyncAction, [
-            id,
-            transactionId,
-            actionIndex,
-            targetSystem,
-            stringifyJson(transformedPayload),
-            `${transactionId}#${actionIndex}#action`,
-            operation,
-            targetId ?? null,
-            mappingIntent === undefined
-              ? null
-              : stringifyJson(mappingIntent),
-            dependencyActionIndexes === undefined
-              ? null
-              : JSON.stringify(dependencyActionIndexes),
-          ]);
-          return id;
-        },
-        replaceTriggerMapping: (mapping) =>
-          database.identity.replaceMapping(mapping),
-        linkActionToDesire: (identity) =>
-          this.linkActionToDesireIn(database, identity),
-        linkActionToCurrentDesire: (
-          link,
-        ) => this.linkActionToCurrentDesireIn(
+        ) => getSelectedSyncStorageCapabilities(
           database,
-          link,
-        ),
+        ).syncTarMaterialization.materializeAction({
+          transactionId,
+          actionIndex,
+          action: {
+            targetSystem,
+            transformedPayload,
+            ...(operation === undefined ? {} : { operation }),
+            ...(targetId === undefined ? {} : { targetId }),
+            ...(mappingIntent === undefined ? {} : { mappingIntent }),
+            ...(dependencyActionIndexes === undefined
+              ? {}
+              : { dependencyActionIndexes }),
+          },
+        }),
+        replaceTriggerMapping: async (mapping) => {
+          await getSelectedSyncStorageCapabilities(
+            database,
+          ).identityDesiredState.replaceMapping(mapping);
+        },
+        linkActionToDesire: async (identity) => {
+          await getSelectedSyncStorageCapabilities(
+            database,
+          ).syncTarMaterialization.linkActionToDesire(identity);
+        },
+        linkActionToCurrentDesire: async (link) => {
+          await getSelectedSyncStorageCapabilities(
+            database,
+          ).syncTarMaterialization.linkActionToCurrentDesire(link);
+        },
         completeTriggerLifecycle: (transactionId) =>
           this.completeSyncProcessIn(database, transactionId),
         updateTriggerStatus: async (transactionId) => {
-          await execute(
+          await getSelectedSyncStorageCapabilities(
             database,
-            remoteSyncStatements.completeBootstrapActivationTrigger,
-            [transactionId],
-          );
+          ).syncTarMaterialization.complete({ transactionId });
         },
       }, input);
     });
@@ -654,8 +650,18 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async getSyncProcessContributionEvidence(
     transactionId: string,
   ): Promise<SyncProcessContributionEvidence> {
-    const row = await requireOne<{ raw_payload: string }>(
+    return this.syncProcessContributionEvidenceIn(
       this.#database,
+      transactionId,
+    );
+  }
+
+  private async syncProcessContributionEvidenceIn(
+    database: SyncDatabase,
+    transactionId: string,
+  ): Promise<SyncProcessContributionEvidence> {
+    const row = await requireOne<{ raw_payload: string }>(
+      database,
       remoteSyncStatements.selectSyncProcessPayload,
       [transactionId],
       `Sync Process occurrence ${transactionId} was not found`,
@@ -823,17 +829,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     log: PersistedSyncLog,
     state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
   ): Promise<string | undefined> {
-    const parameters: unknown[] = [entityId, log.system_id, log.external_id];
-    const operation = state === 'ACTIVE'
-      ? remoteSyncStatements.selectActiveReconciliationMapping
-      : remoteSyncStatements.selectSpecificReconciliationMapping;
-    if (state !== 'ACTIVE') parameters.push(state);
-    const row = await selectOne<{ internal_id: string }>(
+    const stored = await getSelectedSyncStorageCapabilities(
       this.#database,
-      operation,
-      parameters,
-    );
-    return row?.internal_id;
+    ).identityDesiredState.findReconciliationIdentity({
+      entityId,
+      log,
+      state,
+    });
+    return stored.kind === 'FOUND' ? stored.value.internalId : undefined;
   }
 
   public async countExclusiveMappingViolations(entityId: string): Promise<number> {
@@ -1129,11 +1132,17 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     externalId: string;
     deliveredProjection: Record<string, unknown> | undefined;
   } | undefined> {
-    return this.#database.identity.loadMappedTargetState({
+    const loaded = await getSelectedSyncStorageCapabilities(
+      this.#database,
+    ).identityDesiredState.loadMappedTarget({
       entityId,
       internalId,
       targetSystemId,
     });
+    return loaded.kind === 'FOUND' ? {
+      externalId: loaded.value.externalId,
+      deliveredProjection: loaded.value.deliveredProjection,
+    } : undefined;
   }
 
   public async inspectBootstrap(
@@ -1904,8 +1913,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           completed_at === null ? null : timestamp(completed_at)),
       activationPlan: () =>
         this.bootstrapActivationPlan(database, command.bootstrapRunId),
-      applyMapping: (mapping) =>
-        database.identity.replaceMapping(mapping),
+      applyMapping: async (mapping) => {
+        await getSelectedSyncStorageCapabilities(
+          database,
+        ).identityDesiredState.replaceMapping(mapping);
+      },
       applyDesiredProjection: (desired) =>
         this.upsertDesiredProjection(
           database,
@@ -1913,47 +1925,42 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           desired.desired,
         ),
       recordActivation: async (record) => {
-        await execute(
-          database,
-          remoteSyncStatements.recordProcessedSyncTrigger,
-          [
-            record.transactionId,
-            record.sourceSystem,
-            record.eventType,
-            record.sourceId,
-            stringifyJson(record.payload),
-          ],
-        );
+        const storage = getSelectedSyncStorageCapabilities(database);
+        await storage.syncTarMaterialization.materializeTrigger({
+          transactionId: record.transactionId,
+          sourceSystem: record.sourceSystem,
+          eventType: record.eventType,
+          sourceId: record.sourceId,
+          rawPayload: record.payload,
+          status: 'processed',
+        });
         for (const action of record.actions) {
-          await execute(
-            database,
-            remoteSyncStatements.upsertBootstrapActivationAction,
-            [
-              `${record.transactionId}:${action.actionIndex}`,
-              record.transactionId,
-              action.actionIndex,
-              action.targetSystem,
-              stringifyJson(action.transformedPayload),
-              `${record.transactionId}#${action.actionIndex}#action`,
-              action.operation,
-              action.targetId ?? null,
-              action.mappingIntent === undefined
-                ? null
-                : stringifyJson(action.mappingIntent),
-              action.dependencyActionIndexes === undefined
-                ? null
-                : JSON.stringify(action.dependencyActionIndexes),
-            ],
-          );
+          await storage.syncTarMaterialization.materializeAction({
+            transactionId: record.transactionId,
+            actionIndex: action.actionIndex,
+            action: {
+              targetSystem: action.targetSystem,
+              transformedPayload: action.transformedPayload,
+              operation: action.operation,
+              ...(action.targetId === undefined
+                ? {}
+                : { targetId: action.targetId }),
+              ...(action.mappingIntent === undefined
+                ? {}
+                : { mappingIntent: action.mappingIntent }),
+              ...(action.dependencyActionIndexes === undefined
+                ? {}
+                : {
+                    dependencyActionIndexes:
+                      action.dependencyActionIndexes,
+                  }),
+            },
+          });
         }
-        await execute(
-          database,
-          remoteSyncStatements.resetBootstrapDeliveryError,
-          [
-            record.actions.length === 0 ? 'SUCCESS' : 'PENDING',
-            record.transactionId,
-          ],
-        );
+        await storage.syncTarMaterialization.resetDeliveryError({
+          transactionId: record.transactionId,
+          deliveryStatus: record.actions.length === 0 ? 'SUCCESS' : 'PENDING',
+        });
       },
       completeLifecycle: async (completion) => {
         const completed = await execute(
@@ -2063,7 +2070,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     try {
       return await this.transaction(async (database) => {
         if (plan.finalizeDesiredAbsence !== undefined) {
-          await this.finalizeDesiredAbsence(plan.finalizeDesiredAbsence);
+          await this.finalizeDesiredAbsence(
+            plan.finalizeDesiredAbsence,
+            database,
+          );
         }
         let outcome: SyncPersistenceContributionOutcome;
         try {
@@ -2109,10 +2119,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
                 'inapplicable process effect',
             );
           }
-          await this.recordSyncProcess(outcome.effects.recordSyncProcess);
+          await this.recordSyncProcess(
+            outcome.effects.recordSyncProcess,
+            database,
+          );
           await this.verifyProcessEffect(
             outcome,
             outcome.effects.recordSyncProcess.transactionId,
+            database,
           );
         }
         if (outcome.effects?.completeReconciliation !== undefined) {
@@ -2124,8 +2138,8 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             );
           }
           const effect = outcome.effects.completeReconciliation;
-          await this.completeReconciliation(effect);
-          await this.verifyReconciliationEffect(outcome, effect);
+          await this.completeReconciliation(effect, database);
+          await this.verifyReconciliationEffect(outcome, effect, database);
         }
         return {
           ...genericResult(
@@ -2152,10 +2166,14 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   private async verifyProcessEffect(
     outcome: SyncPersistenceContributionOutcome,
     transactionId: string,
+    database: SyncDatabase,
   ): Promise<void> {
     const effect = outcome.effects?.recordSyncProcess;
     if (effect === undefined) return;
-    const evidence = await this.getSyncProcessContributionEvidence(transactionId);
+    const evidence = await this.syncProcessContributionEvidenceIn(
+      database,
+      transactionId,
+    );
     const payload = parseJsonObject(effect.payload, 'process payload');
     assertEngineSyncProcessContributionEvidence({
       outcome,
@@ -2170,8 +2188,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     effect: NonNullable<
       SyncPersistenceContributionOutcome['effects']
     >['completeReconciliation'] & {},
+    database: SyncDatabase,
   ): Promise<void> {
-    const evidence = await this.getReconciliationContributionEvidence(
+    const evidence = await this.reconciliationContributionEvidenceIn(
+      database,
       effect.reconciliationRunId,
     );
     assertEngineReconciliationContributionEvidence({
@@ -2190,10 +2210,28 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     | SyncPersistenceAbsentProjectionsResult
   > {
     switch (effect.effect) {
-      case 'observeDesire':
-        return this.observeDesire(effect.observation);
+      case 'observeDesire': {
+        const result = await getSelectedSyncStorageCapabilities(
+          database,
+        ).identityDesiredState.recordDesireObservation(effect.observation);
+        return {
+          ...genericResult(
+            'RECORD_DESIRE_OBSERVATION',
+            'DESIRE_OBSERVATION',
+            `${effect.observation.entityId}:` +
+              `${effect.observation.internalId ?? ''}:` +
+              effect.observation.targetSystemId,
+            result.accepted
+              ? `GENERATION_${result.generation}`
+              : `REJECTED_${result.generation}`,
+            result,
+          ),
+          kind: 'RECORD_DESIRE_OBSERVATION',
+          desireObservation: result,
+        };
+      }
       case 'markDesiredProjectionsAbsent':
-        return this.markDesiredProjectionsAbsent(effect);
+        return this.markDesiredProjectionsAbsent(effect, database);
       case 'upsertDesiredProjection': {
         const changed = await this.upsertDesiredProjection(
           database,
@@ -2212,6 +2250,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         await this.upsertReconciliationMapping(
           effect.entityId,
           effect.mapping,
+          database,
         );
         return genericResult(
           'UPSERT_RECONCILIATION_MAPPING',
@@ -2220,7 +2259,9 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           effect.mapping.state,
         );
       case 'replaceReconciliationMapping':
-        await database.identity.replaceMapping({
+        await getSelectedSyncStorageCapabilities(
+          database,
+        ).identityDesiredState.replaceMapping({
           entityId: effect.entityId,
           internalId: effect.internalId,
           systemId: effect.log.system_id,
@@ -2238,6 +2279,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           effect.logs,
           effect.desiredMappings,
           effect.outcomes,
+          database,
         );
         return genericResult(
           'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS',
@@ -2247,7 +2289,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         );
       case 'markSyncLogsState':
         for (const log of effect.logs) {
-          await execute(this.#database, remoteSyncStatements.updateSyncLogsSetReconciliationStateById, [effect.state, effect.state, log.id]);
+          await execute(
+            database,
+            remoteSyncStatements.updateSyncLogsSetReconciliationStateById,
+            [effect.state, effect.state, log.id],
+          );
         }
         return genericResult(
           'MARK_SYNC_LOGS_STATE',
@@ -2256,7 +2302,9 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           effect.state,
         );
       case 'replaceMapping':
-        await database.identity.replaceMapping({
+        await getSelectedSyncStorageCapabilities(
+          database,
+        ).identityDesiredState.replaceMapping({
           entityId: effect.entityId,
           internalId: effect.internalId,
           systemId: effect.systemId,
@@ -2399,20 +2447,27 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     sourceId: string;
     payload: unknown;
     createTrigger: boolean;
-  }): Promise<void> {
+  }, database: SyncDatabase): Promise<void> {
+    const storage = getSelectedSyncStorageCapabilities(
+      database,
+    ).syncTarMaterialization;
     if (input.createTrigger) {
-      await execute(this.#database, remoteSyncStatements.upsertSyncProcessTrigger, [
-        input.transactionId,
-        input.sourceSystem,
-        input.eventType,
-        input.sourceId,
-        stringifyJson(input.payload),
-      ]);
-    } else {
-      const updated = await execute(this.#database, remoteSyncStatements.updateTriggersSetRawPayloadById, [stringifyJson(input.payload), input.transactionId]);
-      if (updated.affectedRows !== 1) {
-        throw new Error(`Trigger ${input.transactionId} was not found`);
-      }
+      await storage.materializeTrigger({
+        transactionId: input.transactionId,
+        sourceSystem: input.sourceSystem,
+        eventType: input.eventType,
+        sourceId: input.sourceId,
+        rawPayload: input.payload,
+        status: 'pending',
+      });
+      return;
+    }
+    const updated = await storage.updateTriggerPayload({
+      transactionId: input.transactionId,
+      rawPayload: input.payload,
+    });
+    if (updated.kind === 'CONFLICT') {
+      throw new Error(`Trigger ${input.transactionId} was not found`);
     }
   }
 
@@ -2441,45 +2496,27 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     });
   }
 
-  private async finalizeDesiredAbsence(input: {
-    entityId: string;
-    internalId: string;
-    sourceSystemId: string;
-    sourceExternalId: string;
-    targetSystemId: string;
-    targetExternalId: string;
-  }): Promise<SyncPersistenceFinalizedAbsenceResult> {
-    await requireOne(
-      this.#database,
-      remoteSyncStatements.selectDesiredProjectionsByEntityIdAndInternalIdForUpdate,
-      [
-        input.entityId,
-        input.internalId,
-        input.sourceSystemId,
-        input.sourceExternalId,
-        input.targetSystemId,
-      ],
-      `Entity ${input.internalId} is not in a delivered-absence state`,
-      'CORRUPT_STATE',
-    );
-    for (const [systemId, externalId] of [
-      [input.sourceSystemId, input.sourceExternalId],
-      [input.targetSystemId, input.targetExternalId],
-    ] as const) {
-      await execute(this.#database, remoteSyncStatements.updateMappingsSetStateByEntityIdAndInternalId, [input.entityId, input.internalId, systemId, externalId]);
+  private async finalizeDesiredAbsence(
+    input: {
+      entityId: string;
+      internalId: string;
+      sourceSystemId: string;
+      sourceExternalId: string;
+      targetSystemId: string;
+      targetExternalId: string;
+    },
+    database: SyncDatabase,
+  ): Promise<SyncPersistenceFinalizedAbsenceResult> {
+    const finalized = await getSelectedSyncStorageCapabilities(
+      database,
+    ).identityDesiredState.finalizeDesiredAbsence(input);
+    if (finalized.kind === 'MISSING') {
+      throw new SyncPersistenceCommandError(
+        'CORRUPT_STATE',
+        `Entity ${input.internalId} is not in a delivered-absence state`,
+      );
     }
-    await execute(this.#database, remoteSyncStatements.updateDesiredProjectionsSetDeliveredProjectionByEntityIdAndInternalId, [
-      input.entityId,
-      input.internalId,
-      input.sourceSystemId,
-      input.sourceExternalId,
-      input.targetSystemId,
-    ]);
-    const hasActiveMappings = await selectOne(
-      this.#database,
-      remoteSyncStatements.selectActiveIdentityMapping,
-      [input.entityId, input.internalId],
-    ) !== undefined;
+    const { hasActiveMappings } = finalized.value;
     return {
       ...genericResult(
         'FINALIZE_DESIRED_ABSENCE',
@@ -2493,43 +2530,19 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     };
   }
 
-  private async markDesiredProjectionsAbsent(input: {
-    entityId: string;
-    sourceSystemId: string;
-    targetSystemId: string;
-    pollingRunId: string;
-    presentExternalIds: readonly string[];
-  }): Promise<SyncPersistenceAbsentProjectionsResult> {
-    await execute(this.#database,
-      input.presentExternalIds.length === 0
-        ? remoteSyncStatements.updateDesiredProjectionsSetSourcePresentByEntityIdAndSourceSystemId
-        : remoteSyncStatements.markMissingDesiredProjectionsAbsent,
-    [
-      input.pollingRunId,
-      input.entityId,
-      input.sourceSystemId,
-      input.targetSystemId,
-      ...input.presentExternalIds,
-    ]);
-    const rows = await selectAll<{
-      internal_id: string;
-      source_external_id: string;
-      target_external_id: string | null;
-    }>(
-      this.#database,
-      remoteSyncStatements.selectDesiredProjectionsByEntityIdAndSourceSystemId,
-      [
-        input.entityId,
-        input.sourceSystemId,
-        input.targetSystemId,
-        input.pollingRunId,
-      ],
-    );
-    const absences = rows.map((row) => ({
-      internalId: row.internal_id,
-      sourceExternalId: row.source_external_id,
-      targetExternalId: row.target_external_id ?? undefined,
-    }));
+  private async markDesiredProjectionsAbsent(
+    input: {
+      entityId: string;
+      sourceSystemId: string;
+      targetSystemId: string;
+      pollingRunId: string;
+      presentExternalIds: readonly string[];
+    },
+    database: SyncDatabase,
+  ): Promise<SyncPersistenceAbsentProjectionsResult> {
+    const absences = await getSelectedSyncStorageCapabilities(
+      database,
+    ).identityDesiredState.markDesiredProjectionsAbsent(input);
     return {
       ...genericResult(
         'MARK_DESIRED_PROJECTIONS_ABSENT',
@@ -2546,34 +2559,13 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   private async upsertReconciliationMapping(
     entityId: string,
     mapping: ReconciliationMappingUpdate,
+    database: SyncDatabase,
   ): Promise<void> {
-    return this.transaction(async (database) => {
-      const existing = await selectOne<{ internal_id: string }>(
-        database,
-        remoteSyncStatements.lockMappedIdentity,
-        [entityId, mapping.log.system_id, mapping.log.external_id],
-      );
-      if (existing !== undefined) {
-        if (
-          mapping.state === 'MAPPED' &&
-          existing.internal_id !== mapping.internalId
-        ) {
-          throw new Error(
-            `Mapped identity conflict for ${mapping.log.system_id}:` +
-              mapping.log.external_id,
-          );
-        }
-        return;
-      }
-      await execute(database, remoteSyncStatements.upsertReconciliationMapping, [
-        randomUUID(),
-        entityId,
-        mapping.log.system_id,
-        mapping.internalId,
-        mapping.log.external_id,
-        mapping.log.identifier,
-        mapping.state,
-      ]);
+    await getSelectedSyncStorageCapabilities(
+      database,
+    ).identityDesiredState.upsertReconciliationMapping({
+      entityId,
+      mapping,
     });
   }
 
@@ -2585,31 +2577,16 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       readonly ReconciliationMappingUpdate[]
     >,
     outcomes: ReadonlyMap<string, ReconciliationState>,
+    database: SyncDatabase,
   ): Promise<void> {
-    for (const log of logs) {
-      const desired = new Set(
-        (desiredMappings.get(log.id) ?? []).map(({ internalId }) => internalId),
-      );
-      const rows = await selectAll<{ id: string; internal_id: string }>(
-        this.#database,
-        remoteSyncStatements.lockUnresolvedIdentityMapping,
-        [entityId, log.system_id, log.external_id],
-      );
-      for (const mappingId of selectEngineSupersededMappingIds(
-        rows.map((row) => ({
-          id: row.id,
-          internalId: row.internal_id,
-        })),
-        desired,
-        outcomes.has(log.id),
-      )) {
-        await execute(
-          this.#database,
-          remoteSyncStatements.updateMappingsSetStateById,
-          [mappingId],
-        );
-      }
-    }
+    await getSelectedSyncStorageCapabilities(
+      database,
+    ).identityDesiredState.archiveSupersededMappings({
+      entityId,
+      logs,
+      desiredMappings,
+      outcomes,
+    });
   }
 
   private async upsertDesiredProjection(
@@ -2617,242 +2594,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     entityId: string,
     desired: ReconciliationDesiredProjection,
   ): Promise<boolean> {
-    const metadata = parseObservationMetadata(desired.log.observation_metadata);
-    const sourceVersion = sourceVersionFromObservation(metadata);
-    const observed = desired.desireGeneration !== undefined
-      ? {
-          accepted: true,
-          generation: desired.desireGeneration,
-          superseded: false,
-        } satisfies DesireObservationResult
-      : metadata === undefined
-        ? undefined
-        : await this.recordDesireObservation({
-            entityId,
-            internalId: desired.internalId,
-            sourceSystemId: desired.log.system_id,
-            sourceExternalId: desired.log.external_id,
-            targetSystemId: desired.targetSystemId,
-            ...(sourceVersion === undefined ? {} : { sourceVersion }),
-            observedAt: new Date().toISOString(),
-            completeSnapshot: true,
-            desiredSignature: JSON.stringify({
-              sourcePresent: desired.sourcePresent,
-              projection: desired.projection,
-            }),
-          });
-    if (observed?.accepted === false) return false;
-    if (desired.desireGeneration !== undefined) {
-      const bound = await execute(database, remoteSyncStatements.supersedeDesireObservationInternalId, [
-        desired.internalId,
-        entityId,
-        desired.log.system_id,
-        desired.log.external_id,
-        desired.targetSystemId,
-        desired.desireGeneration,
-        desired.internalId,
-      ]);
-      if (bound.affectedRows !== 1) return false;
-    }
-    await database.identity.updateDesiredProjection({
-      entityId,
-      internalId: desired.internalId,
-      sourceSystemId: desired.log.system_id,
-      sourceExternalId: desired.log.external_id,
-      targetSystemId: desired.targetSystemId,
-      projection: desired.projection,
-      sourcePresent: desired.sourcePresent,
-      pollingRunId: desired.log.polling_run_id,
-      ...(sourceVersion === undefined
-        ? {}
-        : {
-            sourceVersionKind: sourceVersion.kind,
-            sourceVersion: sourceVersion.value,
-          }),
-      desireGeneration: observed?.generation ?? 1,
-      ...(desired.deliveredProjection === undefined
-        ? {}
-        : { deliveredProjection: desired.deliveredProjection }),
-    });
-    return true;
-  }
-
-  private async recordDesireObservation(
-    observation: DesireObservation,
-  ): Promise<DesireObservationResult> {
-    return this.transaction(async (database) => {
-      const current = await selectOne<{
-        internal_id: string | null;
-        source_version_kind: 'timestamp' | 'integer' | null;
-        source_version: string | null;
-        observed_at: string | Date;
-        complete_snapshot: number | boolean;
-        desired_signature: string;
-        generation: number;
-      }>(
-        database,
-        remoteSyncStatements.selectDesireObservationsByEntityIdAndSourceSystemIdForUpdate,
-        [
-          observation.entityId,
-          observation.sourceSystemId,
-          observation.sourceExternalId,
-          observation.targetSystemId,
-        ],
-      );
-      if (current === undefined) {
-        await execute(database, remoteSyncStatements.insertDesireObservationsOnConflict, [
-          observation.entityId,
-          observation.internalId ?? null,
-          observation.sourceSystemId,
-          observation.sourceExternalId,
-          observation.targetSystemId,
-          observation.sourceVersion?.kind ?? null,
-          observation.sourceVersion?.value ?? null,
-          observation.observedAt,
-          Number(observation.completeSnapshot),
-          observation.desiredSignature,
-        ]);
-        return { accepted: true, generation: 1, superseded: false };
-      }
-      if (
-        current.internal_id !== null &&
-        observation.internalId !== undefined &&
-        current.internal_id !== observation.internalId
-      ) {
-        return rejectedObservation(current.generation);
-      }
-      if (
-        observation.sourceVersion !== undefined &&
-        current.source_version_kind !== null &&
-        current.source_version !== null
-      ) {
-        if (observation.sourceVersion.kind !== current.source_version_kind) {
-          return rejectedObservation(current.generation);
-        }
-        const comparison = compareSourceVersions(
-          observation.sourceVersion,
-          {
-            kind: current.source_version_kind,
-            value: current.source_version,
-          },
-        );
-        if (
-          comparison === 0 &&
-          current.desired_signature === observation.desiredSignature
-        ) {
-          if (
-            observation.internalId !== undefined &&
-            current.internal_id === null
-          ) {
-            await execute(database, remoteSyncStatements.backfillDesireObservationInternalId, [
-              observation.internalId,
-              observation.entityId,
-              observation.sourceSystemId,
-              observation.sourceExternalId,
-              observation.targetSystemId,
-            ]);
-          }
-          return {
-            accepted: true,
-            generation: current.generation,
-            superseded: false,
-          };
-        }
-        if (comparison <= 0) return rejectedObservation(current.generation);
-      } else if (
-        observation.sourceVersion === undefined &&
-        !observation.completeSnapshot
-      ) {
-        if (
-          booleanValue(current.complete_snapshot) ||
-          current.source_version_kind !== null
-        ) return rejectedObservation(current.generation);
-      } else if (
-        observation.sourceVersion !== undefined &&
-        (current.source_version === null ||
-          current.source_version_kind === null) &&
-        booleanValue(current.complete_snapshot) &&
-        observation.sourceVersion.kind === 'timestamp' &&
-        Date.parse(observation.sourceVersion.value) <=
-          Date.parse(timestamp(current.observed_at))
-      ) {
-        return rejectedObservation(current.generation);
-      }
-      const superseded =
-        current.desired_signature !== observation.desiredSignature;
-      const generation = current.generation + Number(superseded);
-      await execute(database, remoteSyncStatements.advanceDesireObservation, [
-        observation.internalId ?? null,
-        observation.sourceVersion?.kind ?? null,
-        observation.sourceVersion?.value ?? null,
-        observation.observedAt,
-        Number(observation.completeSnapshot),
-        observation.desiredSignature,
-        generation,
-        observation.entityId,
-        observation.sourceSystemId,
-        observation.sourceExternalId,
-        observation.targetSystemId,
-      ]);
-      if (superseded) {
-        await execute(database, remoteSyncStatements.updateActionsSetStatusByDesireEntityIdAndDesireSourceSystemId, [
-          observation.entityId,
-          observation.sourceSystemId,
-          observation.sourceExternalId,
-          observation.targetSystemId,
-          generation,
-        ]);
-      }
-      return { accepted: true, generation, superseded };
-    });
-  }
-
-  private async linkActionToDesireIn(
-    database: SyncDatabase,
-    identity: DesireActionIdentity,
-  ): Promise<void> {
-    const updated = await execute(database, remoteSyncStatements.updateActionsSetDesireEntityIdByTransactionIdAndActionIndex, [
-      identity.entityId,
-      identity.internalId,
-      identity.sourceSystemId,
-      identity.sourceExternalId,
-      identity.targetSystemId,
-      identity.generation,
-      identity.transactionId,
-      identity.actionIndex,
-    ]);
-    if (updated.affectedRows !== 1) {
-      throw new Error(
-        `Action ${identity.transactionId}#${identity.actionIndex} was not found`,
-      );
-    }
-  }
-
-  private async linkActionToCurrentDesireIn(
-    database: SyncDatabase,
-    link: CurrentDesireActionLink,
-  ): Promise<void> {
-    const current = await selectOne<{
-      source_system_id: string;
-      source_external_id: string;
-      generation: number;
-    }>(
+    const outcome = await getSelectedSyncStorageCapabilities(
       database,
-      remoteSyncStatements.selectDesireObservationsByEntityIdAndInternalId,
-      [link.entityId, link.internalId, link.targetSystemId],
-    );
-    if (current !== undefined) {
-      await this.linkActionToDesireIn(database, {
-        transactionId: link.transactionId,
-        actionIndex: link.actionIndex,
-        entityId: link.entityId,
-        internalId: link.internalId,
-        sourceSystemId: current.source_system_id,
-        sourceExternalId: current.source_external_id,
-        targetSystemId: link.targetSystemId,
-        generation: current.generation,
-      });
-    }
+    ).identityDesiredState.upsertDesiredProjection({ entityId, desired });
+    return outcome.kind === 'APPLIED';
   }
 
   private async ensurePollingEntities(
@@ -3494,10 +3239,6 @@ async function requireScheduleStorage(
   return loaded.value;
 }
 
-function rejectedObservation(generation: number): DesireObservationResult {
-  return { accepted: false, generation, superseded: false };
-}
-
 function buildProposal(
   record: SyncBootstrapReport['records'][number],
   evidence: Record<string, unknown>,
@@ -3591,10 +3332,6 @@ function parseJsonObject(
   return parsed as Record<string, unknown>;
 }
 
-function stringifyJson(value: unknown): string {
-  return typeof value === 'string' ? value : JSON.stringify(value);
-}
-
 function booleanValue(value: unknown): boolean {
   return value === true || value === 1 || value === '1';
 }
@@ -3612,6 +3349,11 @@ function timestamp(value: string | Date): string {
 }
 
 function errorMessage(error: unknown): string {
+  if (error instanceof SyncStorageOperationError) {
+    return error.cause instanceof Error
+      ? error.cause.message
+      : String(error.cause ?? error);
+  }
   return error instanceof Error ? error.message : String(error);
 }
 

@@ -164,7 +164,6 @@ import {
 } from './engine-tar.js';
 import type {
   AsyncEngineTar,
-  CurrentDesireActionLink,
   EngineTarStorage,
 } from './engine-tar.js';
 import {
@@ -215,6 +214,7 @@ import {
   normalizeSyncStorageTimestamp,
   parseSyncStorageJsonObject,
   runSyncStorageOperation,
+  SyncStorageOperationError,
   syncStorageMutationOutcome,
   syncStorageSnapshot,
   type SyncStorageCapabilities,
@@ -618,6 +618,16 @@ export async function openSqliteAsyncAppPersistence(
 function inspectionErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+function syncStorageFailureMessage(error: unknown): string {
+  if (error instanceof SyncStorageOperationError) {
+    return error.cause instanceof Error
+      ? error.cause.message
+      : String(error.cause ?? error);
+  }
+  return inspectionErrorMessage(error);
+}
+
 export function openReadOnlySqliteSyncPersistence(
   connection: string,
 ): OpenedSyncPersistence {
@@ -673,7 +683,7 @@ interface SyncPersistenceStorage {
   upsertReconciliationMapping(
     entityId: string,
     mapping: ReconciliationMappingUpdate,
-  ): void;
+  ): boolean;
   upsertDesiredProjection(
     entityId: string,
     desired: ReconciliationDesiredProjection,
@@ -688,7 +698,7 @@ interface SyncPersistenceStorage {
     entityId: string,
     internalId: string,
     targetSystemId: string,
-  ): void;
+  ): boolean;
   isActionEligibleForDelivery(actionId: string): boolean;
   replaceReconciliationMapping(
     entityId: string,
@@ -703,7 +713,7 @@ interface SyncPersistenceStorage {
       readonly ReconciliationMappingUpdate[]
     >,
     outcomes: ReadonlyMap<string, ReconciliationState>,
-  ): void;
+  ): number;
   countExclusiveMappingViolations(entityId: string): number;
   hasOtherMappedExternalRecord(
     entityId: string,
@@ -1018,7 +1028,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         this.#execute({
           kind: 'FAIL_RECONCILIATION',
           reconciliationRunId: reconciliation.reconciliationRunId,
-          message: error instanceof Error ? error.message : String(error),
+          message: syncStorageFailureMessage(error),
         });
       }
       throw error;
@@ -1038,19 +1048,78 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     input: CompleteSyncTriggerProcessingInput,
   ): void {
     this.#database.transaction(() => {
+      const storage = getSelectedSyncStorageCapabilities(this.#persistence);
       const completion = completeProcessedTrigger({
-        logAction: (...parameters) =>
-          this.#persistence.tar.logAction(...parameters),
-        replaceTriggerMapping: (mapping) =>
-          this.replaceTriggerMapping(mapping),
-        linkActionToDesire: (identity) =>
-          this.linkActionToDesire(identity),
-        linkActionToCurrentDesire: (link) =>
-          this.linkActionToCurrentDesire(link),
+        logAction: (
+          transactionId,
+          actionIndex,
+          targetSystem,
+          transformedPayload,
+          operation,
+          targetId,
+          mappingIntent,
+          dependencyActionIndexes,
+        ) => {
+          const materialized =
+            storage.syncTarMaterialization.materializeAction({
+              transactionId,
+              actionIndex,
+              action: {
+                targetSystem,
+                transformedPayload,
+                ...(operation === undefined ? {} : { operation }),
+                ...(targetId === undefined ? {} : { targetId }),
+                ...(mappingIntent === undefined ? {} : { mappingIntent }),
+                ...(dependencyActionIndexes === undefined
+                  ? {}
+                  : { dependencyActionIndexes }),
+              },
+            });
+          if (materialized instanceof Promise) {
+            throw new Error(
+              'Synchronous SQLite Action materialization returned a Promise',
+            );
+          }
+          return materialized;
+        },
+        replaceTriggerMapping: (mapping) => {
+          const replaced =
+            storage.identityDesiredState.replaceMapping(mapping);
+          if (replaced instanceof Promise) {
+            throw new Error(
+              'Synchronous SQLite Mapping replacement returned a Promise',
+            );
+          }
+        },
+        linkActionToDesire: (identity) => {
+          const linked =
+            storage.syncTarMaterialization.linkActionToDesire(identity);
+          if (linked instanceof Promise) {
+            throw new Error(
+              'Synchronous SQLite Action linkage returned a Promise',
+            );
+          }
+        },
+        linkActionToCurrentDesire: (link) => {
+          const linked =
+            storage.syncTarMaterialization.linkActionToCurrentDesire(link);
+          if (linked instanceof Promise) {
+            throw new Error(
+              'Synchronous SQLite Action linkage returned a Promise',
+            );
+          }
+        },
         completeTriggerLifecycle: (transactionId) =>
           this.completeTriggerLifecycle(transactionId),
-        updateTriggerStatus: (...parameters) =>
-          this.#persistence.tar.updateTriggerStatus(...parameters),
+        updateTriggerStatus: (transactionId) => {
+          const completed =
+            storage.syncTarMaterialization.complete({ transactionId });
+          if (completed instanceof Promise) {
+            throw new Error(
+              'Synchronous SQLite Trigger completion returned a Promise',
+            );
+          }
+        },
       }, input);
       if (completion !== undefined) {
         throw new Error(
@@ -1058,27 +1127,6 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         );
       }
     })();
-  }
-
-  private replaceTriggerMapping(
-    mapping: CompleteSyncTriggerProcessingInput['mappings'][number],
-  ): void {
-    this.#execute({ kind: 'REPLACE_MAPPING', ...mapping });
-  }
-
-  private linkActionToDesire(identity: DesireActionIdentity): void {
-    this.#execute({ kind: 'LINK_ACTION_TO_DESIRE', identity });
-  }
-
-  private linkActionToCurrentDesire(link: CurrentDesireActionLink): void {
-    this.#execute({
-      kind: 'LINK_ACTION_TO_CURRENT_DESIRE',
-      transactionId: link.transactionId,
-      actionIndex: link.actionIndex,
-      entityId: link.entityId,
-      internalId: link.internalId,
-      targetSystemId: link.targetSystemId,
-    });
   }
 
   private completeTriggerLifecycle(transactionId: string): void {
@@ -1116,11 +1164,24 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     externalId: string;
     deliveredProjection: Record<string, unknown> | undefined;
   } | undefined {
-    return this.#persistence.getMappedTargetState(
+    const stored = getSelectedSyncStorageCapabilities(
+      this.#persistence,
+    ).identityDesiredState.loadMappedTarget({
       entityId,
       internalId,
       targetSystemId,
-    );
+    });
+    if (stored instanceof Promise) {
+      throw new Error(
+        'Synchronous SQLite Mapping storage returned a Promise',
+      );
+    }
+    return stored.kind === 'FOUND'
+      ? {
+          externalId: stored.value.externalId,
+          deliveredProjection: stored.value.deliveredProjection,
+        }
+      : undefined;
   }
 
   public resolveCanonicalIdentity(
@@ -1128,11 +1189,19 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     systemId: string,
     externalId: string,
   ): string | undefined {
-    return this.#persistence.resolveCanonicalIdentity(
+    const stored = getSelectedSyncStorageCapabilities(
+      this.#persistence,
+    ).identityDesiredState.resolveCanonicalIdentity({
       entityId,
       systemId,
       externalId,
-    );
+    });
+    if (stored instanceof Promise) {
+      throw new Error(
+        'Synchronous SQLite Identity storage returned a Promise',
+      );
+    }
+    return stored.kind === 'FOUND' ? stored.value.internalId : undefined;
   }
 
   public hasActiveSyncMapping(
@@ -1349,7 +1418,19 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     log: PersistedSyncLog,
     state: ReconciliationState | 'ACTIVE' | 'ARCHIVED',
   ): string | undefined {
-    return this.#persistence.findReconciliationIdentity(entityId, log, state);
+    const stored = getSelectedSyncStorageCapabilities(
+      this.#persistence,
+    ).identityDesiredState.findReconciliationIdentity({
+      entityId,
+      log,
+      state,
+    });
+    if (stored instanceof Promise) {
+      throw new Error(
+        'Synchronous SQLite Reconciliation Identity storage returned a Promise',
+      );
+    }
+    return stored.kind === 'FOUND' ? stored.value.internalId : undefined;
   }
 
   public countExclusiveMappingViolations(entityId: string): number {
@@ -2420,8 +2501,47 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
               ...desired,
             });
           },
-          recordActivation: (record) => {
-            this.#persistence.recordSyncBootstrapActivation(record);
+          recordActivation: async (record) => {
+            const storage = getSelectedSyncStorageCapabilities(
+              this.#persistence,
+            );
+            await storage.syncTarMaterialization.materializeTrigger({
+              transactionId: record.transactionId,
+              sourceSystem: record.sourceSystem,
+              eventType: record.eventType,
+              sourceId: record.sourceId,
+              rawPayload: record.payload,
+              status: 'processed',
+            });
+            for (const action of record.actions) {
+              await storage.syncTarMaterialization.materializeAction({
+                transactionId: record.transactionId,
+                actionIndex: action.actionIndex,
+                action: {
+                  targetSystem: action.targetSystem,
+                  transformedPayload: action.transformedPayload,
+                  operation: action.operation,
+                  ...(action.targetId === undefined
+                    ? {}
+                    : { targetId: action.targetId }),
+                  ...(action.mappingIntent === undefined
+                    ? {}
+                    : { mappingIntent: action.mappingIntent }),
+                  ...(action.dependencyActionIndexes === undefined
+                    ? {}
+                    : {
+                        dependencyActionIndexes:
+                          action.dependencyActionIndexes,
+                      }),
+                },
+              });
+            }
+            await storage.syncTarMaterialization.resetDeliveryError({
+              transactionId: record.transactionId,
+              deliveryStatus: record.actions.length === 0
+                ? 'SUCCESS'
+                : 'PENDING',
+            });
           },
           completeLifecycle: (completion) => {
             this.#persistence.activateSyncBootstrapReview({
@@ -2526,9 +2646,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             outcome = await execution;
           }
         } catch (error) {
-          const message = error instanceof Error
-            ? error.message
-            : String(error);
+          const message = syncStorageFailureMessage(error);
           throw new SyncPersistenceCommandError(
             'CONTRIBUTION_FAILED',
             message,
@@ -2823,14 +2941,30 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       return this.completeSyncClaim(command);
     }
     if (command.kind === 'RECORD_SYNC_PROCESS') {
-      this.#persistence.recordSyncProcess({
-        transactionId: command.transactionId,
-        sourceSystem: command.sourceSystem,
-        eventType: command.eventType,
-        sourceId: command.sourceId,
-        payload: command.payload,
-        createTrigger: command.createTrigger,
-      });
+      const tar = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).syncTarMaterialization;
+      const stored = command.createTrigger
+        ? tar.materializeTrigger({
+            transactionId: command.transactionId,
+            sourceSystem: command.sourceSystem,
+            eventType: command.eventType,
+            sourceId: command.sourceId,
+            rawPayload: command.payload,
+            status: 'pending',
+          })
+        : tar.updateTriggerPayload({
+            transactionId: command.transactionId,
+            rawPayload: command.payload,
+          });
+      if (stored instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite TAR materialization returned a Promise',
+        );
+      }
+      if (stored.kind === 'CONFLICT') {
+        throw new Error(`Sync Process Trigger ${command.transactionId} is not pending`);
+      }
       return this.genericResult(
         command.kind,
         'SYNC_PROCESS',
@@ -2850,65 +2984,35 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (command.kind === 'UPSERT_DESIRED_PROJECTION') {
-      const changed = this.#persistence.upsertDesiredProjection(
-        command.entityId,
-        command.desired,
-      );
+      const upserted = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).identityDesiredState.upsertDesiredProjection({
+        entityId: command.entityId,
+        desired: command.desired,
+      });
+      if (upserted instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite Desired Projection storage returned a Promise',
+        );
+      }
       return this.genericResult(
         command.kind,
         'DESIRED_PROJECTION',
         `${command.entityId}:${command.desired.internalId}:` +
           command.desired.targetSystemId,
-        changed ? 'UPDATED' : 'UNCHANGED',
+        upserted.kind === 'APPLIED' ? 'UPDATED' : 'UNCHANGED',
       );
     }
     if (command.kind === 'MARK_DESIRED_PROJECTIONS_ABSENT') {
-      this.#persistence.markDesiredProjectionsAbsent(
-        command.entityId,
-        command.sourceSystemId,
-        command.targetSystemId,
-        command.pollingRunId,
-        command.presentExternalIds,
-      );
-      const absences = this.#database.prepare(`
-        SELECT
-          desired.internal_id,
-          desired.source_external_id,
-          target.external_id AS target_external_id
-        FROM desired_projections AS desired
-        INNER JOIN mappings AS source
-          ON source.entity_id = desired.entity_id
-         AND source.internal_id = desired.internal_id
-         AND source.system_id = desired.source_system_id
-         AND source.external_id = desired.source_external_id
-         AND source.state = 'MAPPED'
-        LEFT JOIN mappings AS target
-          ON target.entity_id = desired.entity_id
-         AND target.internal_id = desired.internal_id
-         AND target.system_id = desired.target_system_id
-         AND target.state = 'MAPPED'
-        WHERE desired.entity_id = ?
-          AND desired.source_system_id = ?
-          AND desired.target_system_id = ?
-          AND desired.source_present = 0
-          AND desired.polling_run_id = ?
-      `).all(
-        command.entityId,
-        command.sourceSystemId,
-        command.targetSystemId,
-        command.pollingRunId,
-      ) as Array<{
-        internal_id: string;
-        source_external_id: string;
-        target_external_id: string | null;
-      }>;
-      const authoritativeAbsences = absences.map((absence) => ({
-        internalId: absence.internal_id,
-        sourceExternalId: absence.source_external_id,
-        ...(absence.target_external_id === null
-          ? {}
-          : { targetExternalId: absence.target_external_id }),
-      }));
+      const stored = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).identityDesiredState.markDesiredProjectionsAbsent(command);
+      if (stored instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite Desired Absence storage returned a Promise',
+        );
+      }
+      const authoritativeAbsences = [...stored];
       return {
         ...this.genericResult(
           command.kind,
@@ -2922,80 +3026,21 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       };
     }
     if (command.kind === 'FINALIZE_DESIRED_ABSENCE') {
-      const desired = this.#database.prepare(`
-        SELECT 1
-        FROM desired_projections
-        WHERE entity_id = ?
-          AND internal_id = ?
-          AND source_system_id = ?
-          AND source_external_id = ?
-          AND target_system_id = ?
-          AND source_present = 0
-      `).get(
-        command.entityId,
-        command.internalId,
-        command.sourceSystemId,
-        command.sourceExternalId,
-        command.targetSystemId,
-      );
-      if (desired === undefined) {
+      const finalized = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).identityDesiredState.finalizeDesiredAbsence(command);
+      if (finalized instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite Desired Absence storage returned a Promise',
+        );
+      }
+      if (finalized.kind === 'MISSING') {
         throw new SyncPersistenceCommandError(
           'CORRUPT_STATE',
           `Entity ${command.internalId} is not in a delivered-absence state`,
         );
       }
-      const archive = this.#database.prepare(`
-        UPDATE mappings
-        SET
-          state = 'ARCHIVED',
-          archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
-          updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ?
-          AND internal_id = ?
-          AND system_id = ?
-          AND external_id = ?
-          AND state = 'MAPPED'
-      `);
-      archive.run(
-        command.entityId,
-        command.internalId,
-        command.sourceSystemId,
-        command.sourceExternalId,
-      );
-      archive.run(
-        command.entityId,
-        command.internalId,
-        command.targetSystemId,
-        command.targetExternalId,
-      );
-      this.#database.prepare(`
-        UPDATE desired_projections
-        SET
-          delivered_projection = NULL,
-          delivered_at = CURRENT_TIMESTAMP,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE entity_id = ?
-          AND internal_id = ?
-          AND source_system_id = ?
-          AND source_external_id = ?
-          AND target_system_id = ?
-          AND source_present = 0
-      `).run(
-        command.entityId,
-        command.internalId,
-        command.sourceSystemId,
-        command.sourceExternalId,
-        command.targetSystemId,
-      );
-      const remaining = this.#database.prepare(`
-        SELECT 1
-        FROM mappings
-        WHERE entity_id = ?
-          AND internal_id = ?
-          AND state = 'MAPPED'
-        LIMIT 1
-      `).get(command.entityId, command.internalId);
-      const hasActiveMappings = remaining !== undefined;
+      const { hasActiveMappings } = finalized.value;
       return {
         ...this.genericResult(
           command.kind,
@@ -3010,9 +3055,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       };
     }
     if (command.kind === 'RECORD_DESIRE_OBSERVATION') {
-      const result = this.#persistence.recordDesireObservation(
-        command.observation,
-      );
+      const result = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).identityDesiredState.recordDesireObservation(command.observation);
+      if (result instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite Desire Observation storage returned a Promise',
+        );
+      }
       return {
         ...this.genericResult(
           command.kind,
@@ -3030,7 +3080,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       };
     }
     if (command.kind === 'LINK_ACTION_TO_DESIRE') {
-      this.#persistence.linkActionToDesire(command.identity);
+      const linked = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).syncTarMaterialization.linkActionToDesire(command.identity);
+      if (linked instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite Action linkage returned a Promise',
+        );
+      }
       return this.genericResult(
         command.kind,
         'ACTION_DESIRE',
@@ -3039,13 +3096,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (command.kind === 'LINK_ACTION_TO_CURRENT_DESIRE') {
-      this.#persistence.linkActionToCurrentDesire(
-        command.transactionId,
-        command.actionIndex,
-        command.entityId,
-        command.internalId,
-        command.targetSystemId,
-      );
+      const linked = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).syncTarMaterialization.linkActionToCurrentDesire(command);
+      if (linked instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite Action linkage returned a Promise',
+        );
+      }
       return this.genericResult(
         command.kind,
         'ACTION_DESIRE',
@@ -3054,10 +3112,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (command.kind === 'UPSERT_RECONCILIATION_MAPPING') {
-      this.#persistence.upsertReconciliationMapping(
-        command.entityId,
-        command.mapping,
-      );
+      const upserted = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).identityDesiredState.upsertReconciliationMapping(command);
+      if (upserted instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite Mapping storage returned a Promise',
+        );
+      }
       return this.genericResult(
         command.kind,
         'RECONCILIATION_MAPPING',
@@ -3066,11 +3128,19 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (command.kind === 'REPLACE_RECONCILIATION_MAPPING') {
-      this.#persistence.replaceReconciliationMapping(
-        command.entityId,
-        command.log,
-        command.internalId,
-      );
+      const replaced = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).identityDesiredState.replaceMapping({
+        entityId: command.entityId,
+        internalId: command.internalId,
+        systemId: command.log.system_id,
+        externalId: command.log.external_id,
+      });
+      if (replaced instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite Mapping storage returned a Promise',
+        );
+      }
       return this.genericResult(
         command.kind,
         'RECONCILIATION_MAPPING',
@@ -3081,12 +3151,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     if (
       command.kind === 'ARCHIVE_SUPERSEDED_RECONCILIATION_MAPPINGS'
     ) {
-      this.#persistence.archiveSupersededReconciliationMappings(
-        command.entityId,
-        command.logs,
-        command.desiredMappings,
-        command.outcomes,
-      );
+      const archived = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).identityDesiredState.archiveSupersededMappings(command);
+      if (archived instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite Mapping storage returned a Promise',
+        );
+      }
       return this.genericResult(
         command.kind,
         'RECONCILIATION_MAPPING',
@@ -3104,12 +3176,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (command.kind === 'REPLACE_MAPPING') {
-      this.#persistence.replaceMapping(
-        command.entityId,
-        command.internalId,
-        command.systemId,
-        command.externalId,
-      );
+      const replaced = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).identityDesiredState.replaceMapping(command);
+      if (replaced instanceof Promise) {
+        throw new Error(
+          'Synchronous SQLite Mapping storage returned a Promise',
+        );
+      }
       return this.genericResult(
         command.kind,
         'MAPPING',
@@ -4010,7 +4084,7 @@ function claimSqliteWebhookDeduplication(
 }
 
 function createSqliteSyncStorageCapabilities(
-  persistence: AppPersistence,
+  persistence: SqliteAppPersistence,
 ): SyncStorageCapabilities {
   if (!isDatabaseConnection(persistence)) {
     throw new Error(
@@ -4754,6 +4828,299 @@ function createSqliteSyncStorageCapabilities(
       }),
     },
     identityDesiredState: {
+      findReconciliationIdentity: (input) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'findReconciliationIdentity',
+        },
+        execute: () => {
+          const internalId =
+            persistence.findReconciliationIdentity(
+              input.entityId,
+              input.log,
+              input.state,
+            );
+          return syncStorageSnapshot(
+            internalId === undefined ? undefined : { internalId },
+          );
+        },
+      }),
+      resolveCanonicalIdentity: (input) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'resolveCanonicalIdentity',
+        },
+        execute: () => {
+          const internalId =
+            getSyncEngineIdentityState(persistence).resolveCanonicalIdentity(
+              input,
+            );
+          return syncStorageSnapshot(
+            internalId === undefined ? undefined : { internalId },
+          );
+        },
+      }),
+      loadMappedTarget: (input) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'loadMappedTarget',
+        },
+        execute: () => {
+          const state = getSyncEngineIdentityState(
+            persistence,
+          ).loadMappedTargetState(input);
+          return syncStorageSnapshot(state);
+        },
+      }),
+      replaceMapping: (input) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'replaceMapping',
+        },
+        execute: () => {
+          getSyncEngineIdentityState(persistence).replaceMapping(input);
+          return { kind: 'APPLIED', affectedRows: 1 } as const;
+        },
+      }),
+      archiveMapping: (input) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'archiveMapping',
+        },
+        execute: () => {
+          getSyncEngineIdentityState(persistence).archiveMapping(input);
+          return { kind: 'APPLIED', affectedRows: 1 } as const;
+        },
+      }),
+      archiveMappingByExternalId: (input) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'archiveMappingByExternalId',
+        },
+        execute: () => {
+          getSyncEngineIdentityState(
+            persistence,
+          ).archiveMappingByExternalId(input);
+          return { kind: 'APPLIED', affectedRows: 1 } as const;
+        },
+      }),
+      recordDeliveredProjection: (input) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'recordDeliveredProjection',
+        },
+        execute: () => {
+          getSyncEngineIdentityState(
+            persistence,
+          ).recordDeliveredProjection(input);
+          return { kind: 'APPLIED', affectedRows: 1 } as const;
+        },
+      }),
+      updateDesiredProjection: (input) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'updateDesiredProjection',
+        },
+        execute: () => {
+          getSyncEngineIdentityState(
+            persistence,
+          ).updateDesiredProjection(input);
+          return { kind: 'APPLIED', affectedRows: 1 } as const;
+        },
+      }),
+      upsertDesiredProjection: ({ entityId, desired }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'identityDesiredState',
+            name: 'upsertDesiredProjection',
+          },
+          execute: () => persistence.upsertDesiredProjection(entityId, desired)
+            ? { kind: 'APPLIED', affectedRows: 1 } as const
+            : { kind: 'NO_CHANGE', affectedRows: 0 } as const,
+        }),
+      recordDesireObservation: (observation) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'recordDesireObservation',
+        },
+        execute: () => persistence.recordDesireObservation(observation),
+      }),
+      finalizeDesiredAbsence: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'finalizeDesiredAbsence',
+        },
+        execute: () => {
+          const desired = persistence.prepare(`
+            SELECT 1
+            FROM desired_projections
+            WHERE entity_id = ?
+              AND internal_id = ?
+              AND source_system_id = ?
+              AND source_external_id = ?
+              AND target_system_id = ?
+              AND source_present = 0
+          `).get(
+            effect.entityId,
+            effect.internalId,
+            effect.sourceSystemId,
+            effect.sourceExternalId,
+            effect.targetSystemId,
+          );
+          if (desired === undefined) {
+            return { kind: 'MISSING' } as const;
+          }
+          const archive = persistence.prepare(`
+            UPDATE mappings
+            SET state = 'ARCHIVED',
+                archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE entity_id = ?
+              AND internal_id = ?
+              AND system_id = ?
+              AND external_id = ?
+              AND state = 'MAPPED'
+          `);
+          archive.run(
+            effect.entityId,
+            effect.internalId,
+            effect.sourceSystemId,
+            effect.sourceExternalId,
+          );
+          archive.run(
+            effect.entityId,
+            effect.internalId,
+            effect.targetSystemId,
+            effect.targetExternalId,
+          );
+          persistence.prepare(`
+            UPDATE desired_projections
+            SET delivered_projection = NULL,
+                delivered_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE entity_id = ?
+              AND internal_id = ?
+              AND source_system_id = ?
+              AND source_external_id = ?
+              AND target_system_id = ?
+              AND source_present = 0
+          `).run(
+            effect.entityId,
+            effect.internalId,
+            effect.sourceSystemId,
+            effect.sourceExternalId,
+            effect.targetSystemId,
+          );
+          return syncStorageSnapshot({
+            hasActiveMappings: persistence.prepare(`
+              SELECT 1
+              FROM mappings
+              WHERE entity_id = ? AND internal_id = ? AND state = 'MAPPED'
+              LIMIT 1
+            `).get(effect.entityId, effect.internalId) !== undefined,
+          });
+        },
+      }),
+      markDesiredProjectionsAbsent: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'markDesiredProjectionsAbsent',
+        },
+        execute: () => {
+          persistence.markDesiredProjectionsAbsent(
+            effect.entityId,
+            effect.sourceSystemId,
+            effect.targetSystemId,
+            effect.pollingRunId,
+            effect.presentExternalIds,
+          );
+          return persistence.prepare(`
+            SELECT desired.internal_id, desired.source_external_id,
+                   mappings.external_id AS target_external_id
+            FROM desired_projections AS desired
+            INNER JOIN mappings AS source
+              ON source.entity_id = desired.entity_id
+             AND source.internal_id = desired.internal_id
+             AND source.system_id = desired.source_system_id
+             AND source.external_id = desired.source_external_id
+             AND source.state = 'MAPPED'
+            LEFT JOIN mappings
+              ON mappings.entity_id = desired.entity_id
+             AND mappings.internal_id = desired.internal_id
+             AND mappings.system_id = desired.target_system_id
+             AND mappings.state = 'MAPPED'
+            WHERE desired.entity_id = ?
+              AND desired.source_system_id = ?
+              AND desired.target_system_id = ?
+              AND desired.source_present = 0
+              AND desired.polling_run_id = ?
+          `).all(
+            effect.entityId,
+            effect.sourceSystemId,
+            effect.targetSystemId,
+            effect.pollingRunId,
+          ).map((row) => {
+            const absence = row as {
+              internal_id: string;
+              source_external_id: string;
+              target_external_id: string | null;
+            };
+            return {
+              internalId: absence.internal_id,
+              sourceExternalId: absence.source_external_id,
+              ...(absence.target_external_id === null
+                ? {}
+                : { targetExternalId: absence.target_external_id }),
+            };
+          });
+        },
+      }),
+      upsertReconciliationMapping: ({ entityId, mapping }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'identityDesiredState',
+            name: 'upsertReconciliationMapping',
+          },
+          execute: () => {
+            const changed =
+              persistence.upsertReconciliationMapping(entityId, mapping);
+            return changed
+              ? { kind: 'APPLIED', affectedRows: 1 } as const
+              : { kind: 'NO_CHANGE', affectedRows: 0 } as const;
+          },
+        }),
+      archiveSupersededMappings: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'identityDesiredState',
+          name: 'archiveSupersededMappings',
+        },
+        execute: () => {
+          const affectedRows =
+            persistence.archiveSupersededReconciliationMappings(
+            effect.entityId,
+            effect.logs,
+            effect.desiredMappings,
+            effect.outcomes,
+          );
+          return affectedRows === 0
+            ? { kind: 'NO_CHANGE', affectedRows: 0 } as const
+            : { kind: 'APPLIED', affectedRows } as const;
+        },
+      }),
       load: (input) => runSyncStorageOperation({
         operation: {
           dialect: 'sqlite',
@@ -4863,6 +5230,138 @@ function createSqliteSyncStorageCapabilities(
             SET status = 'processed'
             WHERE id = ?
           `).run(transactionId).changes,
+          expectedRows: 1,
+        }),
+      }),
+      materializeTrigger: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncTarMaterialization',
+          name: 'materializeTrigger',
+        },
+        execute: (storageOperation) => {
+          const serializedPayload = JSON.stringify(effect.rawPayload);
+          const result = effect.status === 'pending'
+            ? persistence.prepare(`
+                INSERT INTO triggers (
+                  id, source_system, event_type, source_id, raw_payload,
+                  status
+                ) VALUES (?, ?, ?, ?, ?, 'pending')
+                ON CONFLICT(id) DO UPDATE SET
+                  raw_payload = excluded.raw_payload
+              `).run(
+                effect.transactionId,
+                effect.sourceSystem,
+                effect.eventType,
+                effect.sourceId,
+                serializedPayload,
+              )
+            : persistence.prepare(`
+                INSERT INTO triggers (
+                  id, source_system, event_type, source_id, raw_payload,
+                  status
+                ) VALUES (?, ?, ?, ?, ?, 'processed')
+                ON CONFLICT(id) DO UPDATE SET
+                  source_system = excluded.source_system,
+                  event_type = excluded.event_type,
+                  source_id = excluded.source_id,
+                  raw_payload = excluded.raw_payload,
+                  status = 'processed'
+              `).run(
+                effect.transactionId,
+                effect.sourceSystem,
+                effect.eventType,
+                effect.sourceId,
+                serializedPayload,
+              );
+          return syncStorageMutationOutcome({
+            operation: storageOperation,
+            affectedRows: result.changes,
+            expectedRows: 1,
+          });
+        },
+      }),
+      updateTriggerPayload: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncTarMaterialization',
+          name: 'updateTriggerPayload',
+        },
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE triggers
+            SET raw_payload = ?
+            WHERE id = ? AND status = 'pending'
+          `).run(JSON.stringify(effect.rawPayload), effect.transactionId).changes,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+      materializeAction: ({ transactionId, actionIndex, action }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect: 'sqlite',
+            capability: 'syncTarMaterialization',
+            name: 'materializeAction',
+          },
+          execute: () => persistence.tar.logAction(
+            transactionId,
+            actionIndex,
+            action.targetSystem,
+            action.transformedPayload,
+            action.operation,
+            action.targetId,
+            action.mappingIntent,
+            action.dependencyActionIndexes,
+          ),
+        }),
+      linkActionToDesire: (identity) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncTarMaterialization',
+          name: 'linkActionToDesire',
+        },
+        execute: () => {
+          persistence.linkActionToDesire(identity);
+          return { kind: 'APPLIED', affectedRows: 1 } as const;
+        },
+      }),
+      linkActionToCurrentDesire: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncTarMaterialization',
+          name: 'linkActionToCurrentDesire',
+        },
+        execute: () => {
+          const linked = persistence.linkActionToCurrentDesire(
+            effect.transactionId,
+            effect.actionIndex,
+            effect.entityId,
+            effect.internalId,
+            effect.targetSystemId,
+          );
+          return linked
+            ? { kind: 'APPLIED', affectedRows: 1 } as const
+            : { kind: 'NO_CHANGE', affectedRows: 0 } as const;
+        },
+      }),
+      resetDeliveryError: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncTarMaterialization',
+          name: 'resetDeliveryError',
+        },
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_bootstrap_runs
+            SET delivery_status = ?, delivery_error = NULL
+            WHERE id = ?
+          `).run(
+            effect.deliveryStatus,
+            effect.transactionId,
+          ).changes,
           expectedRows: 1,
         }),
       }),
@@ -7117,7 +7616,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public upsertReconciliationMapping(
     entityId: string,
     mapping: ReconciliationMappingUpdate,
-  ): void {
+  ): boolean {
     const { log, internalId, state } = mapping;
     const existingMapped = this.database.prepare(`
       SELECT internal_id
@@ -7135,7 +7634,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           `Mapped identity conflict for ${log.system_id}:${log.external_id}`,
         );
       }
-      return;
+      return false;
     }
     const reusable = this.database.prepare(`
       SELECT id, state, identifier
@@ -7167,7 +7666,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     } | undefined;
     if (reusable) {
       if (reusable.state === state && reusable.identifier === log.identifier) {
-        return;
+        return false;
       }
       this.database.prepare(`
         UPDATE mappings
@@ -7175,7 +7674,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
             updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(state, log.identifier, reusable.id);
-      return;
+      return true;
     }
     this.database.prepare(`
       INSERT INTO mappings (
@@ -7190,6 +7689,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       log.identifier,
       state,
     );
+    return true;
   }
 
   public upsertDesiredProjection(
@@ -7521,7 +8021,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     entityId: string,
     internalId: string,
     targetSystemId: string,
-  ): void {
+  ): boolean {
     const current = this.database.prepare(`
       SELECT source_system_id, source_external_id, generation
       FROM desire_observations
@@ -7535,7 +8035,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       source_external_id: string;
       generation: number;
     } | undefined;
-    if (current === undefined) return;
+    if (current === undefined) return false;
     this.linkActionToDesire({
       transactionId,
       actionIndex,
@@ -7546,6 +8046,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       targetSystemId,
       generation: current.generation,
     });
+    return true;
   }
 
   public isActionEligibleForDelivery(actionId: string): boolean {
@@ -7719,7 +8220,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     logs: readonly PersistedSyncLog[],
     desiredMappings: ReadonlyMap<string, readonly ReconciliationMappingUpdate[]>,
     outcomes: ReadonlyMap<string, ReconciliationState>,
-  ): void {
+  ): number {
+    let affectedRows = 0;
     const archive = this.database.prepare(`
       UPDATE mappings
       SET
@@ -7753,9 +8255,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         desiredActive,
         outcomes.has(log.id),
       )) {
-        archive.run(mappingId);
+        affectedRows += archive.run(mappingId).changes;
       }
     }
+    return affectedRows;
   }
 
   public countExclusiveMappingViolations(entityId: string): number {

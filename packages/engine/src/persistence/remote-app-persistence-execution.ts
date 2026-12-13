@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { randomUUID } from 'node:crypto';
 import {
   createMysqlAppPersistenceExecution,
 } from './mysql-app-persistence-execution.js';
@@ -19,8 +20,17 @@ import type {
 } from './remote-app-persistence-execution-contract.js';
 import {
   createAsyncEngineIdentityState,
+  selectEngineSupersededMappingIds,
   type AsyncEngineIdentityPersistenceEffects,
 } from './engine-identity-state.js';
+import {
+  compareSourceVersions,
+  parseObservationMetadata,
+  sourceVersionFromObservation,
+  type DesireObservation,
+  type DesireObservationResult,
+} from '../contracts/desire-generation.js';
+import type { ReconciliationState } from '../contracts/sync-persistence.js';
 import {
   normalizeSyncStorageBoolean,
   normalizeSyncStorageNumber,
@@ -96,13 +106,13 @@ export function createRemoteSyncPersistenceDatabase(
 }
 
 export function createRemoteSyncStorageCapabilities(
-  execution: Pick<
-    RemoteAppPersistenceExecution,
-    'dialect' | 'syncStatements'
-  >,
+  execution: RemoteAppPersistenceExecution,
   host: RemoteAppPersistenceExecutionHost,
 ): SyncStorageCapabilities {
   const dialect = execution.dialect;
+  const identity = createAsyncEngineIdentityState(
+    createRemoteAppPersistenceIdentityEffects(execution, host),
+  );
   const read = <Row extends Record<string, unknown>>(
     operation: RemoteSyncPersistenceReadStatement,
     parameters: readonly unknown[] = [],
@@ -111,6 +121,186 @@ export function createRemoteSyncStorageCapabilities(
     operation: RemoteSyncPersistenceWriteStatement,
     parameters: readonly unknown[],
   ) => execution.syncStatements.write(host, operation, parameters);
+  const recordDesireObservation = async (
+    observation: DesireObservation,
+  ): Promise<DesireObservationResult> => runSyncStorageOperation({
+    operation: {
+      dialect,
+      capability: 'identityDesiredState',
+      name: 'recordDesireObservation',
+    },
+    execute: async () => {
+      let current = (await read<{
+        internal_id: string | null;
+        source_version_kind: 'timestamp' | 'integer' | null;
+        source_version: string | null;
+        observed_at: string | Date;
+        complete_snapshot: number | boolean;
+        desired_signature: string;
+        generation: number | string;
+      }>(
+        'selectDesireObservationsByEntityIdAndSourceSystemIdForUpdate',
+        [
+          observation.entityId,
+          observation.sourceSystemId,
+          observation.sourceExternalId,
+          observation.targetSystemId,
+        ],
+      )).rows[0];
+      if (current === undefined) {
+        const inserted = await write(
+          'insertDesireObservationsOnConflict',
+          [
+            observation.entityId,
+            observation.internalId ?? null,
+            observation.sourceSystemId,
+            observation.sourceExternalId,
+            observation.targetSystemId,
+            observation.sourceVersion?.kind ?? null,
+            observation.sourceVersion?.value ?? null,
+            observation.observedAt,
+            Number(observation.completeSnapshot),
+            observation.desiredSignature,
+          ],
+        );
+        if (inserted.affectedRows === 0) {
+          current = (await read(
+            'selectDesireObservationsByEntityIdAndSourceSystemIdForUpdate',
+            [
+              observation.entityId,
+              observation.sourceSystemId,
+              observation.sourceExternalId,
+              observation.targetSystemId,
+            ],
+          )).rows[0];
+          if (current === undefined) {
+            throw new Error('Desire observation disappeared after insert conflict');
+          }
+        } else {
+          return { accepted: true, generation: 1, superseded: false };
+        }
+      }
+      const generation = normalizeSyncStorageNumber(current.generation);
+      const reject = {
+        accepted: false as const,
+        generation,
+        superseded: false as const,
+      };
+      if (
+        current.internal_id !== null &&
+        observation.internalId !== undefined &&
+        current.internal_id !== observation.internalId
+      ) return reject;
+      if (
+        observation.sourceVersion !== undefined &&
+        current.source_version_kind !== null &&
+        current.source_version !== null
+      ) {
+        if (
+          observation.sourceVersion.kind !== current.source_version_kind
+        ) return reject;
+        const comparison = compareSourceVersions(
+          observation.sourceVersion,
+          {
+            kind: current.source_version_kind,
+            value: current.source_version,
+          },
+        );
+        if (
+          comparison === 0 &&
+          current.desired_signature === observation.desiredSignature &&
+          (
+            current.internal_id === null ||
+            observation.internalId === undefined ||
+            current.internal_id === observation.internalId
+          )
+        ) {
+          if (
+            observation.internalId !== undefined &&
+            current.internal_id === null
+          ) {
+            await write(
+              'backfillDesireObservationInternalId',
+              [
+                observation.internalId,
+                observation.entityId,
+                observation.sourceSystemId,
+                observation.sourceExternalId,
+                observation.targetSystemId,
+              ],
+            );
+          }
+          return {
+            accepted: true,
+            generation,
+            superseded: false,
+          };
+        }
+        if (comparison <= 0) return reject;
+      } else if (
+        observation.sourceVersion === undefined &&
+        !observation.completeSnapshot
+      ) {
+        if (
+          !normalizeSyncStorageBoolean(current.complete_snapshot) &&
+          current.source_version_kind === null
+        ) {
+          return updateObservation();
+        }
+        return reject;
+      } else if (
+        observation.sourceVersion !== undefined &&
+        (current.source_version === null ||
+          current.source_version_kind === null) &&
+        normalizeSyncStorageBoolean(current.complete_snapshot) &&
+        observation.sourceVersion.kind === 'timestamp' &&
+        Date.parse(observation.sourceVersion.value) <=
+          Date.parse(requireTimestamp(current.observed_at))
+      ) {
+        return reject;
+      }
+      return updateObservation();
+
+      async function updateObservation(): Promise<DesireObservationResult> {
+        const superseded =
+          current!.desired_signature !== observation.desiredSignature;
+        const nextGeneration = generation + Number(superseded);
+        await write(
+          'advanceDesireObservation',
+          [
+            observation.internalId ?? null,
+            observation.sourceVersion?.kind ?? null,
+            observation.sourceVersion?.value ?? null,
+            observation.observedAt,
+            Number(observation.completeSnapshot),
+            observation.desiredSignature,
+            nextGeneration,
+            observation.entityId,
+            observation.sourceSystemId,
+            observation.sourceExternalId,
+            observation.targetSystemId,
+          ],
+        );
+        if (superseded) {
+          await write(
+            'updateActionsSetStatusByDesireEntityIdAndDesireSourceSystemId',
+            [
+              observation.entityId,
+              observation.sourceSystemId,
+              observation.sourceExternalId,
+              observation.targetSystemId,
+              nextGeneration,
+            ],
+          );
+        }
+        return {
+          accepted: true,
+          generation: nextGeneration,
+          superseded,
+        };
+      }
+    },
+  }) as Promise<DesireObservationResult>;
   return {
     schedule: {
       register: (effect) => runSyncStorageOperation({
@@ -611,6 +801,376 @@ export function createRemoteSyncStorageCapabilities(
       }),
     },
     identityDesiredState: {
+      findReconciliationIdentity: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'findReconciliationIdentity',
+        },
+        execute: async () => {
+          const parameters: unknown[] = [
+            input.entityId,
+            input.log.system_id,
+            input.log.external_id,
+          ];
+          const operation = input.state === 'ACTIVE'
+            ? 'selectActiveReconciliationMapping' as const
+            : 'selectSpecificReconciliationMapping' as const;
+          if (input.state !== 'ACTIVE') parameters.push(input.state);
+          const row = (await read<{ internal_id: string }>(
+            operation,
+            parameters,
+          )).rows[0];
+          return syncStorageSnapshot(
+            row === undefined
+              ? undefined
+              : { internalId: row.internal_id },
+          );
+        },
+      }),
+      resolveCanonicalIdentity: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'resolveCanonicalIdentity',
+        },
+        execute: async () => {
+          const internalId = await identity.resolveCanonicalIdentity(input);
+          return syncStorageSnapshot(
+            internalId === undefined ? undefined : { internalId },
+          );
+        },
+      }),
+      loadMappedTarget: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'loadMappedTarget',
+        },
+        execute: async () => syncStorageSnapshot(
+          await identity.loadMappedTargetState(input),
+        ),
+      }),
+      replaceMapping: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'replaceMapping',
+        },
+        execute: async () => {
+          await identity.replaceMapping(input);
+          return { kind: 'APPLIED', affectedRows: 1 } as const;
+        },
+      }),
+      archiveMapping: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'archiveMapping',
+        },
+        execute: async () => {
+          await identity.archiveMapping(input);
+          return { kind: 'APPLIED', affectedRows: 1 } as const;
+        },
+      }),
+      archiveMappingByExternalId: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'archiveMappingByExternalId',
+        },
+        execute: async () => {
+          await identity.archiveMappingByExternalId(input);
+          return { kind: 'APPLIED', affectedRows: 1 } as const;
+        },
+      }),
+      recordDeliveredProjection: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'recordDeliveredProjection',
+        },
+        execute: async () => {
+          await identity.recordDeliveredProjection(input);
+          return { kind: 'APPLIED', affectedRows: 1 } as const;
+        },
+      }),
+      updateDesiredProjection: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'updateDesiredProjection',
+        },
+        execute: async () => {
+          await identity.updateDesiredProjection(input);
+          return { kind: 'APPLIED', affectedRows: 1 } as const;
+        },
+      }),
+      upsertDesiredProjection: ({ entityId, desired }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'identityDesiredState',
+            name: 'upsertDesiredProjection',
+          },
+          execute: async () => {
+            const metadata = parseObservationMetadata(
+              desired.log.observation_metadata,
+            );
+            const sourceVersion = sourceVersionFromObservation(metadata);
+            const observed = desired.desireGeneration !== undefined
+              ? {
+                  accepted: true,
+                  generation: desired.desireGeneration,
+                  superseded: false,
+                } satisfies DesireObservationResult
+              : metadata === undefined
+                ? undefined
+                : await recordDesireObservation({
+                    entityId,
+                    internalId: desired.internalId,
+                    sourceSystemId: desired.log.system_id,
+                    sourceExternalId: desired.log.external_id,
+                    targetSystemId: desired.targetSystemId,
+                    ...(sourceVersion === undefined ? {} : { sourceVersion }),
+                    observedAt: new Date().toISOString(),
+                    completeSnapshot: true,
+                    desiredSignature: JSON.stringify({
+                      sourcePresent: desired.sourcePresent,
+                      projection: desired.projection,
+                    }),
+                  });
+            if (observed?.accepted === false) {
+              return { kind: 'NO_CHANGE', affectedRows: 0 } as const;
+            }
+            if (desired.desireGeneration !== undefined) {
+              const bound = await write(
+                'supersedeDesireObservationInternalId',
+                [
+                  desired.internalId,
+                  entityId,
+                  desired.log.system_id,
+                  desired.log.external_id,
+                  desired.targetSystemId,
+                  desired.desireGeneration,
+                  desired.internalId,
+                ],
+              );
+              if (bound.affectedRows !== 1) {
+                return { kind: 'NO_CHANGE', affectedRows: 0 } as const;
+              }
+            }
+            await identity.updateDesiredProjection({
+              entityId,
+              internalId: desired.internalId,
+              sourceSystemId: desired.log.system_id,
+              sourceExternalId: desired.log.external_id,
+              targetSystemId: desired.targetSystemId,
+              projection: desired.projection,
+              sourcePresent: desired.sourcePresent,
+              pollingRunId: desired.log.polling_run_id,
+              ...(sourceVersion === undefined
+                ? {}
+                : {
+                    sourceVersionKind: sourceVersion.kind,
+                    sourceVersion: sourceVersion.value,
+                  }),
+              desireGeneration: observed?.generation ?? 1,
+              ...(desired.deliveredProjection === undefined
+                ? {}
+                : { deliveredProjection: desired.deliveredProjection }),
+            });
+            return { kind: 'APPLIED', affectedRows: 1 } as const;
+          },
+        }),
+      recordDesireObservation,
+      finalizeDesiredAbsence: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'finalizeDesiredAbsence',
+        },
+        execute: async () => {
+          const desired = (await read(
+            'selectDesiredProjectionsByEntityIdAndInternalIdForUpdate',
+            [
+              effect.entityId,
+              effect.internalId,
+              effect.sourceSystemId,
+              effect.sourceExternalId,
+              effect.targetSystemId,
+            ],
+          )).rows[0];
+          if (desired === undefined) {
+            return { kind: 'MISSING' } as const;
+          }
+          for (const [systemId, externalId] of [
+            [effect.sourceSystemId, effect.sourceExternalId],
+            [effect.targetSystemId, effect.targetExternalId],
+          ] as const) {
+            await write(
+              'updateMappingsSetStateByEntityIdAndInternalId',
+              [effect.entityId, effect.internalId, systemId, externalId],
+            );
+          }
+          await write(
+            'updateDesiredProjectionsSetDeliveredProjectionByEntityIdAndInternalId',
+            [
+              effect.entityId,
+              effect.internalId,
+              effect.sourceSystemId,
+              effect.sourceExternalId,
+              effect.targetSystemId,
+            ],
+          );
+          return syncStorageSnapshot({
+            hasActiveMappings: (await read(
+                'selectActiveIdentityMapping',
+                [effect.entityId, effect.internalId],
+              )).rows[0] !== undefined,
+          });
+        },
+      }),
+      markDesiredProjectionsAbsent: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'markDesiredProjectionsAbsent',
+        },
+        execute: async () => {
+          await write(
+            effect.presentExternalIds.length === 0
+              ? 'updateDesiredProjectionsSetSourcePresentByEntityIdAndSourceSystemId'
+              : 'markMissingDesiredProjectionsAbsent',
+            [
+              effect.pollingRunId,
+              effect.entityId,
+              effect.sourceSystemId,
+              effect.targetSystemId,
+              ...effect.presentExternalIds,
+            ],
+          );
+          return (await read<{
+            internal_id: string;
+            source_external_id: string;
+            target_external_id: string | null;
+          }>(
+            'selectDesiredProjectionsByEntityIdAndSourceSystemId',
+            [
+              effect.entityId,
+              effect.sourceSystemId,
+              effect.targetSystemId,
+              effect.pollingRunId,
+            ],
+          )).rows.map((row) => ({
+            internalId: row.internal_id,
+            sourceExternalId: row.source_external_id,
+            ...(row.target_external_id === null
+              ? {}
+              : { targetExternalId: row.target_external_id }),
+          }));
+        },
+      }),
+      upsertReconciliationMapping: ({ entityId, mapping }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'identityDesiredState',
+            name: 'upsertReconciliationMapping',
+          },
+          execute: async () => {
+            const existing = (await read<{ internal_id: string }>(
+              'lockMappedIdentity',
+              [
+                entityId,
+                mapping.log.system_id,
+                mapping.log.external_id,
+              ],
+            )).rows[0];
+            if (
+              existing !== undefined &&
+              mapping.state === 'MAPPED' &&
+              existing.internal_id !== mapping.internalId
+            ) {
+              throw new Error(
+                `Mapped identity conflict for ${mapping.log.system_id}:` +
+                  mapping.log.external_id,
+              );
+            }
+            if (existing !== undefined) {
+              return { kind: 'NO_CHANGE', affectedRows: 0 } as const;
+            }
+            const unresolved = (await read<{
+              internal_id: string;
+              state: ReconciliationState;
+              identifier: string | null;
+            }>(
+              'lockUnresolvedIdentityMapping',
+              [
+                entityId,
+                mapping.log.system_id,
+                mapping.log.external_id,
+              ],
+            )).rows.find((row) =>
+              row.internal_id === mapping.internalId);
+            if (
+              unresolved?.state === mapping.state &&
+              unresolved.identifier === (mapping.log.identifier ?? null)
+            ) {
+              return { kind: 'NO_CHANGE', affectedRows: 0 } as const;
+            }
+            await write(
+              'upsertReconciliationMapping',
+              [
+                randomUUID(),
+                entityId,
+                mapping.log.system_id,
+                mapping.internalId,
+                mapping.log.external_id,
+                mapping.log.identifier ?? null,
+                mapping.state,
+              ],
+            );
+            return { kind: 'APPLIED', affectedRows: 1 } as const;
+          },
+        }),
+      archiveSupersededMappings: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'archiveSupersededMappings',
+        },
+        execute: async () => {
+          let affectedRows = 0;
+          for (const log of effect.logs) {
+            const rows = (await read<{ id: string; internal_id: string }>(
+              'lockUnresolvedIdentityMapping',
+              [effect.entityId, log.system_id, log.external_id],
+            )).rows;
+            const desired = new Set(
+              (effect.desiredMappings.get(log.id) ?? [])
+                .map(({ internalId }) => internalId),
+            );
+            const ids = selectEngineSupersededMappingIds(
+              rows.map((row) => ({
+                id: row.id,
+                internalId: row.internal_id,
+              })),
+              desired,
+              effect.outcomes.has(log.id),
+            );
+            for (const id of ids) {
+              affectedRows += (await write(
+                'updateMappingsSetStateById',
+                [id],
+              )).affectedRows;
+            }
+          }
+          return affectedRows === 0
+            ? { kind: 'NO_CHANGE', affectedRows: 0 } as const
+            : { kind: 'APPLIED', affectedRows } as const;
+        },
+      }),
       load: (input) => runSyncStorageOperation({
         operation: {
           dialect,
@@ -706,6 +1266,154 @@ export function createRemoteSyncStorageCapabilities(
           affectedRows: (await write(
             'completeBootstrapActivationTrigger',
             [transactionId],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      materializeTrigger: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'syncTarMaterialization',
+          name: 'materializeTrigger',
+        },
+        execute: async (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: (await write(
+            effect.status === 'processed'
+              ? 'recordProcessedSyncTrigger'
+              : 'upsertSyncProcessTrigger',
+            [
+              effect.transactionId,
+              effect.sourceSystem,
+              effect.eventType,
+              effect.sourceId,
+              JSON.stringify(effect.rawPayload),
+            ],
+          )).affectedRows > 0 ? 1 : 0,
+          expectedRows: 1,
+        }),
+      }),
+      updateTriggerPayload: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'syncTarMaterialization',
+          name: 'updateTriggerPayload',
+        },
+        execute: async (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: (await write(
+            'updateTriggersSetRawPayloadById',
+            [JSON.stringify(effect.rawPayload), effect.transactionId],
+          )).affectedRows,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+      materializeAction: ({ transactionId, actionIndex, action }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'syncTarMaterialization',
+            name: 'materializeAction',
+          },
+          execute: async () => {
+            const id = `${transactionId}:${actionIndex}`;
+            await write(
+              'upsertSyncAction',
+              [
+                id,
+                transactionId,
+                actionIndex,
+                action.targetSystem,
+                JSON.stringify(action.transformedPayload),
+                `${transactionId}#${actionIndex}#action`,
+                action.operation,
+                action.targetId ?? null,
+                action.mappingIntent === undefined
+                  ? null
+                  : JSON.stringify(action.mappingIntent),
+                action.dependencyActionIndexes === undefined
+                  ? null
+                  : JSON.stringify(action.dependencyActionIndexes),
+              ],
+            );
+            return id;
+          },
+        }),
+      linkActionToDesire: (identity) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'syncTarMaterialization',
+          name: 'linkActionToDesire',
+        },
+        execute: async (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: (await write(
+            'updateActionsSetDesireEntityIdByTransactionIdAndActionIndex',
+            [
+              identity.entityId,
+              identity.internalId,
+              identity.sourceSystemId,
+              identity.sourceExternalId,
+              identity.targetSystemId,
+              identity.generation,
+              identity.transactionId,
+              identity.actionIndex,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+      linkActionToCurrentDesire: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'syncTarMaterialization',
+          name: 'linkActionToCurrentDesire',
+        },
+        execute: async (storageOperation) => {
+          const current = (await read<{
+            source_system_id: string;
+            source_external_id: string;
+            generation: number | string;
+          }>(
+            'selectDesireObservationsByEntityIdAndInternalId',
+            [effect.entityId, effect.internalId, effect.targetSystemId],
+          )).rows[0];
+          if (current === undefined) {
+            return { kind: 'NO_CHANGE', affectedRows: 0 } as const;
+          }
+          return syncStorageMutationOutcome({
+            operation: storageOperation,
+            affectedRows: (await write(
+              'updateActionsSetDesireEntityIdByTransactionIdAndActionIndex',
+              [
+                effect.entityId,
+                effect.internalId,
+                current.source_system_id,
+                current.source_external_id,
+                effect.targetSystemId,
+                normalizeSyncStorageNumber(current.generation),
+                effect.transactionId,
+                effect.actionIndex,
+              ],
+            )).affectedRows,
+            expectedRows: 1,
+            zero: 'CONFLICT',
+          });
+        },
+      }),
+      resetDeliveryError: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'syncTarMaterialization',
+          name: 'resetDeliveryError',
+        },
+        execute: async (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: (await write(
+            'resetBootstrapDeliveryError',
+            [effect.deliveryStatus, effect.transactionId],
           )).affectedRows,
           expectedRows: 1,
         }),

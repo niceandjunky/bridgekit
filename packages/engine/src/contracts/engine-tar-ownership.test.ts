@@ -231,8 +231,8 @@ describe('Engine remaining persistence ownership', () => {
         ['activateBootstrapIn', ['replaceMapping']],
         ['applyContributionEffect', ['replaceMapping']],
         ['resolveCanonicalIdentity', ['resolveCanonicalIdentity']],
-        ['getMappedTargetState', ['loadMappedTargetState']],
-        ['upsertDesiredProjection', ['updateDesiredProjection']],
+        ['getMappedTargetState', ['loadMappedTarget']],
+        ['upsertDesiredProjection', ['upsertDesiredProjection']],
       ],
     );
   });
@@ -313,9 +313,17 @@ describe('Engine remaining persistence ownership', () => {
       'src/persistence/remote-sync-persistence.ts',
       [
         ['archiveSupersededMappings', [
-          'selectEngineSupersededMappingIds',
+          'archiveSupersededMappings',
         ]],
         ['bootstrapRequired', ['engineSyncBootstrapRequired']],
+      ],
+    );
+    assertFunctionCalls(
+      'src/persistence/remote-app-persistence-execution.ts',
+      [
+        ['archiveSupersededMappings', [
+          'selectEngineSupersededMappingIds',
+        ]],
       ],
     );
     for (const adapter of [
@@ -757,6 +765,13 @@ function functionLikeName(node: ts.Node): string | undefined {
     return node.name !== undefined && ts.isIdentifier(node.name)
       ? node.name.text
       : undefined;
+  }
+  if (
+    (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
+    && ts.isPropertyAssignment(node.parent)
+    && ts.isIdentifier(node.parent.name)
+  ) {
+    return node.parent.name.text;
   }
   return undefined;
 }
