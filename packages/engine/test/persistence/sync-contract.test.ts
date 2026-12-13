@@ -16,7 +16,10 @@ import {
   type TestAppDatabaseCase,
 } from '../support/live-app-database.js';
 import {
+  createAsyncEngineSyncLifecyclePersistenceEffects,
   getAsyncEngineSyncLifecycle,
+  registerAsyncEngineSyncLifecycle,
+  type AsyncEngineSyncLifecyclePersistenceEffects,
 } from '../../src/persistence/engine-sync-lifecycle.js';
 
 const databaseCases = allAppDatabaseCases().map((testCase) =>
@@ -44,6 +47,31 @@ describe.each(databaseCases)(
     it('persists schedules and Bootstrap admission under read-only inspection',
       async () => {
         const persistence = await openTestAppPersistence(testCase);
+        const transitionDispatches: {
+          readonly mode: 'read' | 'write';
+          readonly kind: string;
+        }[] = [];
+        const persistenceEffects =
+          createAsyncEngineSyncLifecyclePersistenceEffects(persistence.sync);
+        const recordingEffects: AsyncEngineSyncLifecyclePersistenceEffects = {
+          read: (operation) => {
+            transitionDispatches.push({
+              mode: 'read',
+              kind: operation.kind,
+            });
+            return persistenceEffects.read(operation);
+          },
+          write: (operation) => {
+            transitionDispatches.push({
+              mode: 'write',
+              kind: operation.kind,
+            });
+            return persistenceEffects.write(operation);
+          },
+        };
+        registerAsyncEngineSyncLifecycle(persistence, {
+          effects: recordingEffects,
+        });
         const lifecycle = getAsyncEngineSyncLifecycle(persistence);
         const processName = `matrix-sync-${randomUUID()}`;
         const definition = {
@@ -346,6 +374,12 @@ describe.each(databaseCases)(
             activeRunId: admitted.runId,
             revision: revised.revision,
           });
+          expect(transitionDispatches).toEqual(expect.arrayContaining([
+            { mode: 'read', kind: 'inspectBootstrap' },
+            { mode: 'write', kind: 'executeBootstrapOperatorCommand' },
+            { mode: 'write', kind: 'acquirePolling' },
+            { mode: 'read', kind: 'inspectSyncSchedule' },
+          ]));
         } finally {
           try {
             await persistence.execute(
