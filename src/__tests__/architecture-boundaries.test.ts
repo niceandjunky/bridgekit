@@ -704,6 +704,14 @@ describe('architecture boundaries', () => {
       relativePath: string,
       specifier: string,
     ): boolean => resolveImport(relativePath, specifier) === canonicalContract;
+    const staticString = (node: ts.Node | undefined): string | undefined =>
+      node !== undefined
+      && (
+        ts.isStringLiteral(node)
+        || ts.isNoSubstitutionTemplateLiteral(node)
+      )
+        ? node.text
+        : undefined;
     const persistenceModules = enginePackageModules.filter((module) =>
       module.relativePath.startsWith('persistence/'));
 
@@ -790,23 +798,19 @@ describe('architecture boundaries', () => {
           if (
             ts.isImportTypeNode(node)
             && ts.isLiteralTypeNode(node.argument)
-            && ts.isStringLiteral(node.argument.literal)
           ) {
-            specifier = node.argument.literal.text;
+            specifier = staticString(node.argument.literal);
           } else if (
             ts.isImportEqualsDeclaration(node)
             && ts.isExternalModuleReference(node.moduleReference)
             && node.moduleReference.expression !== undefined
-            && ts.isStringLiteral(node.moduleReference.expression)
           ) {
-            specifier = node.moduleReference.expression.text;
+            specifier = staticString(node.moduleReference.expression);
           } else if (
             ts.isCallExpression(node)
             && node.expression.kind === ts.SyntaxKind.ImportKeyword
-            && node.arguments[0] !== undefined
-            && ts.isStringLiteral(node.arguments[0])
           ) {
-            specifier = node.arguments[0].text;
+            specifier = staticString(node.arguments[0]);
           }
 
           if (
