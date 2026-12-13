@@ -88,7 +88,7 @@ import {
 import {
   executeEngineSyncBootstrapActivationCommand,
   executeEngineSyncBootstrapActivationTransition,
-  planEngineSyncBootstrapActivation,
+  planEngineSyncBootstrapActivationEvidence,
 } from './engine-sync-bootstrap-activation-transition.js';
 import {
   assertEngineSyncBootstrapPhase,
@@ -116,7 +116,10 @@ import type {
   SetSyncProcessPhaseCommand,
   SyncPersistenceContributionsProvider,
 } from './app-persistence-contract.js';
-import { completeProcessedTrigger } from './engine-tar.js';
+import {
+  completeProcessedTrigger,
+  materializeSyncBootstrapActivationTar,
+} from './engine-tar.js';
 import type {
   RemoteSyncPersistenceDatabase,
 } from './remote-app-persistence-execution-contract.js';
@@ -1723,41 +1726,10 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         ),
       recordActivation: async (record) => {
         const storage = getSelectedSyncStorageCapabilities(database);
-        await storage.syncTarMaterialization.materializeTrigger({
-          transactionId: record.transactionId,
-          sourceSystem: record.sourceSystem,
-          eventType: record.eventType,
-          sourceId: record.sourceId,
-          rawPayload: record.payload,
-          status: 'processed',
-        });
-        for (const action of record.actions) {
-          await storage.syncTarMaterialization.materializeAction({
-            transactionId: record.transactionId,
-            actionIndex: action.actionIndex,
-            action: {
-              targetSystem: action.targetSystem,
-              transformedPayload: action.transformedPayload,
-              operation: action.operation,
-              ...(action.targetId === undefined
-                ? {}
-                : { targetId: action.targetId }),
-              ...(action.mappingIntent === undefined
-                ? {}
-                : { mappingIntent: action.mappingIntent }),
-              ...(action.dependencyActionIndexes === undefined
-                ? {}
-                : {
-                    dependencyActionIndexes:
-                      action.dependencyActionIndexes,
-                  }),
-            },
-          });
-        }
-        await storage.syncTarMaterialization.resetDeliveryError({
-          transactionId: record.transactionId,
-          deliveryStatus: record.actions.length === 0 ? 'SUCCESS' : 'PENDING',
-        });
+        await materializeSyncBootstrapActivationTar(
+          storage.syncTarMaterialization,
+          record,
+        );
       },
       completeLifecycle: async (completion) => {
         const completed = await getSelectedSyncStorageCapabilities(database)
@@ -2552,64 +2524,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         `Sync Bootstrap run ${bootstrapRunId} lacks activation evidence`,
       );
     }
-    const run = evidence.value;
-    const pollingStorage = getSelectedSyncStorageCapabilities(
-      database,
-    ).pollingReconciliation;
-    const sourcePolling = await pollingStorage.load({
-      pollingRunId: run.sourcePollingRunId,
-    });
-    if (sourcePolling.kind === 'MISSING' ||
-        sourcePolling.value.status !== 'SUCCESS') {
-      throw new Error('Bootstrap activation source snapshot is incomplete');
-    }
-    const targetPolling = await pollingStorage.load({
-      pollingRunId: run.targetPollingRunId,
-    });
-    if (targetPolling.kind === 'MISSING' ||
-        targetPolling.value.status !== 'SUCCESS') {
-      throw new Error('Bootstrap activation target snapshot is incomplete');
-    }
-    const sourceLogs = await pollingStorage.listLogs({
-      pollingRunId: run.sourcePollingRunId,
-      systemId: run.sourceSystemId,
-      entityId: run.entityId,
-    });
-    const targetLogs = await pollingStorage.listLogs({
-      pollingRunId: run.targetPollingRunId,
-      systemId: run.targetSystemId,
-      entityId: run.entityId,
-    });
-    return planEngineSyncBootstrapActivation({
-      sourceSystemId: run.sourceSystemId,
-      targetSystemId: run.targetSystemId,
-      entityId: run.entityId,
-      sourcePollingRunId: run.sourcePollingRunId,
-      targetPollingRunId: run.targetPollingRunId,
-      sourceRecordCount: sourcePolling.value.recordCount,
-      targetRecordCount: targetPolling.value.recordCount,
-      outcomes: run.outcomes.map((outcome) => ({
-        systemId: outcome.identity.systemId,
-        externalId: outcome.identity.externalId,
-        outcome: outcome.outcome,
-        proposal: outcome.proposal,
-      })),
-      sourceRecords: sourceLogs.map((log) => ({
-        externalId: log.external_id,
-        payload: parseJsonObject(log.payload, 'source payload'),
-        transferProjection: parseJsonObject(
-          log.transfer_projection,
-          'desired projection',
-        ),
-      })),
-      targetRecords: targetLogs.map((log) => ({
-        externalId: log.external_id,
-        transferProjection: parseJsonObject(
-          log.transfer_projection,
-          'delivered projection',
-        ),
-      })),
-    });
+    return planEngineSyncBootstrapActivationEvidence(evidence.value);
   }
 
   private async advanceBootstrapIfReady(

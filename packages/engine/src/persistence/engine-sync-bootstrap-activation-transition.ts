@@ -18,6 +18,9 @@ import {
   type EngineSyncBootstrapSnapshotEvidence,
 } from './engine-sync-bootstrap-review-transition.js';
 import { SyncStorageOperationError } from './sync-storage-capabilities.js';
+import type {
+  SyncBootstrapActivationEvidenceStorageSnapshot,
+} from './sync-storage-capabilities.js';
 
 type EngineSyncBootstrapActivationMethod<Result> = Result | Promise<Result>;
 
@@ -291,6 +294,41 @@ export interface EngineSyncBootstrapActivationSnapshotRecord {
   readonly externalId: string;
   readonly payload?: Record<string, unknown>;
   readonly transferProjection: Record<string, unknown>;
+}
+
+export function planEngineSyncBootstrapActivationEvidence(
+  evidence: SyncBootstrapActivationEvidenceStorageSnapshot,
+): SyncBootstrapActivationPlan {
+  if (evidence.sourceRecordCount === null) {
+    throw new Error('Bootstrap activation source snapshot is incomplete');
+  }
+  if (evidence.targetRecordCount === null) {
+    throw new Error('Bootstrap activation target snapshot is incomplete');
+  }
+  return planEngineSyncBootstrapActivation({
+    sourceSystemId: evidence.sourceSystemId,
+    targetSystemId: evidence.targetSystemId,
+    entityId: evidence.entityId,
+    sourcePollingRunId: evidence.sourcePollingRunId,
+    targetPollingRunId: evidence.targetPollingRunId,
+    sourceRecordCount: evidence.sourceRecordCount,
+    targetRecordCount: evidence.targetRecordCount,
+    outcomes: evidence.outcomes.map((outcome) => ({
+      systemId: outcome.identity.systemId,
+      externalId: outcome.identity.externalId,
+      outcome: outcome.outcome,
+      proposal: outcome.proposal,
+    })),
+    sourceRecords: evidence.sourceRecords.map((record) => ({
+      ...record,
+      payload: { ...record.payload },
+      transferProjection: { ...record.transferProjection },
+    })),
+    targetRecords: evidence.targetRecords.map((record) => ({
+      ...record,
+      transferProjection: { ...record.transferProjection },
+    })),
+  });
 }
 
 export function planEngineSyncBootstrapActivation(input: {

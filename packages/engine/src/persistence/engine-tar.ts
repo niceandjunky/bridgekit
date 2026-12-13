@@ -14,7 +14,11 @@ import type { ActionOperation } from '../contracts/action-operation.js';
 import type { DesireActionIdentity } from '../contracts/desire-generation.js';
 import type {
   CompleteSyncTriggerProcessingInput,
+  RecordSyncBootstrapActivationInput,
 } from '../contracts/sync-persistence.js';
+import type {
+  SyncStorageTarMaterializationCapabilities,
+} from './sync-storage-capabilities.js';
 
 const DEFAULT_WEBHOOK_DEDUPLICATION_TTL_MS = 60 * 60 * 1000;
 
@@ -178,31 +182,6 @@ export interface TarActionPersistence {
     mappingIntent?: ActionDefinition['mappingIntent'],
     dependencyActionIndexes?: ActionDefinition['dependencyActionIndexes'],
   ): MaybePromise<string>;
-}
-
-export interface ProcessedTriggerTarInput {
-  readonly transactionId: string;
-  readonly sourceSystem: string;
-  readonly eventType: string;
-  readonly sourceId: string;
-  readonly rawPayload: unknown;
-  readonly actions: readonly ActionDefinition[];
-}
-
-interface ProcessedTriggerTarPersistence
-  extends TarActionPersistence {
-  logTrigger(
-    transactionId: string,
-    sourceSystem: string,
-    eventType: string,
-    sourceId: string,
-    rawPayload: unknown,
-  ): MaybePromise<boolean>;
-  updateTriggerStatus(
-    transactionId: string,
-    status: 'pending' | 'processing' | 'processed' | 'failed',
-    error?: string,
-  ): MaybePromise<void>;
 }
 
 export type EngineTarPersistenceEffects =
@@ -836,34 +815,53 @@ export function persistActionSet(
   );
 }
 
-export function recordProcessedTriggerTar(
-  tar: ProcessedTriggerTarPersistence,
-  input: ProcessedTriggerTarInput,
+export function materializeSyncBootstrapActivationTar(
+  storage: Pick<
+    SyncStorageTarMaterializationCapabilities,
+    'materializeTrigger' | 'materializeAction' | 'resetDeliveryError'
+  >,
+  input: RecordSyncBootstrapActivationInput,
 ): MaybePromise<void> {
   return chain(
-    tar.logTrigger(
-      input.transactionId,
-      input.sourceSystem,
-      input.eventType,
-      input.sourceId,
-      input.rawPayload,
+    storage.materializeTrigger({
+      transactionId: input.transactionId,
+      sourceSystem: input.sourceSystem,
+      eventType: input.eventType,
+      sourceId: input.sourceId,
+      rawPayload: input.payload,
+      status: 'processed',
+    }),
+    () => chain(
+      series(input.actions, (action) =>
+        storage.materializeAction({
+          transactionId: input.transactionId,
+          actionIndex: action.actionIndex,
+          action: {
+            targetSystem: action.targetSystem,
+            transformedPayload: action.transformedPayload,
+            operation: action.operation,
+            ...(action.targetId === undefined
+              ? {}
+              : { targetId: action.targetId }),
+            ...(action.mappingIntent === undefined
+              ? {}
+              : { mappingIntent: action.mappingIntent }),
+            ...(action.dependencyActionIndexes === undefined
+              ? {}
+              : {
+                  dependencyActionIndexes: action.dependencyActionIndexes,
+                }),
+          },
+        }),
+      ),
+      () => chain(
+        storage.resetDeliveryError({
+          transactionId: input.transactionId,
+          deliveryStatus: input.actions.length === 0 ? 'SUCCESS' : 'PENDING',
+        }),
+        () => undefined,
+      ),
     ),
-    (inserted) => {
-      if (!inserted) {
-        throw new TriggerLogError(
-          `Failed to log trigger: transaction ID ` +
-            `${input.transactionId} is already persisted`,
-        );
-      }
-      return chain(
-        persistActionSet(
-          tar,
-          input.transactionId,
-          input.actions,
-        ),
-        () => tar.updateTriggerStatus(input.transactionId, 'processed'),
-      );
-    },
   );
 }
 
