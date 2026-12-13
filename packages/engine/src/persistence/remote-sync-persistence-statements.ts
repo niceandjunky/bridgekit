@@ -35,6 +35,7 @@ export const remoteSyncStatements = {
   selectDesiredProjectionsByEntityIdAndSourceSystemId: 'selectDesiredProjectionsByEntityIdAndSourceSystemId',
   selectDesiredProjectionsByEntityIdAndInternalIdForUpdate: 'selectDesiredProjectionsByEntityIdAndInternalIdForUpdate',
   selectDesiredProjectionDeliveryState: 'selectDesiredProjectionDeliveryState',
+  selectSyncDesiredProjectionStorageState: 'selectSyncDesiredProjectionStorageState',
   selectMappingsByEntityId: 'selectMappingsByEntityId',
   selectCanonicalIdentity: 'selectCanonicalIdentity',
   selectActiveIdentityMapping: 'selectActiveIdentityMapping',
@@ -103,6 +104,7 @@ export const remoteSyncStatements = {
   selectTriggerDeliverySummary: 'selectTriggerDeliverySummary',
   selectBootstrapActivationActionCounts: 'selectBootstrapActivationActionCounts',
   selectSyncProcessPayload: 'selectSyncProcessPayload',
+  selectSyncTarMaterializationStorageState: 'selectSyncTarMaterializationStorageState',
   updateActionsSetStatusByDesireEntityIdAndDesireSourceSystemId: 'updateActionsSetStatusByDesireEntityIdAndDesireSourceSystemId',
   updateActionsSetDesireEntityIdByTransactionIdAndActionIndex: 'updateActionsSetDesireEntityIdByTransactionIdAndActionIndex',
   advanceDesireObservation: 'advanceDesireObservation',
@@ -139,6 +141,7 @@ export const remoteSyncStatements = {
   restoreSyncScheduleAfterBootstrap: 'restoreSyncScheduleAfterBootstrap',
   updateSyncSchedulesSetActiveRunIdByActiveRunIdAndTriggerId: 'updateSyncSchedulesSetActiveRunIdByActiveRunIdAndTriggerId',
   updateSyncSchedulesSetRecurrenceByProcessName: 'updateSyncSchedulesSetRecurrenceByProcessName',
+  updateSyncSchedulesSetRecurrenceByProcessNameAndRevision: 'updateSyncSchedulesSetRecurrenceByProcessNameAndRevision',
   updateSyncSchedulesSetActiveRunIdByProcessName: 'updateSyncSchedulesSetActiveRunIdByProcessName',
   updateSyncSchedulesSetBootstrapWasEnabledByProcessName: 'updateSyncSchedulesSetBootstrapWasEnabledByProcessName',
   updateSyncSchedulesSetNextDueAtByProcessName: 'updateSyncSchedulesSetNextDueAtByProcessName',
@@ -476,6 +479,13 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        FROM desired_projections
        WHERE entity_id = ? AND internal_id = ? AND target_system_id = ?
        LIMIT 1 FOR UPDATE`,
+  selectSyncDesiredProjectionStorageState: `SELECT
+         delivered_projection, delivered_at
+       FROM desired_projections
+       WHERE entity_id = ? AND internal_id = ?
+         AND source_system_id = ? AND source_external_id = ?
+         AND target_system_id = ?
+       LIMIT 1`,
   selectMappingsByEntityId: `SELECT COUNT(*) AS count FROM (
          SELECT internal_id FROM mappings
          WHERE entity_id = ? AND state = 'MAPPED'
@@ -747,6 +757,10 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
          ON actions.transaction_id = triggers.id
        WHERE triggers.id = ? GROUP BY triggers.id`,
   selectSyncProcessPayload: `SELECT raw_payload FROM triggers WHERE id = ?`,
+  selectSyncTarMaterializationStorageState: `SELECT
+          id, status, raw_payload
+        FROM triggers
+        WHERE id = ?`,
   updateActionsSetStatusByDesireEntityIdAndDesireSourceSystemId: `
           UPDATE actions
           SET status = 'SUPERSEDED',
@@ -1002,6 +1016,13 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
             revision = revision + 1,
             updated_at = CURRENT_TIMESTAMP
         WHERE process_name = ?
+      `,
+  updateSyncSchedulesSetRecurrenceByProcessNameAndRevision: `
+        UPDATE sync_schedules
+        SET recurrence = ?, time_zone = ?, next_due_at = ?,
+            revision = revision + 1,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE process_name = ? AND revision = ?
       `,
   updateSyncSchedulesSetActiveRunIdByProcessName: `
         UPDATE sync_schedules

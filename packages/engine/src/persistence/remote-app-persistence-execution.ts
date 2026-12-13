@@ -8,6 +8,8 @@ import {
 import {
   isRemoteSyncPersistenceReadStatement,
   isRemoteSyncPersistenceWriteStatement,
+  type RemoteSyncPersistenceReadStatement,
+  type RemoteSyncPersistenceWriteStatement,
 } from './remote-sync-persistence-statements.js';
 import type {
   RemoteAppPersistenceDialect,
@@ -19,6 +21,16 @@ import {
   createAsyncEngineIdentityState,
   type AsyncEngineIdentityPersistenceEffects,
 } from './engine-identity-state.js';
+import {
+  normalizeSyncStorageBoolean,
+  normalizeSyncStorageNumber,
+  normalizeSyncStorageTimestamp,
+  parseSyncStorageJsonObject,
+  runSyncStorageOperation,
+  syncStorageMutationOutcome,
+  syncStorageSnapshot,
+  type SyncStorageCapabilities,
+} from './sync-storage-capabilities.js';
 
 export type {
   RemoteAppPersistenceDialect,
@@ -74,6 +86,305 @@ export function createRemoteSyncPersistenceDatabase(
       })),
     ),
   };
+}
+
+export function createRemoteSyncStorageCapabilities(
+  execution: RemoteAppPersistenceExecution,
+  host: RemoteAppPersistenceExecutionHost,
+): SyncStorageCapabilities {
+  const dialect = execution.dialect;
+  const read = <Row extends Record<string, unknown>>(
+    operation: RemoteSyncPersistenceReadStatement,
+    parameters: readonly unknown[] = [],
+  ) => execution.syncStatements.read<Row>(host, operation, parameters);
+  const write = (
+    operation: RemoteSyncPersistenceWriteStatement,
+    parameters: readonly unknown[],
+  ) => execution.syncStatements.write(host, operation, parameters);
+  return {
+    schedule: {
+      load: ({ processName }) => runSyncStorageOperation({
+        operation: { dialect, capability: 'schedule', name: 'load' },
+        execute: async () => {
+          const row = (await read<{
+            process_name: string;
+            recurrence: string | Record<string, unknown>;
+            time_zone: string;
+            enabled: number | boolean;
+            next_due_at: string | Date;
+            active_run_id: string | null;
+            revision: number | string;
+          }>(
+            'selectSyncSchedule',
+            [processName],
+          )).rows[0];
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            processName: row.process_name,
+            recurrence: parseSyncStorageJsonObject(
+              row.recurrence,
+              'Sync Schedule recurrence',
+            ),
+            timeZone: row.time_zone,
+            enabled: normalizeSyncStorageBoolean(row.enabled),
+            nextDueAt: requireTimestamp(row.next_due_at),
+            activeRunId: row.active_run_id,
+            revision: normalizeSyncStorageNumber(row.revision),
+          });
+        },
+      }),
+      updateRecurrence: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'schedule',
+          name: 'updateRecurrence',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'updateSyncSchedulesSetRecurrenceByProcessNameAndRevision',
+            [
+            JSON.stringify(effect.recurrence),
+            effect.timeZone,
+            effect.nextDueAt,
+            effect.processName,
+            effect.expectedRevision,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+    },
+    syncOccurrence: {
+      load: ({ syncRunId }) => runSyncStorageOperation({
+        operation: { dialect, capability: 'syncOccurrence', name: 'load' },
+        execute: async () => {
+          const row = await execution.syncLifecycle.loadRunForUpdate(
+            host,
+            syncRunId,
+          );
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            syncRunId,
+            phase: row.phase,
+            leaseOwner: row.lease_owner,
+            leaseExpiresAt: normalizeSyncStorageTimestamp(
+              row.lease_expires_at,
+            ),
+            completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+          });
+        },
+      }),
+      claimPhase: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'syncOccurrence',
+          name: 'claimPhase',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: await execution.syncLifecycle.updateRunPhase(
+            host,
+            effect,
+          ),
+          expectedRows: 1,
+          success: 'CLAIMED',
+          zero: 'CONFLICT',
+        }),
+      }),
+    },
+    pollingReconciliation: {
+      load: ({ pollingRunId }) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'pollingReconciliation',
+          name: 'load',
+        },
+        execute: async () => {
+          const row = (await read<{
+            id: string;
+            status: string;
+            completed_at: string | Date | null;
+            record_count: number | string;
+            error_message: string | null;
+          }>(
+            'selectPollingRunsById',
+            [pollingRunId],
+          )).rows[0];
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            pollingRunId: row.id,
+            status: row.status,
+            recordCount: normalizeSyncStorageNumber(row.record_count),
+            completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+            errorMessage: row.error_message,
+          });
+        },
+      }),
+      fail: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'pollingReconciliation',
+          name: 'fail',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'updatePollingRunsSetStatusById',
+            [effect.errorMessage, effect.pollingRunId],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+    },
+    bootstrap: {
+      load: ({ bootstrapRunId }) => runSyncStorageOperation({
+        operation: { dialect, capability: 'bootstrap', name: 'load' },
+        execute: async () => {
+          const row = (await read<{
+            id: string;
+            process_name: string;
+            status: string;
+            started_at: string | Date;
+            completed_at: string | Date | null;
+            error_message: string | null;
+          }>(
+            'selectBootstrapRunById',
+            [bootstrapRunId],
+          )).rows[0];
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            bootstrapRunId: row.id,
+            processName: row.process_name,
+            status: row.status,
+            startedAt: requireTimestamp(row.started_at),
+            completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+            errorMessage: row.error_message,
+          });
+        },
+      }),
+      fail: (effect) => runSyncStorageOperation({
+        operation: { dialect, capability: 'bootstrap', name: 'fail' },
+        conflictOnKnownDuplicate: true,
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'failBootstrapRun',
+            [effect.errorMessage, effect.bootstrapRunId],
+          )).affectedRows,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+    },
+    identityDesiredState: {
+      load: (input) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'load',
+        },
+        execute: async () => {
+          const row = (await read<{
+            delivered_projection: string | Record<string, unknown> | null;
+            delivered_at: string | Date | null;
+          }>(
+            'selectSyncDesiredProjectionStorageState',
+            [
+            input.entityId,
+            input.internalId,
+            input.sourceSystemId,
+            input.sourceExternalId,
+            input.targetSystemId,
+            ],
+          )).rows[0];
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            entityId: input.entityId,
+            internalId: input.internalId,
+            targetSystemId: input.targetSystemId,
+            deliveredProjection: row.delivered_projection === null
+              ? null
+              : parseSyncStorageJsonObject(
+                  row.delivered_projection,
+                  'Desired Projection delivered projection',
+                ),
+            deliveredAt: normalizeSyncStorageTimestamp(row.delivered_at),
+          });
+        },
+      }),
+      clearDeliveredProjection: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'clearDeliveredProjection',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'updateDesiredProjectionsSetDeliveredProjectionByEntityIdAndInternalId',
+            [
+            effect.entityId,
+            effect.internalId,
+            effect.sourceSystemId,
+            effect.sourceExternalId,
+            effect.targetSystemId,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+    },
+    syncTarMaterialization: {
+      load: ({ transactionId }) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'syncTarMaterialization',
+          name: 'load',
+        },
+        execute: async () => {
+          const row = (await read<{
+            id: string;
+            status: string;
+            raw_payload: string | Record<string, unknown>;
+          }>(
+            'selectSyncTarMaterializationStorageState',
+            [transactionId],
+          )).rows[0];
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            transactionId: row.id,
+            status: row.status,
+            rawPayload: parseSyncStorageJsonObject(
+              row.raw_payload,
+              'Sync TAR raw payload',
+            ),
+          });
+        },
+      }),
+      complete: ({ transactionId }) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'syncTarMaterialization',
+          name: 'complete',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'completeBootstrapActivationTrigger',
+            [transactionId],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+    },
+  };
+}
+
+function requireTimestamp(value: unknown): string {
+  const timestamp = normalizeSyncStorageTimestamp(value);
+  if (timestamp === null) throw new Error('Expected a timestamp');
+  return timestamp;
 }
 
 export function createRemoteAppPersistenceIdentityEffects(

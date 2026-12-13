@@ -2,20 +2,35 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AsyncEntityPersistenceDatabase } from '../../src/contracts/entity-persistence.js';
 import type {
+  AsyncAppPersistenceSession,
+} from '../../src/persistence/app-persistence-contract.js';
+import type {
   RemoteAppPersistenceExecutionHost,
 } from '../../src/persistence/remote-app-persistence-execution-contract.js';
 import {
   createAsyncEngineRetention,
 } from '../../src/persistence/engine-retention.js';
 import {
+  getSelectedSyncStorageCapabilities,
+} from '../../src/persistence/sync-storage-capabilities.js';
+import {
   selectRemoteAppPersistenceExecution,
 } from '../../src/persistence/remote-app-persistence-execution.js';
+import {
+  RemoteAppPersistence,
+} from '../../src/persistence/remote-app-persistence.js';
 import {
   resolveMysqlRemoteSyncStatement,
 } from '../../src/persistence/mysql-sync-persistence-statements.js';
 import {
   remoteSyncStatements,
 } from '../../src/persistence/remote-sync-persistence-statements.js';
+import {
+  SyncStorageOperationError,
+  runSyncStorageOperation,
+  syncStorageMutationOutcome,
+  syncStorageSnapshot,
+} from '../../src/persistence/sync-storage-capabilities.js';
 
 type MysqlFamilyDialect = 'mysql' | 'mariadb';
 
@@ -95,6 +110,84 @@ function createMysqlFamilyRetentionEffects(dialect: MysqlFamilyDialect) {
 }
 
 describe('Remote APP persistence statement adaptation', () => {
+  it('normalizes semantic snapshots and mutation outcomes', () => {
+    expect(syncStorageSnapshot({ processName: 'process-1' })).toEqual({
+      kind: 'FOUND',
+      value: { processName: 'process-1' },
+    });
+    expect(syncStorageSnapshot(undefined)).toEqual({ kind: 'MISSING' });
+    expect(syncStorageMutationOutcome({
+      operation: {
+        dialect: 'sqlite',
+        capability: 'syncOccurrence',
+        name: 'claimRun',
+      },
+      affectedRows: 1,
+      expectedRows: 1,
+      success: 'CLAIMED',
+    })).toEqual({ kind: 'CLAIMED', affectedRows: 1 });
+    expect(syncStorageMutationOutcome({
+      operation: {
+        dialect: 'postgres',
+        capability: 'schedule',
+        name: 'updateRecurrence',
+      },
+      affectedRows: 0,
+      expectedRows: 1,
+    })).toEqual({ kind: 'NO_CHANGE', affectedRows: 0 });
+    expect(() => syncStorageMutationOutcome({
+      operation: {
+        dialect: 'sqlite',
+        capability: 'schedule',
+        name: 'updateRecurrence',
+      },
+      affectedRows: 2,
+      expectedRows: 1,
+    })).toThrow(SyncStorageOperationError);
+  });
+
+  it('preserves unknown failures with semantic operation context', async () => {
+    const failure = new Error('connection reset');
+
+    await expect(runSyncStorageOperation({
+      operation: {
+        dialect: 'postgres',
+        capability: 'bootstrap',
+        name: 'loadRun',
+      },
+      execute: async () => {
+        throw failure;
+      },
+    })).rejects.toMatchObject({
+      name: 'SyncStorageOperationError',
+      operation: 'bootstrap.loadRun',
+      dialect: 'postgres',
+      cause: failure,
+    });
+  });
+
+  it.each([
+    { dialect: 'postgres', code: '23505' },
+    { dialect: 'mysql', code: 'ER_DUP_ENTRY' },
+    { dialect: 'mariadb', code: 'ER_DUP_ENTRY' },
+    { dialect: 'sqlite', code: 'SQLITE_CONSTRAINT_UNIQUE' },
+  ] as const)(
+    'normalizes known $dialect conflicts as expected outcomes',
+    async ({ dialect, code }) => {
+      await expect(runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'persistMapping',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: async () => {
+          throw { code };
+        },
+      })).resolves.toEqual({ kind: 'CONFLICT', affectedRows: 0 });
+    },
+  );
+
   it('resolves every Sync operation to native MySQL SQL', () => {
     const parameters = Array.from(
       { length: 20 },
@@ -310,6 +403,179 @@ describe.each([
 ] as const)(
   '$dialect APP persistence operation execution',
   ({ dialect }) => {
+    it('selects the private storage groups at remote adapter composition',
+      async () => {
+        const execute = vi.fn<
+          AsyncEntityPersistenceDatabase['execute']
+        >(async () => ({ rows: [], affectedRows: 0 }));
+        const session: AsyncAppPersistenceSession = {
+          dialect,
+          execute,
+          transaction: (operation) => operation({ execute }),
+          health: async () => ({ dialect, healthy: true }),
+          close: async () => undefined,
+        };
+        const persistence = new RemoteAppPersistence(
+          session,
+          undefined,
+          {},
+          selectRemoteAppPersistenceExecution(dialect),
+        );
+
+        try {
+          const storage = getSelectedSyncStorageCapabilities(persistence);
+          expect(storage).toHaveProperty('schedule');
+          expect(storage).toHaveProperty('syncOccurrence');
+          expect(storage).toHaveProperty('pollingReconciliation');
+          expect(storage).toHaveProperty('bootstrap');
+          expect(storage).toHaveProperty('identityDesiredState');
+          expect(storage).toHaveProperty('syncTarMaterialization');
+          expect(persistence.sync).not.toHaveProperty(
+            'storageCapabilities',
+          );
+        } finally {
+          await persistence.close();
+        }
+      });
+
+    it('normalizes remote Sync snapshots and claims at the storage seam',
+      async () => {
+        const execute = vi.fn<
+          AsyncEntityPersistenceDatabase['execute']
+        >(async (sql) => {
+          const statement = String(sql);
+          if (statement.includes('FROM sync_schedules')) {
+            return {
+              rows: [{
+                process_name: 'process-1',
+                recurrence: '{"type":"hourly","minute":15}',
+                time_zone: 'UTC',
+                enabled: dialect === 'postgres' ? true : 1,
+                next_due_at: dialect === 'postgres'
+                  ? new Date('2030-01-01T02:00:00.000Z')
+                  : '2030-01-01 02:00:00.000000',
+                active_run_id: null,
+                revision: dialect === 'postgres' ? 7 : '7',
+              }],
+              affectedRows: 1,
+            };
+          }
+          if (statement.includes('FROM desired_projections')) {
+            return {
+              rows: [{
+                delivered_projection: '{"id":"record-1"}',
+                delivered_at: '2030-01-01 02:03:04.000000',
+              }],
+              affectedRows: 1,
+            };
+          }
+          if (
+            statement.includes('FROM triggers')
+            && statement.includes('SELECT')
+          ) {
+            return {
+              rows: [{
+                id: 'trigger-1',
+                status: 'processed',
+                raw_payload: '{"record":1}',
+              }],
+              affectedRows: 1,
+            };
+          }
+          return { rows: [], affectedRows: 1 };
+        });
+        const session: AsyncAppPersistenceSession = {
+          dialect,
+          execute,
+          transaction: (operation) => operation({ execute }),
+          health: async () => ({ dialect, healthy: true }),
+          close: async () => undefined,
+        };
+        const persistence = new RemoteAppPersistence(
+          session,
+          undefined,
+          {},
+          selectRemoteAppPersistenceExecution(dialect),
+        );
+
+        try {
+          const storage = getSelectedSyncStorageCapabilities(persistence);
+          await expect(storage.schedule.load({
+            processName: 'process-1',
+          })).resolves.toEqual({
+            kind: 'FOUND',
+            value: {
+              processName: 'process-1',
+              recurrence: { type: 'hourly', minute: 15 },
+              timeZone: 'UTC',
+              enabled: true,
+              nextDueAt: '2030-01-01T02:00:00.000Z',
+              activeRunId: null,
+              revision: 7,
+            },
+          });
+          await expect(storage.syncOccurrence.claimPhase({
+            syncRunId: 'run-1',
+            leaseOwner: 'worker-1',
+            leaseFenceAt: null,
+            phase: 'POLLING',
+          })).resolves.toEqual({
+            kind: 'CLAIMED',
+            affectedRows: 1,
+          });
+          const claimSql = String(execute.mock.calls.find(([sql]) =>
+            String(sql).includes('UPDATE sync_runs')
+          )?.[0]);
+          expect(claimSql.includes('::timestamptz')).toBe(
+            dialect === 'postgres',
+          );
+          await expect(storage.identityDesiredState.load({
+            entityId: 'entity-1',
+            internalId: 'internal-1',
+            sourceSystemId: 'source-1',
+            sourceExternalId: 'source-record-1',
+            targetSystemId: 'target-1',
+          })).resolves.toEqual({
+            kind: 'FOUND',
+            value: {
+              entityId: 'entity-1',
+              internalId: 'internal-1',
+              targetSystemId: 'target-1',
+              deliveredProjection: { id: 'record-1' },
+              deliveredAt: '2030-01-01T02:03:04.000Z',
+            },
+          });
+          const desiredRead = execute.mock.calls.find(([sql]) =>
+            String(sql).includes('FROM desired_projections')
+          );
+          expect(desiredRead?.[1]).toEqual([
+            'entity-1',
+            'internal-1',
+            'source-1',
+            'source-record-1',
+            'target-1',
+          ]);
+          const triggerReadCount = execute.mock.calls.filter(([sql]) =>
+            String(sql).includes('FROM triggers')
+          ).length;
+          await expect(storage.syncTarMaterialization.load({
+            transactionId: 'trigger-1',
+          })).resolves.toEqual({
+            kind: 'FOUND',
+            value: {
+              transactionId: 'trigger-1',
+              status: 'processed',
+              rawPayload: { record: 1 },
+            },
+          });
+          expect(execute.mock.calls.filter(([sql]) =>
+            String(sql).includes('FROM triggers')
+          )).toHaveLength(triggerReadCount + 1);
+        } finally {
+          await persistence.close();
+        }
+      });
+
     it('loads normalized TAR facts and orders concrete delete effects',
       async () => {
         const execute = vi.fn<
