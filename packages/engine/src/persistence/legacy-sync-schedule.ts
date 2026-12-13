@@ -63,10 +63,15 @@ export class LegacySyncSchedulePersistence {
   public async advance(
     definition: SyncScheduleDefinition,
     options: SyncScheduleAdvancementOptions,
+    register?: (
+      input: SyncScheduleDefinition,
+      now: Date,
+    ) => SyncScheduleRegistration,
   ): Promise<SyncScheduleAdvancementOutcome> {
     return await new SyncScheduleService(this.database).advance(
       definition,
       options,
+      register,
     );
   }
 

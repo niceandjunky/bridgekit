@@ -45,9 +45,13 @@ export class SyncScheduleService {
   public async advance(
     definition: SyncScheduleDefinition,
     options: SyncScheduleAdvancementOptions,
+    register?: (
+      input: SyncScheduleDefinition,
+      now: Date,
+    ) => SyncScheduleRegistration,
   ): Promise<SyncScheduleAdvancementOutcome> {
     return await advanceSyncSchedule(
-      this.createAdvancementAdapter(),
+      this.createAdvancementAdapter(register),
       definition,
       options,
     );
@@ -98,9 +102,16 @@ export class SyncScheduleService {
     });
   }
 
-  private createAdvancementAdapter(): SyncScheduleAdvancementAdapter {
+  private createAdvancementAdapter(
+    register?: (
+      input: SyncScheduleDefinition,
+      now: Date,
+    ) => SyncScheduleRegistration,
+  ): SyncScheduleAdvancementAdapter {
     return {
-      register: (definition, now) => this.register(definition, now),
+      register: register ?? (
+        (input, now) => this.register(input, now)
+      ),
       loadSchedule: (processName) => this.loadScheduleOrThrow(processName),
       isBootstrapRequired: (processName) =>
         this.database.sync.isBootstrapRequired(processName),

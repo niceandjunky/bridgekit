@@ -12,6 +12,9 @@ import type {
   DatabaseConnection,
 } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
+import {
+  LegacySyncSchedulePersistence,
+} from '../../src/persistence/legacy-sync-schedule.js';
 import { AsyncSyncScheduleService } from '../../src/sync/async-schedule.js';
 import {
   createRemoteSyncPersistence,
@@ -600,6 +603,36 @@ describe('SyncScheduleService', () => {
         status: 'RETRY_RELEASED',
         processName: definition.processName,
       });
+    });
+
+  it('preserves the legacy registration override during advancement',
+    async () => {
+      const database = initializeDatabase(':memory:');
+      databases.push(database);
+      const definition = createAdvancementDefinition(
+        'legacy-advancement-registration',
+      );
+      const register = vi.fn((
+        input: SyncScheduleDefinition,
+        now: Date,
+      ) => database.sync.registerSyncSchedule({ ...input, now }));
+      const now = new Date('2026-01-10T10:30:00.000Z');
+
+      await expect(
+        new LegacySyncSchedulePersistence(database).advance(
+          definition,
+          {
+            owner: 'worker-a',
+            now,
+            processClaim: vi.fn(),
+          },
+          register,
+        ),
+      ).resolves.toEqual({
+        status: 'IDLE',
+        processName: definition.processName,
+      });
+      expect(register).toHaveBeenCalledWith(definition, now);
     });
 
   it('recomputes a remote schedule occurrence on recurrence revision',
