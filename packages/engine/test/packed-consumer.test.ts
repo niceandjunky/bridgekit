@@ -78,6 +78,61 @@ const publicRuntimeExports = [
   'validateHostContribution',
   'validateHostDriverContributions',
 ];
+const removedSyncTypeExports = [
+  'PollingSystemRegistration',
+  'PollingEntityRegistration',
+  'ReconciliationMappingUpdate',
+  'ReconciliationDesiredProjection',
+  'SyncBootstrapOutcome',
+  'SyncBootstrapCounts',
+  'SyncBootstrapReviewDecision',
+  'SyncBootstrapReviewContext',
+  'SyncBootstrapPairing',
+  'SyncBootstrapDeliveryStatus',
+  'SyncBootstrapActivationRecordResult',
+  'TriggerProvenance',
+  'RecordSyncBootstrapActivationInput',
+  'SyncBootstrapRefreshInput',
+  'StartSyncBootstrapCommand',
+  'PersistedSyncBootstrapSnapshots',
+  'SyncBootstrapInspectionRun',
+  'SyncBootstrapActionCounts',
+  'SyncBootstrapInspectionReviewCounts',
+  'SyncBootstrapInspectionReviewCase',
+  'SyncBootstrapInspectionSchedule',
+  'BeginSyncBootstrapInput',
+  'AcquirePollingInput',
+  'SyncPersistenceContributionKind',
+  'SyncPersistenceContributionOutcome',
+  'SyncPersistenceContributionPlan',
+  'SyncPersistenceContributionRegistration',
+  'SyncPersistenceContributionPlanIterator',
+  'SyncPersistenceContributionExecution',
+  'SyncPersistenceContributionDefinition',
+  'SyncPersistenceCommandErrorCode',
+  'SyncPersistenceBootstrapInspection',
+  'AcceptSyncBootstrapProposalsInput',
+  'SyncBootstrapProposalAcceptanceCounts',
+  'SyncBootstrapProposalAcceptanceResult',
+  'InspectSyncBootstrapInput',
+  'RequestManualSyncRunInput',
+  'AcceptedManualSyncRunRequest',
+  'RejectedManualSyncRunRequest',
+  'InspectSyncScheduleInput',
+  'EnableSyncScheduleInput',
+  'DisableSyncScheduleInput',
+  'UpdateSyncScheduleRecurrenceInput',
+  'SyncPersistenceOccurrenceResult',
+  'SyncPersistencePollingResult',
+  'SyncProcessContributionEvidence',
+  'ReconciliationContributionEvidence',
+  'SyncPersistenceAbsentProjection',
+  'SyncPersistenceFinalizedAbsenceResult',
+  'SyncTriggerDesireEffect',
+  'CompleteSyncTriggerProcessingInput',
+  'SyncBootstrapActivationContributionContext',
+  'SyncPersistenceBootstrapRefreshInspection',
+];
 
 beforeAll(() => {
   temporaryRoot = mkdtempSync(
@@ -404,8 +459,15 @@ beforeAll(() => {
       outDir: consumerRoot,
       target: 'ES2023',
     },
-    include: ['consumer.ts'],
+    include: ['consumer.ts', 'removed-type-exports.ts'],
   }));
+  writeFileSync(
+    path.join(temporaryRoot, 'removed-type-exports.ts'),
+    removedSyncTypeExports.map((name) =>
+      `// @ts-expect-error ${name} is an Engine implementation detail.\n` +
+      `import type { ${name} } from '@niceandjunky/bridgekit-engine';\n`
+    ).join('\n'),
+  );
 }, 180_000);
 
 afterAll(() => {

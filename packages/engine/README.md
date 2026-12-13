@@ -79,10 +79,12 @@ The package does not publish or support deep import paths.
   Schedule commands use the public Sync Persistence module directly; schedule
   claim and lease advancement stays private to the Engine.
 
-The package also exports the TypeScript types associated with Engine
+The package also exports the semantic TypeScript types associated with Engine
 Configuration, Host Contribution, definitions, registries, Process Reactions,
 Action Delivery, entity persistence, polling, reconciliation, desire
-generation, and synchronization.
+generation, and synchronization. Primitive persistence commands and storage,
+transition, and contribution implementation details remain private to the
+Engine.
 
 The Engine owns persistence, TAR handling, HTTP hosting, Trigger Processing,
 Action Delivery, retries, schedules, cleanup, and Bree worker scheduling.
