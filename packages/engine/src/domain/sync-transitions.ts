@@ -597,22 +597,21 @@ function pairingForRecord(
   sourceSystemId: string,
   targetSystemId: string,
 ): SyncBootstrapPairing {
-  if (record.identity.systemId === sourceSystemId) {
-    return {
-      sourceSystemRecordId: record.identity.externalId,
-      targetSystemRecordId: candidateId,
-    };
+  if (
+    record.identity.systemId !== sourceSystemId
+    && record.identity.systemId !== targetSystemId
+  ) {
+    return corrupt(
+      `Bootstrap proposal ${record.identity.systemId}:` +
+        `${record.identity.externalId} has an unknown system`,
+    );
   }
-  if (record.identity.systemId === targetSystemId) {
-    return {
-      sourceSystemRecordId: candidateId,
-      targetSystemRecordId: record.identity.externalId,
-    };
-  }
-  return corrupt(
-    `Bootstrap proposal ${record.identity.systemId}:` +
-      `${record.identity.externalId} has an unknown system`,
-  );
+  return resolveBootstrapPairing({
+    reviewCaseSystemId: record.identity.systemId,
+    reviewCaseSystemRecordId: record.identity.externalId,
+    candidateSystemRecordId: candidateId,
+    sourceSystemId,
+  });
 }
 
 function candidateIdentityForRecord(
