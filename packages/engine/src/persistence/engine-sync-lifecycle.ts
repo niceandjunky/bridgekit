@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   AcquirePollingInput,
-  ManualSyncRunRequest,
   PollingRecord,
   RecordSyncBootstrapActivationInput,
   ResolvedSyncBootstrapOperatorCommand,
@@ -16,7 +15,6 @@ import type {
   SyncBootstrapReviewDecision,
   SyncPersistencePollingResult,
   SyncProcessContributionEvidence,
-  RequestManualSyncRunInput,
 } from '../contracts/sync-persistence.js';
 import { validateActionDependencies } from '../contracts/action-dependency.js';
 import type {
@@ -35,10 +33,9 @@ import {
 
 export * from './engine-sync-lifecycle-transitions.js';
 export * from './engine-sync-occurrence-transition.js';
+export * from './engine-sync-schedule-transition.js';
 
 type SyncBootstrapPhase = SyncPersistenceBootstrapInspection['phase'];
-type ManualRunRejectionReason =
-  Extract<ManualSyncRunRequest, { accepted: false }>['reason'];
 
 export interface EngineSyncHistoryFacts {
   readonly current?: boolean;
@@ -171,14 +168,6 @@ export function classifyEngineSyncRunHistory(
   });
 }
 
-export type EngineSyncScheduleAdmission =
-  | 'ADMITTED'
-  | 'SCHEDULE_NOT_REGISTERED'
-  | 'BOOTSTRAP_REQUIRED'
-  | 'SCHEDULE_DISABLED'
-  | 'ACTIVE_RUN'
-  | 'OCCURRENCE_EXISTS';
-
 export interface EngineSyncBootstrapReviewAttribution {
   readonly reviewer: string;
   readonly reason: string;
@@ -187,21 +176,6 @@ export interface EngineSyncBootstrapReviewAttribution {
 export interface EngineSyncBootstrapSnapshotEvidence {
   readonly sourcePollingRunId: string;
   readonly targetPollingRunId: string;
-}
-
-export interface EngineSyncScheduleIntent {
-  readonly bootstrapWasEnabled: boolean | null;
-  readonly enabled: boolean;
-  readonly revisionIncrement: 0 | 1;
-}
-
-export interface EngineSyncOccurrenceIdentity {
-  readonly sourceId: string;
-  readonly rawPayload: {
-    readonly processName: string;
-    readonly scheduledOccurrenceAt: string;
-    readonly manual?: true;
-  };
 }
 
 export function resolveEngineSyncBootstrapOperatorCommand(
@@ -246,23 +220,6 @@ export function resolveEngineSyncBootstrapOperatorCommand(
   }
 }
 
-export function planEngineSyncScheduleIntent(input: {
-  readonly bootstrapRequired: boolean;
-  readonly currentEnabled: boolean;
-  readonly storedBootstrapIntent: boolean | null;
-  readonly requestedEnabled: boolean;
-}): EngineSyncScheduleIntent {
-  const previousIntent =
-    input.storedBootstrapIntent ?? input.currentEnabled;
-  return {
-    bootstrapWasEnabled: input.bootstrapRequired
-      ? input.requestedEnabled
-      : null,
-    enabled: input.bootstrapRequired ? false : input.requestedEnabled,
-    revisionIncrement: previousIntent === input.requestedEnabled ? 0 : 1,
-  };
-}
-
 export function resolveEngineSyncBootstrapScheduleRestoration(input: {
   readonly storedBootstrapIntent: boolean | null;
   readonly scheduleWasEnabledBeforeBootstrap: boolean | undefined;
@@ -285,64 +242,6 @@ export function engineSyncBootstrapRequired(input: {
   if (input.hasActiveRun) return true;
   if (input.policy !== 'required-once') return false;
   return !input.hasSuccessfulRun;
-}
-
-export function shouldEngineAwaitSyncBootstrapStart(input: {
-  readonly policy: 'none' | 'required-once';
-  readonly latestBootstrapRunId: string | undefined;
-}): boolean {
-  return input.policy === 'required-once' &&
-    input.latestBootstrapRunId === undefined;
-}
-
-export function planEngineSyncOccurrenceIdentity(input: {
-  readonly processName: string;
-  readonly scheduledOccurrenceAt: string;
-  readonly sourceKind: 'schedule' | 'manual';
-}): EngineSyncOccurrenceIdentity {
-  const manual = input.sourceKind === 'manual';
-  return {
-    sourceId:
-      `${input.sourceKind}:${input.processName}:` +
-      input.scheduledOccurrenceAt,
-    rawPayload: {
-      processName: input.processName,
-      scheduledOccurrenceAt: input.scheduledOccurrenceAt,
-      ...(manual ? { manual: true } : {}),
-    },
-  };
-}
-
-export function engineManualSyncRunOccurrenceAt(
-  input: RequestManualSyncRunInput,
-): string {
-  return (input.requestedAt ?? new Date()).toISOString();
-}
-
-export function engineManualSyncRunRejection(input: {
-  readonly scheduleRegistered: boolean;
-  readonly bootstrapRequired: boolean;
-  readonly enabled: boolean;
-  readonly activeRunId: string | undefined;
-  readonly existingRunId: string | undefined;
-}): ManualRunRejectionReason | undefined {
-  const admission = evaluateEngineSyncScheduleAdmission(input);
-  return admission === 'ADMITTED' ? undefined : admission;
-}
-
-export function evaluateEngineSyncScheduleAdmission(input: {
-  readonly scheduleRegistered: boolean;
-  readonly bootstrapRequired: boolean;
-  readonly enabled: boolean;
-  readonly activeRunId?: string;
-  readonly existingRunId?: string;
-}): EngineSyncScheduleAdmission {
-  if (!input.scheduleRegistered) return 'SCHEDULE_NOT_REGISTERED';
-  if (input.bootstrapRequired) return 'BOOTSTRAP_REQUIRED';
-  if (!input.enabled) return 'SCHEDULE_DISABLED';
-  if (input.activeRunId !== undefined) return 'ACTIVE_RUN';
-  if (input.existingRunId !== undefined) return 'OCCURRENCE_EXISTS';
-  return 'ADMITTED';
 }
 
 export function assertEngineSyncRunLease(input: {

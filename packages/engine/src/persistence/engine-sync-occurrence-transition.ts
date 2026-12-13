@@ -148,6 +148,53 @@ export interface AsyncEngineSyncOccurrenceRecoveryEffects<Result> {
   ): Promise<Result>;
 }
 
+export interface EngineSyncOccurrenceRecoveryTransitionEffects<Result> {
+  create(
+    occurrence: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'CREATE' }
+    >['occurrence'],
+  ): Result | Promise<Result>;
+  preserve(
+    schedule: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'PRESERVE' }
+    >['schedule'],
+  ): void | Promise<void>;
+  attach(
+    attachment: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'RESUME' }
+    >['attachment'],
+  ): void | Promise<void>;
+  resume(
+    lease: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'RESUME' }
+    >['lease'],
+  ): Result | Promise<Result>;
+}
+
+export function executeEngineSyncOccurrenceRecoveryTransition<Result>(
+  input: Parameters<typeof planEngineSyncOccurrenceRecovery>[0],
+  effects: EngineSyncOccurrenceRecoveryTransitionEffects<Result>,
+): Result | Promise<Result | undefined> | undefined {
+  const plan = planEngineSyncOccurrenceRecovery(input);
+  if (plan.kind === 'CREATE') {
+    return effects.create(plan.occurrence);
+  }
+  if (plan.kind === 'PRESERVE') {
+    const preserved = effects.preserve(plan.schedule);
+    return isPromiseLike(preserved)
+      ? preserved.then(() => undefined)
+      : undefined;
+  }
+  const attached = effects.attach(plan.attachment);
+  return isPromiseLike(attached)
+    ? attached.then(() => effects.resume(plan.lease))
+    : effects.resume(plan.lease);
+}
+
 export async function executeAsyncEngineSyncOccurrenceRecovery<Result>(
   plan: EngineSyncOccurrenceRecoveryPlan,
   effects: AsyncEngineSyncOccurrenceRecoveryEffects<Result>,
@@ -162,4 +209,12 @@ export async function executeAsyncEngineSyncOccurrenceRecovery<Result>(
       await effects.attach(plan.attachment);
       return effects.resume(plan.lease);
   }
+}
+
+function isPromiseLike<Result>(
+  value: Result | Promise<Result>,
+): value is Promise<Result> {
+  return typeof value === 'object' &&
+    value !== null &&
+    'then' in value;
 }

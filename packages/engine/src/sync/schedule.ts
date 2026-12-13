@@ -38,11 +38,12 @@ import {
   ensureSyncOccurrenceTrigger,
 } from './occurrence-trigger.js';
 import {
-  engineManualSyncRunRejection,
+  executeSyncEngineSyncManualRunAdmissionTransition,
+  executeSyncEngineSyncScheduleBootstrapTransition,
+  executeSyncEngineSyncScheduleIntentTransition,
   planEngineSyncOccurrenceIdentity,
-  planEngineSyncScheduleIntent,
-  shouldEngineAwaitSyncBootstrapStart,
-} from '../persistence/engine-sync-lifecycle.js';
+  type EngineSyncOccurrenceIdentity,
+} from '../persistence/engine-sync-schedule-transition.js';
 
 interface ScheduleRow {
   process_name: string;
@@ -134,50 +135,55 @@ export class SyncScheduleService {
         definition.bootstrapPolicy,
         definition.processName,
       );
-      if (shouldEngineAwaitSyncBootstrapStart({
+      return executeSyncEngineSyncScheduleBootstrapTransition({
         policy: definition.bootstrapPolicy,
-        latestBootstrapRunId:
+      }, {
+        latestBootstrapRunId: () =>
           this.database.sync.getLatestBootstrapRun(
             definition.processName,
           )?.id,
-      })) {
-        const scheduleWasEnabled = this.database.prepare(`
-          SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
-          FROM sync_schedules
-          WHERE process_name = ?
-        `).get(definition.processName) as { enabled: number };
-        this.database.prepare(`
-          INSERT INTO sync_bootstrap_runs (
-            id, process_name, source_system_id, sync_run_id, status,
-            schedule_was_enabled
-          ) VALUES (?, ?, ?, ?, 'AWAITING_START', ?)
-        `).run(
-          randomUUID(),
-          definition.processName,
-          definition.sourceSystem,
-          randomUUID(),
-          scheduleWasEnabled.enabled,
-        );
-      }
-      const bootstrapRequired = this.requiresBootstrap(definition.processName);
-      this.database.prepare(`
-        UPDATE sync_schedules
-        SET bootstrap_was_enabled = CASE
-              WHEN ? THEN COALESCE(bootstrap_was_enabled, enabled)
-              ELSE NULL
-            END,
-            enabled = CASE
-              WHEN ? THEN 0
-              ELSE COALESCE(bootstrap_was_enabled, enabled)
-            END,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `).run(
-        bootstrapRequired ? 1 : 0,
-        bootstrapRequired ? 1 : 0,
-        definition.processName,
-      );
-      return this.loadSchedule(definition.processName);
+        createAwaitingBootstrap: () => {
+          const scheduleWasEnabled = this.database.prepare(`
+            SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
+            FROM sync_schedules
+            WHERE process_name = ?
+          `).get(definition.processName) as { enabled: number };
+          this.database.prepare(`
+            INSERT INTO sync_bootstrap_runs (
+              id, process_name, source_system_id, sync_run_id, status,
+              schedule_was_enabled
+            ) VALUES (?, ?, ?, ?, 'AWAITING_START', ?)
+          `).run(
+            randomUUID(),
+            definition.processName,
+            definition.sourceSystem,
+            randomUUID(),
+            scheduleWasEnabled.enabled,
+          );
+        },
+        bootstrapRequired: () =>
+          this.requiresBootstrap(definition.processName),
+        applyBootstrapGate: (bootstrapRequired) => {
+          this.database.prepare(`
+            UPDATE sync_schedules
+            SET bootstrap_was_enabled = CASE
+                  WHEN ? THEN COALESCE(bootstrap_was_enabled, enabled)
+                  ELSE NULL
+                END,
+                enabled = CASE
+                  WHEN ? THEN 0
+                  ELSE COALESCE(bootstrap_was_enabled, enabled)
+                END,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+          `).run(
+            bootstrapRequired ? 1 : 0,
+            bootstrapRequired ? 1 : 0,
+            definition.processName,
+          );
+          return this.loadSchedule(definition.processName);
+        },
+      });
     })();
     if (schedule === undefined) {
       throw new Error(
@@ -337,45 +343,38 @@ export class SyncScheduleService {
         WHERE process_name = ?
           AND scheduled_occurrence_at = ?
       `).get<{ id: string }>(processName, occurrenceAt);
-      const rejection = engineManualSyncRunRejection({
-        scheduleRegistered: schedule !== undefined,
-        bootstrapRequired: schedule !== undefined &&
-          this.requiresBootstrap(processName),
-        enabled: schedule?.enabled ?? false,
-        activeRunId: schedule?.activeRunId,
-        existingRunId: existingRun?.id,
-      });
-      if (rejection !== undefined) {
-        return {
-          accepted: false,
-          status: 'REJECTED',
-          processName,
-          reason: rejection,
-          ...(rejection !== 'ACTIVE_RUN' ||
-              schedule?.activeRunId === undefined
+      return executeSyncEngineSyncManualRunAdmissionTransition({
+        processName,
+        requestedAt: now,
+        schedule: schedule === undefined ? undefined : {
+          enabled: schedule.enabled,
+          ...(schedule.activeRunId === undefined
             ? {}
             : { activeRunId: schedule.activeRunId }),
-          ...(rejection !== 'OCCURRENCE_EXISTS' ||
-              existingRun === undefined
-            ? {}
-            : { existingRunId: existingRun.id }),
-        };
-      }
-      if (schedule === undefined) {
-        throw new Error('Manual Sync Schedule state was unexpectedly missing');
-      }
-      const run = this.persistOccurrence(schedule, {
-        occurrenceAt,
-        sourceKind: 'manual',
+          sourceSystem: schedule.sourceSystem,
+          eventType: schedule.eventType,
+        },
+        bootstrapRequired: schedule !== undefined &&
+          this.requiresBootstrap(processName),
+        existingRunId: existingRun?.id,
+      }, {
+        create: (occurrence) => {
+          if (schedule === undefined) {
+            throw new Error(
+              'Manual Sync Schedule state was unexpectedly missing',
+            );
+          }
+          const run = this.persistOccurrence(schedule, {
+            occurrenceAt: occurrence.scheduledOccurrenceAt,
+            sourceKind: 'manual',
+            identity: occurrence.identity,
+          });
+          return {
+            runId: run.id,
+            triggerId: run.trigger_id,
+          };
+        },
       });
-      return {
-        accepted: true,
-        status: 'ACCEPTED',
-        processName,
-        runId: run.id,
-        triggerId: run.trigger_id,
-        scheduledOccurrenceAt: run.scheduled_occurrence_at,
-      };
     })();
   }
 
@@ -616,36 +615,39 @@ export class SyncScheduleService {
       enabled: number;
       bootstrap_was_enabled: number | null;
     };
-    const intent = planEngineSyncScheduleIntent({
+    return executeSyncEngineSyncScheduleIntentTransition({
       bootstrapRequired,
       currentEnabled: state.enabled === 1,
       storedBootstrapIntent: state.bootstrap_was_enabled === null
         ? null
         : state.bootstrap_was_enabled === 1,
       requestedEnabled: enabled,
+    }, {
+      apply: (intent) => {
+        this.database.prepare(`
+          UPDATE sync_schedules
+          SET bootstrap_was_enabled = CASE
+                WHEN ? THEN ?
+                ELSE NULL
+              END,
+              enabled = CASE
+                WHEN ? THEN 0
+                ELSE ?
+              END,
+              revision = revision + ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE process_name = ?
+        `).run(
+          bootstrapRequired ? 1 : 0,
+          Number(intent.bootstrapWasEnabled ?? false),
+          bootstrapRequired ? 1 : 0,
+          Number(intent.enabled),
+          intent.revisionIncrement,
+          processName,
+        );
+        return this.loadScheduleOrThrow(processName);
+      },
     });
-    this.database.prepare(`
-      UPDATE sync_schedules
-      SET bootstrap_was_enabled = CASE
-            WHEN ? THEN ?
-            ELSE NULL
-          END,
-          enabled = CASE
-            WHEN ? THEN 0
-            ELSE ?
-          END,
-          revision = revision + ?,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE process_name = ?
-    `).run(
-      bootstrapRequired ? 1 : 0,
-      Number(intent.bootstrapWasEnabled ?? false),
-      bootstrapRequired ? 1 : 0,
-      Number(intent.enabled),
-      intent.revisionIncrement,
-      processName,
-    );
-    return this.loadScheduleOrThrow(processName);
   }
 
   private toRegistration(row: ScheduleRow): SyncScheduleRegistration {
@@ -813,12 +815,13 @@ export class SyncScheduleService {
     occurrence: {
       occurrenceAt: string;
       sourceKind: 'schedule' | 'manual';
+      identity?: EngineSyncOccurrenceIdentity;
       owner?: string;
       leaseExpiresAt?: string;
       nextDueAt?: string;
     },
   ): RunRow {
-    const identity = planEngineSyncOccurrenceIdentity({
+    const identity = occurrence.identity ?? planEngineSyncOccurrenceIdentity({
       processName: schedule.processName,
       scheduledOccurrenceAt: occurrence.occurrenceAt,
       sourceKind: occurrence.sourceKind,

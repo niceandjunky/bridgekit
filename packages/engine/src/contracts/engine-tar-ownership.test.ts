@@ -312,12 +312,49 @@ describe('Engine remaining persistence ownership', () => {
     assertFunctionCalls(
       'src/persistence/remote-sync-persistence.ts',
       [
-        ['requestManualSyncRun', ['engineManualSyncRunRejection']],
+        ['requestManualSyncRun', [
+          'executeAsyncEngineSyncManualRunAdmissionTransition',
+        ]],
         ['archiveSupersededMappings', [
           'selectEngineSupersededMappingIds',
         ]],
-        ['setScheduleEnabled', ['planEngineSyncScheduleIntent']],
+        ['setScheduleEnabled', [
+          'executeAsyncEngineSyncScheduleIntentTransition',
+        ]],
         ['bootstrapRequired', ['engineSyncBootstrapRequired']],
+      ],
+    );
+    assertFunctionCalls(
+      'src/sync/schedule.ts',
+      [
+        ['register', [
+          'executeSyncEngineSyncScheduleBootstrapTransition',
+        ]],
+        ['requestManualRun', [
+          'executeSyncEngineSyncManualRunAdmissionTransition',
+        ]],
+        ['setEnabled', [
+          'executeSyncEngineSyncScheduleIntentTransition',
+        ]],
+      ],
+    );
+    assertFunctionCalls(
+      'src/sync/async-schedule.ts',
+      [
+        ['register', [
+          'executeAsyncEngineSyncScheduleBootstrapTransition',
+        ]],
+      ],
+    );
+    assertFunctionCalls(
+      'src/sync/schedule-advancement.ts',
+      [
+        ['claimSyncSchedule', [
+          'executeEngineSyncScheduleAdmissionTransition',
+        ]],
+        ['executeClaimRecovery', [
+          'executeEngineSyncOccurrenceRecoveryTransition',
+        ]],
       ],
     );
     for (const adapter of [

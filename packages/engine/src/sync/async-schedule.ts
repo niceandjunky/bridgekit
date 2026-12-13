@@ -31,9 +31,9 @@ import {
 import { nextOccurrence } from './schedule-recurrence.js';
 import { normalizeRemoteTimestamp } from '../persistence/remote-values.js';
 import {
+  executeAsyncEngineSyncScheduleBootstrapTransition,
   planEngineSyncOccurrenceIdentity,
-  shouldEngineAwaitSyncBootstrapStart,
-} from '../persistence/engine-sync-lifecycle.js';
+} from '../persistence/engine-sync-schedule-transition.js';
 
 interface ScheduleRow {
   process_name: string;
@@ -121,57 +121,63 @@ export class AsyncSyncScheduleService {
         definition.bootstrapPolicy,
         definition.processName,
       ]);
-      if (shouldEngineAwaitSyncBootstrapStart({
+      return await executeAsyncEngineSyncScheduleBootstrapTransition({
         policy: definition.bootstrapPolicy,
-        latestBootstrapRunId: (
-          await transaction.sync.getLatestBootstrapRun(
+      }, {
+        latestBootstrapRunId: async () =>
+          (await transaction.sync.getLatestBootstrapRun(
             definition.processName,
-          )
-        )?.id,
-      })) {
-        const state = await this.one<{ enabled: number }>(transaction, `
-          SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
-          FROM sync_schedules
-          WHERE process_name = ?
-        `, [definition.processName]);
-        if (state === undefined) {
-          throw new Error(
-            `Failed to persist schedule ${definition.processName}`,
+          ))?.id,
+        createAwaitingBootstrap: async () => {
+          const state = await this.one<{ enabled: number }>(transaction, `
+            SELECT COALESCE(bootstrap_was_enabled, enabled) AS enabled
+            FROM sync_schedules
+            WHERE process_name = ?
+          `, [definition.processName]);
+          if (state === undefined) {
+            throw new Error(
+              `Failed to persist schedule ${definition.processName}`,
+            );
+          }
+          await this.execute(transaction, `
+            INSERT INTO sync_bootstrap_runs (
+              id, process_name, source_system_id, sync_run_id, status,
+              schedule_was_enabled
+            ) VALUES (?, ?, ?, ?, 'AWAITING_START', ?)
+          `, [
+            randomUUID(),
+            definition.processName,
+            definition.sourceSystem,
+            randomUUID(),
+            state.enabled,
+          ]);
+        },
+        bootstrapRequired: () =>
+          transaction.sync.isBootstrapRequired(definition.processName),
+        applyBootstrapGate: async (bootstrapRequired) => {
+          await this.execute(transaction, `
+            UPDATE sync_schedules
+            SET bootstrap_was_enabled = CASE
+                  WHEN ? THEN COALESCE(bootstrap_was_enabled, enabled)
+                  ELSE NULL
+                END,
+                enabled = CASE
+                  WHEN ? THEN 0
+                  ELSE COALESCE(bootstrap_was_enabled, enabled)
+                END,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ?
+          `, [
+            bootstrapRequired ? 1 : 0,
+            bootstrapRequired ? 1 : 0,
+            definition.processName,
+          ]);
+          return await this.loadSchedule(
+            transaction,
+            definition.processName,
           );
-        }
-        await this.execute(transaction, `
-          INSERT INTO sync_bootstrap_runs (
-            id, process_name, source_system_id, sync_run_id, status,
-            schedule_was_enabled
-          ) VALUES (?, ?, ?, ?, 'AWAITING_START', ?)
-        `, [
-          randomUUID(),
-          definition.processName,
-          definition.sourceSystem,
-          randomUUID(),
-          state.enabled,
-        ]);
-      }
-      const bootstrapRequired =
-        await transaction.sync.isBootstrapRequired(definition.processName);
-      await this.execute(transaction, `
-        UPDATE sync_schedules
-        SET bootstrap_was_enabled = CASE
-              WHEN ? THEN COALESCE(bootstrap_was_enabled, enabled)
-              ELSE NULL
-            END,
-            enabled = CASE
-              WHEN ? THEN 0
-              ELSE COALESCE(bootstrap_was_enabled, enabled)
-            END,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE process_name = ?
-      `, [
-        bootstrapRequired ? 1 : 0,
-        bootstrapRequired ? 1 : 0,
-        definition.processName,
-      ]);
-      return await this.loadSchedule(transaction, definition.processName);
+        },
+      });
     });
     if (schedule === undefined) {
       throw new Error(`Failed to persist schedule ${definition.processName}`);
