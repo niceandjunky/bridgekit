@@ -75,6 +75,22 @@ interface AdvancementHarness {
   ): Promise<SyncScheduleAdvancementOutcome>;
 }
 
+function createAdvancementDefinition(
+  processName: string,
+  overrides: Partial<Pick<
+    SyncScheduleDefinition,
+    'bootstrapPolicy' | 'recurrence'
+  >> = {},
+): SyncScheduleDefinition {
+  return {
+    processName,
+    sourceSystem: 'source',
+    recurrence: { type: 'hourly', minute: 0 },
+    timeZone: 'UTC',
+    ...overrides,
+  };
+}
+
 function createAdvancementHarness(
   adapter: AdvancementAdapter,
 ): AdvancementHarness {
@@ -168,12 +184,9 @@ describe.each<AdvancementAdapter>([
 ])('Sync Schedule advancement contract: %s APP Persistence', (adapter) => {
   it('hands a successfully completed claim to downstream work', async () => {
     const harness = createAdvancementHarness(adapter);
-    const definition = {
-      processName: `contract-actions-ready-${adapter}`,
-      sourceSystem: 'source',
-      recurrence: { type: 'hourly' as const, minute: 0 },
-      timeZone: 'UTC',
-    };
+    const definition = createAdvancementDefinition(
+      `contract-actions-ready-${adapter}`,
+    );
     await harness.register(
       definition,
       new Date('2026-01-10T10:30:00.000Z'),
@@ -220,12 +233,10 @@ describe.each<AdvancementAdapter>([
 
   it('keeps a future schedule idle without claiming a run', async () => {
     const harness = createAdvancementHarness(adapter);
-    const definition = {
-      processName: `contract-idle-${adapter}`,
-      sourceSystem: 'source',
-      recurrence: { type: 'hourly' as const, minute: 15 },
-      timeZone: 'UTC',
-    };
+    const definition = createAdvancementDefinition(
+      `contract-idle-${adapter}`,
+      { recurrence: { type: 'hourly', minute: 15 } },
+    );
     await harness.register(
       definition,
       new Date('2026-01-10T10:00:00.000Z'),
@@ -258,13 +269,10 @@ describe.each<AdvancementAdapter>([
 
   it('gates required-once schedules before Bootstrap succeeds', async () => {
     const harness = createAdvancementHarness(adapter);
-    const definition = {
-      processName: `contract-bootstrap-gate-${adapter}`,
-      sourceSystem: 'source',
-      bootstrapPolicy: 'required-once' as const,
-      recurrence: { type: 'hourly' as const, minute: 0 },
-      timeZone: 'UTC',
-    };
+    const definition = createAdvancementDefinition(
+      `contract-bootstrap-gate-${adapter}`,
+      { bootstrapPolicy: 'required-once' },
+    );
     const processClaim = vi.fn();
 
     await expect(harness.advance(definition, {
@@ -304,12 +312,9 @@ describe.each<AdvancementAdapter>([
 
   it('keeps an actions-ready run active for downstream work', async () => {
     const harness = createAdvancementHarness(adapter);
-    const definition = {
-      processName: `contract-downstream-${adapter}`,
-      sourceSystem: 'source',
-      recurrence: { type: 'hourly' as const, minute: 0 },
-      timeZone: 'UTC',
-    };
+    const definition = createAdvancementDefinition(
+      `contract-downstream-${adapter}`,
+    );
     await harness.register(
       definition,
       new Date('2026-01-10T10:30:00.000Z'),
@@ -362,12 +367,9 @@ describe.each<AdvancementAdapter>([
 
   it('releases a callback failure for the same occurrence retry', async () => {
     const harness = createAdvancementHarness(adapter);
-    const definition = {
-      processName: `contract-callback-retry-${adapter}`,
-      sourceSystem: 'source',
-      recurrence: { type: 'hourly' as const, minute: 0 },
-      timeZone: 'UTC',
-    };
+    const definition = createAdvancementDefinition(
+      `contract-callback-retry-${adapter}`,
+    );
     await harness.register(
       definition,
       new Date('2026-01-10T10:30:00.000Z'),
@@ -442,12 +444,9 @@ describe.each<AdvancementAdapter>([
 
   it('releases a claim when processing evidence is missing', async () => {
     const harness = createAdvancementHarness(adapter);
-    const definition = {
-      processName: `contract-missing-evidence-${adapter}`,
-      sourceSystem: 'source',
-      recurrence: { type: 'hourly' as const, minute: 0 },
-      timeZone: 'UTC',
-    };
+    const definition = createAdvancementDefinition(
+      `contract-missing-evidence-${adapter}`,
+    );
     await harness.register(
       definition,
       new Date('2026-01-10T10:30:00.000Z'),
@@ -491,12 +490,9 @@ describe.each<AdvancementAdapter>([
 
   it('fences a claim that loses its lease before polling', async () => {
     const harness = createAdvancementHarness(adapter);
-    const definition = {
-      processName: `contract-lease-loss-${adapter}`,
-      sourceSystem: 'source',
-      recurrence: { type: 'hourly' as const, minute: 0 },
-      timeZone: 'UTC',
-    };
+    const definition = createAdvancementDefinition(
+      `contract-lease-loss-${adapter}`,
+    );
     await harness.register(
       definition,
       new Date('2026-01-10T10:30:00.000Z'),
