@@ -68,8 +68,9 @@ import {
 } from '../contracts/sync-persistence.js';
 import { nextOccurrence } from '../sync/schedule.js';
 import {
-  AsyncSyncScheduleService,
-} from '../sync/async-schedule.js';
+  claimSyncSchedule,
+  type SyncScheduleClaimAdapter,
+} from '../sync/schedule-advancement.js';
 import {
   bootstrapProposalRecordKey,
 } from '../sync/bootstrap-proposal-acceptance.js';
@@ -95,6 +96,7 @@ import {
   executeAsyncEngineSyncManualRunAdmissionTransition,
   executeAsyncEngineSyncScheduleIntentTransition,
   executeAsyncEngineSyncScheduleBootstrapTransition,
+  planEngineSyncOccurrenceIdentity,
   resolveEngineSyncBootstrapScheduleRestoration,
 } from './engine-sync-schedule-transition.js';
 import {
@@ -124,6 +126,7 @@ import {
 import {
   getSelectedSyncStorageCapabilities,
   SyncStorageOperationError,
+  type SyncOccurrenceStorageSnapshot,
   type SyncScheduleStorageSnapshot,
   type SyncStorageSnapshot,
   type SyncTarMaterializationStorageSnapshot,
@@ -269,7 +272,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
                 database,
                 definition.processName,
               );
-              await storage.bootstrap.create({
+              await storage.bootstrap.admitForStart({
                 bootstrapRunId: randomUUID(),
                 processName: definition.processName,
                 sourceSystemId: definition.sourceSystem,
@@ -1256,9 +1259,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<SyncScheduleRegistration | undefined> {
     return runAsyncSyncPersistenceOperation(
       'LOAD_SYNC_SCHEDULE',
-      async () => await new AsyncSyncScheduleService(this).getSchedule(
-        processName,
-      ),
+      async () => await this.loadSchedule(this.#database, processName),
     );
   }
 
@@ -1267,17 +1268,235 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   ): Promise<SyncRunClaim | undefined> {
     return runAsyncSyncPersistenceOperation(
       'CLAIM_SYNC_SCHEDULE',
-      async () => await new AsyncSyncScheduleService(this).claimSchedule(
-        input.processName,
-        {
-          owner: input.leaseOwner,
-          ...(input.now === undefined ? {} : { now: input.now }),
-          ...(input.leaseDurationMs === undefined
-            ? {}
-            : { leaseDurationMs: input.leaseDurationMs }),
-        },
-      ),
+      async () => {
+        const now = input.now ?? new Date();
+        const leaseDurationMs = input.leaseDurationMs ?? 5 * 60_000;
+        return await this.#database.transaction(async (database) => {
+          await getSelectedSyncStorageCapabilities(database).schedule.lock({
+            processName: input.processName,
+          });
+          return await claimSyncSchedule(
+            this.createScheduleClaimAdapter(database),
+            {
+              processName: input.processName,
+              owner: input.leaseOwner,
+              now,
+              leaseDurationMs,
+            },
+          );
+        });
+      },
     );
+  }
+
+  private createScheduleClaimAdapter(
+    database: SyncDatabase,
+  ): SyncScheduleClaimAdapter {
+    return {
+      loadSchedule: (processName) =>
+        this.loadSchedule(database, processName),
+      isBootstrapRequired: (processName) =>
+        this.bootstrapRequired(database, processName),
+      loadRun: async (runId, processName) => {
+        const run = await this.loadRun(database, runId);
+        if (run === undefined) {
+          throw new Error(
+            `Schedule ${processName} references missing run ${runId}`,
+          );
+        }
+        return {
+          phase: run.phase as SyncRunClaim['phase'],
+          leaseOwner: run.leaseOwner,
+          leaseExpiresAt: run.leaseExpiresAt,
+        };
+      },
+      loadClaim: async (runId) =>
+        this.toScheduleClaim(await this.loadRunOrThrow(database, runId)),
+      claimExpiredRun: async (
+        runId,
+        owner,
+        now,
+        leaseExpiresAt,
+        processName,
+      ) => {
+        const storage = getSelectedSyncStorageCapabilities(database);
+        const claimed = await storage.syncOccurrence.claim({
+          syncRunId: runId,
+          leaseOwner: owner,
+          leaseExpiresAt,
+          now: now.toISOString(),
+        });
+        if (claimed.kind === 'CONFLICT') return false;
+        await storage.schedule.claimLease({
+          processName,
+          syncRunId: runId,
+          leaseOwner: owner,
+          leaseExpiresAt,
+        });
+        return true;
+      },
+      loadRunForOccurrence: async (
+        processName,
+        scheduledOccurrenceAt,
+      ) => {
+        const run = await this.loadRunForOccurrence(
+          database,
+          processName,
+          scheduledOccurrenceAt,
+        );
+        return run === undefined
+          ? undefined
+          : { id: run.syncRunId, completedAt: run.completedAt };
+      },
+      createClaimedOccurrence: async (schedule, occurrence) =>
+        this.toScheduleClaim(
+          await this.persistScheduleOccurrence(database, schedule, {
+            occurrenceAt: occurrence.occurrenceAt,
+            sourceKind: 'schedule',
+            owner: occurrence.owner,
+            leaseExpiresAt: occurrence.leaseExpiresAt,
+            nextDueAt: occurrence.nextDueAt,
+          }),
+        ),
+      preserveOccurrence: async (processName, nextDueAt) => {
+        await getSelectedSyncStorageCapabilities(database)
+          .schedule.preserveOccurrence({
+            processName,
+            nextDueAt,
+          });
+      },
+      attachOccurrence: async (processName, runId) => {
+        const run = await this.loadRunOrThrow(database, runId);
+        await getSelectedSyncStorageCapabilities(database)
+          .schedule.attachOccurrence({
+            processName,
+            scheduledOccurrenceAt: run.scheduledOccurrenceAt,
+            syncRunId: runId,
+            leaseOwner: run.leaseOwner,
+            leaseExpiresAt: run.leaseExpiresAt,
+          });
+      },
+    };
+  }
+
+  private async persistScheduleOccurrence(
+    database: SyncDatabase,
+    schedule: SyncScheduleRegistration,
+    occurrence: {
+      occurrenceAt: string;
+      sourceKind: 'schedule' | 'manual';
+      owner?: string;
+      leaseExpiresAt?: string;
+      nextDueAt?: string;
+    },
+  ): Promise<SyncOccurrenceStorageSnapshot> {
+    const identity = planEngineSyncOccurrenceIdentity({
+      processName: schedule.processName,
+      scheduledOccurrenceAt: occurrence.occurrenceAt,
+      sourceKind: occurrence.sourceKind,
+    });
+    const existingRun = await this.loadRunForOccurrence(
+      database,
+      schedule.processName,
+      occurrence.occurrenceAt,
+    );
+    if (existingRun !== undefined) return existingRun;
+
+    const runId = randomUUID();
+    const run = await getSelectedSyncStorageCapabilities(database)
+      .syncOccurrence.create({
+        syncRunId: runId,
+        triggerId: randomUUID(),
+        processName: schedule.processName,
+        scheduledOccurrenceAt: occurrence.occurrenceAt,
+        sourceSystem: schedule.sourceSystem,
+        eventType: schedule.eventType,
+        sourceId: identity.sourceId,
+        rawPayload: identity.rawPayload,
+        idempotencyKey: `${runId}#trigger`,
+        leaseOwner: occurrence.owner ?? null,
+        leaseExpiresAt: occurrence.leaseExpiresAt ?? null,
+      });
+    await getSelectedSyncStorageCapabilities(database)
+      .schedule.attachOccurrence({
+        processName: schedule.processName,
+        scheduledOccurrenceAt: occurrence.occurrenceAt,
+        syncRunId: runId,
+        leaseOwner: occurrence.owner ?? null,
+        leaseExpiresAt: occurrence.leaseExpiresAt ?? null,
+        ...(occurrence.nextDueAt === undefined
+          ? {}
+          : { nextDueAt: occurrence.nextDueAt }),
+      });
+    return run;
+  }
+
+  private async loadSchedule(
+    database: SyncDatabase,
+    processName: string,
+  ): Promise<SyncScheduleRegistration | undefined> {
+    const row = await this.loadScheduleStorage(database, processName);
+    return row === undefined
+      ? undefined
+      : engineSyncScheduleRegistrationFromStorage(row);
+  }
+
+  private async loadScheduleStorage(
+    database: SyncDatabase,
+    processName: string,
+  ): Promise<SyncScheduleStorageSnapshot | undefined> {
+    const loaded = await getSelectedSyncStorageCapabilities(database)
+      .schedule.load({ processName });
+    return loaded.kind === 'FOUND' ? loaded.value : undefined;
+  }
+
+  private async loadRun(
+    database: SyncDatabase,
+    runId: string,
+  ): Promise<SyncOccurrenceStorageSnapshot | undefined> {
+    const loaded = await getSelectedSyncStorageCapabilities(database)
+      .syncOccurrence.load({ syncRunId: runId });
+    return loaded.kind === 'FOUND' ? loaded.value : undefined;
+  }
+
+  private async loadRunOrThrow(
+    database: SyncDatabase,
+    runId: string,
+  ): Promise<SyncOccurrenceStorageSnapshot> {
+    const run = await this.loadRun(database, runId);
+    if (run === undefined) throw new Error(`Sync Run ${runId} does not exist`);
+    return run;
+  }
+
+  private async loadRunForOccurrence(
+    database: SyncDatabase,
+    processName: string,
+    scheduledOccurrenceAt: string,
+  ): Promise<SyncOccurrenceStorageSnapshot | undefined> {
+    const loaded = await getSelectedSyncStorageCapabilities(database)
+      .syncOccurrence.loadForOccurrence({
+        processName,
+        scheduledOccurrenceAt,
+      });
+    return loaded.kind === 'FOUND' ? loaded.value : undefined;
+  }
+
+  private toScheduleClaim(
+    row: SyncOccurrenceStorageSnapshot,
+  ): SyncRunClaim {
+    if (row.leaseOwner === null || row.leaseExpiresAt === null) {
+      throw new Error(`Sync Run ${row.syncRunId} has no active lease`);
+    }
+    return {
+      id: row.syncRunId,
+      processName: row.processName,
+      scheduledOccurrenceAt: row.scheduledOccurrenceAt,
+      triggerId: row.triggerId,
+      phase: row.phase as SyncRunClaim['phase'],
+      attempts: row.attempts,
+      leaseOwner: row.leaseOwner,
+      leaseExpiresAt: row.leaseExpiresAt,
+    };
   }
 
   public async advanceSyncProcess(

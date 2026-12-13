@@ -565,6 +565,62 @@ describe('SyncScheduleService', () => {
     });
   });
 
+  it('routes async registration and retry through canonical operations',
+    async () => {
+      const database = initializeDatabase(':memory:');
+      databases.push(database);
+      const register = vi.spyOn(
+        database.sync,
+        'registerSyncSchedule',
+      );
+      const lockSchedule = vi.spyOn(
+        database.sync,
+        'lockSyncSchedule',
+      );
+      const claimSchedule = vi.spyOn(
+        database.sync,
+        'claimSyncSchedule',
+      );
+      const retryRun = vi.spyOn(database.sync, 'retrySyncRun');
+      const persistence = createSqliteAsyncAppPersistence(database);
+      const definition = createAdvancementDefinition(
+        'async-canonical-advancement-delegation',
+      );
+      const service = new AsyncSyncScheduleService(persistence);
+      const now = new Date('2026-01-10T10:30:00.000Z');
+      await service.register(definition, now);
+
+      const outcome = await service.advance(definition, {
+        owner: 'worker-a',
+        now: new Date('2026-01-10T11:00:00.000Z'),
+        processClaim: async () => {
+          throw new Error('SOURCE_UNAVAILABLE');
+        },
+      });
+
+      expect(register).toHaveBeenCalledWith({
+        ...definition,
+        now,
+      });
+      expect(lockSchedule).toHaveBeenCalledWith(definition.processName);
+      expect(claimSchedule).toHaveBeenCalledWith({
+        processName: definition.processName,
+        leaseOwner: 'worker-a',
+        now: new Date('2026-01-10T11:00:00.000Z'),
+        leaseDurationMs: 300_000,
+      });
+      expect(retryRun).toHaveBeenCalledWith({
+        syncRunId: expect.any(String),
+        leaseOwner: 'worker-a',
+        errorMessage: 'UNEXPECTED_ERROR',
+        now: new Date('2026-01-10T11:00:00.000Z'),
+      });
+      expect(outcome).toMatchObject({
+        status: 'RETRY_RELEASED',
+        processName: definition.processName,
+      });
+    });
+
   it('uses canonical lock and retry operations during advancement',
     async () => {
       const database = initializeDatabase(':memory:');
