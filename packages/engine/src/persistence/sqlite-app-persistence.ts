@@ -85,6 +85,7 @@ import type {
   SyncPersistenceContributionEffect,
   SyncPersistenceContributions,
   SyncPersistenceModule,
+  SyncRunInspection,
   RefreshSyncBootstrapCommand,
   SyncPersistenceLifecycleCommand,
   SyncPersistenceOccurrenceResult,
@@ -103,17 +104,24 @@ import type {
   ReconciliationContributionEvidence,
   SyncProcessContributionEvidence,
   CompleteSyncTriggerProcessingInput,
+  CompleteSyncRunInput,
   RequestManualSyncRunInput,
   ManualSyncRunRequest,
   InspectSyncScheduleInput,
   SyncScheduleInspection,
   EnableSyncScheduleInput,
+  FailSyncRunInput,
   DisableSyncScheduleInput,
+  LockSyncRunInput,
+  RegisterSyncScheduleInput,
+  RenewSyncRunLeaseInput,
+  RetrySyncRunInput,
   UpdateSyncScheduleRecurrenceInput,
 } from '../contracts/sync-persistence.js';
 import {
   isSyncPersistenceContributionRegistration,
   SyncPersistenceCommandError,
+  SyncPersistenceOperationError,
   SyncBootstrapInspectionError,
 } from '../contracts/sync-persistence.js';
 import type { ContractRegistry } from '../contracts/host-contribution.js';
@@ -127,6 +135,7 @@ import {
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
 import { SyncScheduleService } from '../sync/schedule.js';
 import type {
+  SyncRunClaim,
   SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
 import type {
@@ -857,6 +866,346 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       input.processName,
       input.requestedAt,
     );
+  }
+
+  public registerSyncSchedule(
+    input: RegisterSyncScheduleInput,
+  ): SyncScheduleRegistration {
+    return runSyncPersistenceOperation(
+      'REGISTER_SYNC_SCHEDULE',
+      () => {
+        const { now, ...definition } = input;
+        return new SyncScheduleService(this.#persistence).register(
+          definition,
+          now,
+        );
+      },
+    );
+  }
+
+  public inspectSyncRun(syncRunId: string): SyncRunInspection | undefined {
+    return runSyncPersistenceOperation('INSPECT_SYNC_RUN', () => {
+      const loaded = getSelectedSyncStorageCapabilities(
+        this.#persistence,
+      ).syncOccurrence.load({ syncRunId });
+      if (loaded instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      return loaded.kind === 'MISSING'
+        ? undefined
+        : sqliteSyncRunInspection(loaded.value);
+    });
+  }
+
+  public lockSyncRun(input: LockSyncRunInput): SyncRunClaim {
+    return runSyncPersistenceOperation('LOCK_SYNC_RUN', () =>
+      this.#database.transaction(() => {
+      const storage = getSelectedSyncStorageCapabilities(this.#persistence);
+      const loaded = storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (loaded instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (loaded.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'NOT_FOUND',
+          `Sync Run ${input.syncRunId} was not found`,
+        );
+      }
+      const claimed = storage.syncOccurrence.claim({
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        leaseExpiresAt: input.leaseExpiresAt,
+        now: (input.now ?? new Date()).toISOString(),
+      });
+      if (claimed instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (claimed.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Run ${input.syncRunId} has no claimable lease`,
+        );
+      }
+      const attached = storage.schedule.claimLease({
+        processName: loaded.value.processName,
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        leaseExpiresAt: input.leaseExpiresAt,
+      });
+      if (attached instanceof Promise) {
+        throw new Error('Synchronous schedule storage returned a Promise');
+      }
+      if (attached.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Schedule for run ${input.syncRunId} rejected its lease`,
+        );
+      }
+      const refreshed = storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (refreshed instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (refreshed.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Run ${input.syncRunId} disappeared after claim`,
+        );
+      }
+      return sqliteSyncRunClaim(refreshed.value);
+      })());
+  }
+
+  public renewSyncRunLease(input: RenewSyncRunLeaseInput): SyncRunClaim {
+    return runSyncPersistenceOperation('RENEW_SYNC_RUN_LEASE', () =>
+      this.#database.transaction(() => {
+      const storage = getSelectedSyncStorageCapabilities(this.#persistence);
+      const loaded = storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (loaded instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (loaded.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'NOT_FOUND',
+          `Sync Run ${input.syncRunId} was not found`,
+        );
+      }
+      const now = (input.now ?? new Date()).toISOString();
+      const renewed = storage.syncOccurrence.renewLease({
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        leaseExpiresAt: input.leaseExpiresAt,
+        now,
+      });
+      if (renewed instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (renewed.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Run ${input.syncRunId} lease is no longer active`,
+        );
+      }
+      const scheduleRenewal = storage.schedule.renewLease({
+        processName: loaded.value.processName,
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        leaseExpiresAt: input.leaseExpiresAt,
+      });
+      if (scheduleRenewal instanceof Promise) {
+        throw new Error('Synchronous schedule storage returned a Promise');
+      }
+      if (scheduleRenewal.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Schedule for run ${input.syncRunId} did not renew its lease`,
+        );
+      }
+      const refreshed = storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (refreshed instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (refreshed.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Run ${input.syncRunId} disappeared after lease renewal`,
+        );
+      }
+      return sqliteSyncRunClaim(refreshed.value);
+      })());
+  }
+
+  public retrySyncRun(
+    input: RetrySyncRunInput,
+  ): SyncPersistenceOccurrenceResult {
+    return runSyncPersistenceOperation('RETRY_SYNC_RUN', () =>
+      this.#database.transaction(() => {
+      const storage = getSelectedSyncStorageCapabilities(this.#persistence);
+      const loaded = storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (loaded instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (loaded.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'NOT_FOUND',
+          `Sync Run ${input.syncRunId} was not found`,
+        );
+      }
+      const released = storage.syncOccurrence.release({
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        errorMessage: input.errorMessage,
+        ...(input.now === undefined ? {} : { now: input.now.toISOString() }),
+      });
+      if (released instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (released.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Run ${input.syncRunId} lease is no longer active`,
+        );
+      }
+      const scheduleRelease = storage.schedule.releaseLease({
+        processName: loaded.value.processName,
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+      });
+      if (scheduleRelease instanceof Promise) {
+        throw new Error('Synchronous schedule storage returned a Promise');
+      }
+      if (scheduleRelease.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Schedule for run ${input.syncRunId} did not release its lease`,
+        );
+      }
+      return this.syncRunResult('RETRY_SYNC_RUN', input.syncRunId);
+      })());
+  }
+
+  public completeSyncRun(
+    input: CompleteSyncRunInput,
+  ): SyncPersistenceOccurrenceResult {
+    return runSyncPersistenceOperation('COMPLETE_SYNC_RUN', () =>
+      this.#database.transaction(() => {
+      const storage = getSelectedSyncStorageCapabilities(this.#persistence);
+      const loaded = storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (loaded instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (loaded.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'NOT_FOUND',
+          `Sync Run ${input.syncRunId} was not found`,
+        );
+      }
+      assertEngineSyncRunLease({
+        syncRunId: input.syncRunId,
+        phase: loaded.value.phase,
+        leaseOwner: loaded.value.leaseOwner,
+        leaseExpiresAt: loaded.value.leaseExpiresAt,
+        completedAt: loaded.value.completedAt,
+        expectedLeaseOwner: input.leaseOwner,
+        ...(input.now === undefined
+          ? {}
+          : { leaseFenceAt: input.now.toISOString() }),
+      });
+      const finalization = storage.syncOccurrence.loadFinalization({
+        triggerId: loaded.value.triggerId,
+      });
+      if (finalization instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (finalization.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'CORRUPT_STATE',
+          `Sync Run ${input.syncRunId} finalization evidence was not found`,
+        );
+      }
+      const finalized = storage.syncOccurrence.finalize({
+        syncRunId: input.syncRunId,
+        phase: planEngineSyncOccurrenceFinalization({
+          hasPendingManualReview:
+            finalization.value.hasPendingManualReview,
+          hasIncompleteAction: finalization.value.hasIncompleteAction,
+        }),
+      });
+      if (finalized instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (finalized.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Run ${input.syncRunId} could not be completed`,
+        );
+      }
+      const released = storage.schedule.completeOccurrence({
+        processName: loaded.value.processName,
+        syncRunId: input.syncRunId,
+      });
+      if (released instanceof Promise) {
+        throw new Error('Synchronous schedule storage returned a Promise');
+      }
+      if (released.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Schedule for run ${input.syncRunId} did not release its run`,
+        );
+      }
+      return this.syncRunResult('COMPLETE_SYNC_RUN', input.syncRunId);
+      })());
+  }
+
+  public failSyncRun(
+    input: FailSyncRunInput,
+  ): SyncPersistenceOccurrenceResult {
+    return runSyncPersistenceOperation('FAIL_SYNC_RUN', () =>
+      this.#database.transaction(() => {
+      const storage = getSelectedSyncStorageCapabilities(this.#persistence);
+      const loaded = storage.syncOccurrence.load({
+        syncRunId: input.syncRunId,
+      });
+      if (loaded instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (loaded.kind === 'MISSING') {
+        throw new SyncPersistenceCommandError(
+          'NOT_FOUND',
+          `Sync Run ${input.syncRunId} was not found`,
+        );
+      }
+      const now = (input.now ?? new Date()).toISOString();
+      assertEngineSyncRunLease({
+        syncRunId: input.syncRunId,
+        phase: loaded.value.phase,
+        leaseOwner: loaded.value.leaseOwner,
+        leaseExpiresAt: loaded.value.leaseExpiresAt,
+        completedAt: loaded.value.completedAt,
+        expectedLeaseOwner: input.leaseOwner,
+        leaseFenceAt: now,
+      });
+      const failed = storage.syncOccurrence.fail({
+        syncRunId: input.syncRunId,
+        leaseOwner: input.leaseOwner,
+        errorMessage: input.errorMessage,
+        now,
+      });
+      if (failed instanceof Promise) {
+        throw new Error('Synchronous occurrence storage returned a Promise');
+      }
+      if (failed.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Run ${input.syncRunId} could not be failed`,
+        );
+      }
+      const released = storage.schedule.completeOccurrence({
+        processName: loaded.value.processName,
+        syncRunId: input.syncRunId,
+      });
+      if (released instanceof Promise) {
+        throw new Error('Synchronous schedule storage returned a Promise');
+      }
+      if (released.kind === 'CONFLICT') {
+        throw new SyncPersistenceCommandError(
+          'LEASE_LOST',
+          `Sync Schedule for run ${input.syncRunId} did not release its run`,
+        );
+      }
+      return this.syncRunResult('FAIL_SYNC_RUN', input.syncRunId);
+      })());
   }
 
   public inspectSyncSchedule(
@@ -1782,24 +2131,29 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   }
 
   public lockSyncSchedule(processName: string): void {
-    void processName;
+    runSyncPersistenceOperation('LOCK_SYNC_SCHEDULE', () => {
+      void processName;
+    });
   }
 
   public advanceSyncProcess(
     input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
   ): SyncPersistenceOccurrenceResult {
-    try {
-      return this.#execute({ kind: 'SET_SYNC_PROCESS_PHASE', ...input });
-    } catch (error) {
-      throw this.translateLeaseContention(error, input);
-    }
+    return runSyncPersistenceOperation('ADVANCE_SYNC_PROCESS', () => {
+      try {
+        return this.#execute({ kind: 'SET_SYNC_PROCESS_PHASE', ...input });
+      } catch (error) {
+        throw this.translateLeaseContention(error, input);
+      }
+    });
   }
 
   public completeSyncClaim(
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
   ): SyncPersistenceOccurrenceResult {
-    try {
-      return executeEngineSyncReconciliationTransition(input, {
+    return runSyncPersistenceOperation('COMPLETE_SYNC_CLAIM', () => {
+      try {
+        return executeEngineSyncReconciliationTransition(input, {
         runInTransaction: (apply) => this.#database.transaction(() =>
           apply(this.reconciliationHandoffSnapshot(input), {
           advanceSyncProcess: (advance) =>
@@ -1859,10 +2213,11 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             }
           })();
         },
-      });
-    } catch (error) {
-      throw this.translateLeaseContention(error, input);
-    }
+        });
+      } catch (error) {
+        throw this.translateLeaseContention(error, input);
+      }
+    });
   }
 
   private reconciliationHandoffSnapshot(
@@ -3365,7 +3720,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   }
 
   private syncRunResult(
-    kind: InternalSyncPersistenceLifecycleCommand['kind'],
+    kind: SyncPersistenceOccurrenceResult['kind'],
     syncRunId: string,
   ): SyncPersistenceOccurrenceResult {
     const loaded = getSelectedSyncStorageCapabilities(this.#persistence)
@@ -4758,6 +5113,37 @@ function createSqliteSyncStorageCapabilities(
             WHERE id = ? AND completed_at IS NULL
               AND lease_owner IS NOT NULL
           `).run(effect.phase, effect.syncRunId).changes,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+      fail: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'syncOccurrence',
+          name: 'fail',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_runs
+            SET phase = 'FAILED',
+                error_message = ?,
+                completed_at = CURRENT_TIMESTAMP,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+              AND completed_at IS NULL
+              AND lease_owner = ?
+              AND lease_expires_at > ?
+          `).run(
+            effect.errorMessage,
+            effect.syncRunId,
+            effect.leaseOwner,
+            effect.now,
+          ).changes,
           expectedRows: 1,
           zero: 'CONFLICT',
         }),
@@ -6936,6 +7322,24 @@ function sqliteReconciliationStorage(
   };
 }
 
+function runSyncPersistenceOperation<Result>(
+  operation:
+    import('../contracts/sync-persistence.js').SyncPersistenceOperation,
+  execute: () => Result,
+): Result {
+  try {
+    return execute();
+  } catch (error) {
+    if (
+      error instanceof SyncPersistenceCommandError ||
+      error instanceof SyncPersistenceOperationError
+    ) {
+      throw error;
+    }
+    throw new SyncPersistenceOperationError(operation, { cause: error });
+  }
+}
+
 function sqliteOccurrenceStorage(
   row: SqliteOccurrenceStorageRow,
 ): import('./sync-storage-capabilities.js').SyncOccurrenceStorageSnapshot {
@@ -6952,6 +7356,44 @@ function sqliteOccurrenceStorage(
     leaseExpiresAt: normalizeSyncStorageTimestamp(row.lease_expires_at),
     completedAt: normalizeSyncStorageTimestamp(row.completed_at),
     errorMessage: row.error_message,
+  };
+}
+
+function sqliteSyncRunInspection(
+  row: import('./sync-storage-capabilities.js').SyncOccurrenceStorageSnapshot,
+): SyncRunInspection {
+  return {
+    id: row.syncRunId,
+    processName: row.processName,
+    scheduledOccurrenceAt: row.scheduledOccurrenceAt,
+    triggerId: row.triggerId,
+    phase: row.phase as SyncRunInspection['phase'],
+    attempts: row.attempts,
+    leaseOwner: row.leaseOwner,
+    leaseExpiresAt: row.leaseExpiresAt,
+    completedAt: row.completedAt,
+    errorMessage: row.errorMessage,
+  };
+}
+
+function sqliteSyncRunClaim(
+  row: import('./sync-storage-capabilities.js').SyncOccurrenceStorageSnapshot,
+): SyncRunClaim {
+  if (row.leaseOwner === null || row.leaseExpiresAt === null) {
+    throw new SyncPersistenceCommandError(
+      'CORRUPT_STATE',
+      `Sync Run ${row.syncRunId} was claimed without a lease`,
+    );
+  }
+  return {
+    id: row.syncRunId,
+    processName: row.processName,
+    scheduledOccurrenceAt: row.scheduledOccurrenceAt,
+    triggerId: row.triggerId,
+    phase: row.phase as SyncRunClaim['phase'],
+    attempts: row.attempts,
+    leaseOwner: row.leaseOwner,
+    leaseExpiresAt: row.leaseExpiresAt,
   };
 }
 

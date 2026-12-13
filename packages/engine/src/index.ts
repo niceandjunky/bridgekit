@@ -107,6 +107,7 @@ export {
   defineSyncPersistenceContribution,
   SyncBootstrapInspectionError,
   SyncPersistenceCommandError,
+  SyncPersistenceOperationError,
 } from './contracts/sync-persistence.js';
 export type {
   PollingRecord,
@@ -141,6 +142,16 @@ export type {
   SyncBootstrapActivationContribution,
   SyncPersistenceModule,
   SyncPersistenceConnection,
+  SynchronousSyncPersistenceOperations,
+  AsyncSyncPersistenceOperations,
+  RegisterSyncScheduleInput,
+  LockSyncRunInput,
+  RenewSyncRunLeaseInput,
+  RetrySyncRunInput,
+  CompleteSyncRunInput,
+  FailSyncRunInput,
+  SyncRunInspection,
+  SyncPersistenceOperation,
 } from './contracts/sync-persistence.js';
 
 export {

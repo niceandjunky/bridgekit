@@ -820,6 +820,19 @@ const postgresSyncStorageQueries = {
               updated_at = CURRENT_TIMESTAMP
           WHERE id = ? AND completed_at IS NULL AND lease_owner IS NOT NULL
         `,
+        failSyncOccurrenceStorage: `
+          UPDATE sync_runs
+          SET phase = 'FAILED',
+              error_message = ?,
+              completed_at = CURRENT_TIMESTAMP,
+              lease_owner = NULL,
+              lease_expires_at = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+            AND completed_at IS NULL
+            AND lease_owner = ?
+            AND lease_expires_at > ?::timestamptz
+        `,
         updateFinalSyncOccurrenceStorage: `
           UPDATE sync_runs
           SET phase = ?, updated_at = CURRENT_TIMESTAMP

@@ -4,7 +4,8 @@ import type {
   AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
 import type {
-  CompleteReconciliationCommand,
+  CompleteSyncClaimCommand,
+  SetSyncProcessPhaseCommand,
   SyncPersistenceContributions,
   SyncPersistenceContributionsFactory,
   SyncPersistenceModule,
@@ -224,28 +225,10 @@ export interface SyncObservability {
   } | null;
 }
 
-export interface SetSyncProcessPhaseCommand {
-  kind: 'SET_SYNC_PROCESS_PHASE';
-  syncRunId: string;
-  leaseOwner: string;
-  leaseFenceAt?: string;
-  phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
-  pollingRunId?: string;
-  reconciliationRunId?: string;
-}
-
-export interface CompleteSyncClaimCommand {
-  kind: 'COMPLETE_SYNC_CLAIM';
-  syncRunId: string;
-  leaseOwner: string;
-  leaseFenceAt?: string;
-  pollingRunId: string;
-  reconciliationRunId: string;
-  sourceSystemId: string;
-  targetSystemId: string;
-  entityId: string;
-  result: CompleteReconciliationCommand['result'];
-}
+export type {
+  CompleteSyncClaimCommand,
+  SetSyncProcessPhaseCommand,
+} from '../contracts/sync-persistence.js';
 
 export interface InternalSyncSchedulePersistence {
   lockSyncSchedule(processName: string): void;

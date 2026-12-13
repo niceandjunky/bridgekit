@@ -23,6 +23,7 @@ export type RemoteSyncStorageOperation =
   | 'failBootstrapRun'
   | 'failIncompleteReconciliationRun'
   | 'failReconciliationRun'
+  | 'failSyncOccurrenceStorage'
   | 'finalizeSyncOccurrenceStorage'
   | 'insertAcceptedBootstrapReviewCase'
   | 'insertDesireObservationsOnConflict'

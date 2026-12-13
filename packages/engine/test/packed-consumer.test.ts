@@ -35,6 +35,7 @@ const publicRuntimeExports = [
   'SyncBootstrapInspectionError',
   'SyncBootstrapOperatorService',
   'SyncPersistenceCommandError',
+  'SyncPersistenceOperationError',
   'canonicalEntityDefinitionSchema',
   'canonicalFieldSchema',
   'canonicalScalarTypes',
@@ -332,7 +333,7 @@ beforeAll(() => {
         keyof SyncPersistenceModule,
         'advanceSyncProcess' | 'completeSyncClaim'
       >,
-      never
+      'advanceSyncProcess' | 'completeSyncClaim'
     >>;
     const syncBootstrapOperatorContractIsUnified:
       SyncBootstrapOperatorContractIsUnified = true;

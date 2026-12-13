@@ -12,7 +12,9 @@ import type {
 } from './entity-persistence.js';
 import type {
   SyncRecurrence,
+  SyncScheduleDefinition,
   SyncScheduleRegistration,
+  SyncRunClaim,
 } from './sync-schedule.js';
 import { syncRecurrenceSchema } from './sync-schedule.js';
 
@@ -941,6 +943,7 @@ export type ImmediateSyncBootstrapCommand = Exclude<
 >;
 
 export type SyncPersistenceCommandErrorCode =
+  | 'NOT_FOUND'
   | 'STALE_REVISION'
   | 'INVALID_PHASE'
   | 'LEASE_LOST'
@@ -950,6 +953,35 @@ export type SyncPersistenceCommandErrorCode =
   | 'UNRESOLVED_REVIEW'
   | 'CONTRIBUTION_FAILED'
   | 'CORRUPT_STATE';
+
+export type SyncPersistenceOperation =
+  | 'REGISTER_SYNC_SCHEDULE'
+  | 'LOCK_SYNC_SCHEDULE'
+  | 'INSPECT_SYNC_RUN'
+  | 'LOCK_SYNC_RUN'
+  | 'RENEW_SYNC_RUN_LEASE'
+  | 'RETRY_SYNC_RUN'
+  | 'COMPLETE_SYNC_RUN'
+  | 'FAIL_SYNC_RUN'
+  | 'ADVANCE_SYNC_PROCESS'
+  | 'COMPLETE_SYNC_CLAIM';
+
+export class SyncPersistenceOperationError extends Error {
+  public override readonly name = 'SyncPersistenceOperationError';
+
+  public constructor(
+    public readonly operation: SyncPersistenceOperation,
+    options: ErrorOptions,
+  ) {
+    super(
+      `Sync Persistence operation ${operation} failed: ` +
+        (options.cause instanceof Error
+          ? options.cause.message
+          : String(options.cause)),
+      options,
+    );
+  }
+}
 
 export class SyncPersistenceCommandError extends Error {
   public override readonly name = 'SyncPersistenceCommandError';
@@ -998,6 +1030,72 @@ export interface InspectSyncBootstrapInput {
 export interface RequestManualSyncRunInput {
   processName: string;
   requestedAt?: Date;
+}
+
+export type RegisterSyncScheduleInput = SyncScheduleDefinition & {
+  now?: Date;
+};
+
+export interface LockSyncRunInput {
+  syncRunId: string;
+  leaseOwner: string;
+  leaseExpiresAt: string;
+  now?: Date;
+}
+
+export type RenewSyncRunLeaseInput = LockSyncRunInput;
+
+export interface RetrySyncRunInput {
+  syncRunId: string;
+  leaseOwner: string;
+  errorMessage: string;
+  now?: Date;
+}
+
+export interface CompleteSyncRunInput {
+  syncRunId: string;
+  leaseOwner: string;
+  now?: Date;
+}
+
+export interface FailSyncRunInput extends CompleteSyncRunInput {
+  errorMessage: string;
+}
+
+export interface SetSyncProcessPhaseCommand {
+  kind: 'SET_SYNC_PROCESS_PHASE';
+  syncRunId: string;
+  leaseOwner: string;
+  leaseFenceAt?: string;
+  phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY';
+  pollingRunId?: string;
+  reconciliationRunId?: string;
+}
+
+export interface CompleteSyncClaimCommand {
+  kind: 'COMPLETE_SYNC_CLAIM';
+  syncRunId: string;
+  leaseOwner: string;
+  leaseFenceAt?: string;
+  pollingRunId: string;
+  reconciliationRunId: string;
+  sourceSystemId: string;
+  targetSystemId: string;
+  entityId: string;
+  result: CompleteReconciliationCommand['result'];
+}
+
+export interface SyncRunInspection {
+  id: string;
+  processName: string;
+  scheduledOccurrenceAt: string;
+  triggerId: string;
+  phase: SyncRunClaim['phase'];
+  attempts: number;
+  leaseOwner: string | null;
+  leaseExpiresAt: string | null;
+  completedAt: string | null;
+  errorMessage: string | null;
 }
 
 export interface InspectSyncScheduleInput {
@@ -1074,7 +1172,11 @@ export interface SyncPersistenceOccurrenceResult {
     | SyncPersistenceLifecycleCommand['kind']
     | BeginPollingCommand['kind']
     | CompletePollingCommand['kind']
-    | FailPollingCommand['kind'];
+    | FailPollingCommand['kind']
+    | 'LOCK_SYNC_RUN'
+    | 'RETRY_SYNC_RUN'
+    | 'COMPLETE_SYNC_RUN'
+    | 'FAIL_SYNC_RUN';
   occurrenceType:
     | 'POLLING_RUN'
     | 'RECONCILIATION_RUN'
@@ -1205,7 +1307,71 @@ export interface SyncPersistenceContributions {
   readonly contributions?: readonly SyncPersistenceContributionRegistration[];
 }
 
+export interface SynchronousSyncPersistenceOperations {
+  registerSyncSchedule(
+    input: RegisterSyncScheduleInput,
+  ): SyncScheduleRegistration;
+  lockSyncSchedule(processName: string): void;
+  inspectSyncRun(syncRunId: string): SyncRunInspection | undefined;
+  lockSyncRun(input: LockSyncRunInput): SyncRunClaim;
+  renewSyncRunLease(input: RenewSyncRunLeaseInput): SyncRunClaim;
+  retrySyncRun(input: RetrySyncRunInput): SyncPersistenceOccurrenceResult;
+  completeSyncRun(
+    input: CompleteSyncRunInput,
+  ): SyncPersistenceOccurrenceResult;
+  failSyncRun(input: FailSyncRunInput): SyncPersistenceOccurrenceResult;
+  advanceSyncProcess(
+    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+  completeSyncClaim(
+    input: Omit<CompleteSyncClaimCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+}
+
+export interface AsyncSyncPersistenceOperations {
+  registerSyncSchedule(
+    input: RegisterSyncScheduleInput,
+  ): Promise<SyncScheduleRegistration>;
+  lockSyncSchedule(processName: string): Promise<void>;
+  inspectSyncRun(syncRunId: string): Promise<SyncRunInspection | undefined>;
+  lockSyncRun(input: LockSyncRunInput): Promise<SyncRunClaim>;
+  renewSyncRunLease(input: RenewSyncRunLeaseInput): Promise<SyncRunClaim>;
+  retrySyncRun(
+    input: RetrySyncRunInput,
+  ): Promise<SyncPersistenceOccurrenceResult>;
+  completeSyncRun(
+    input: CompleteSyncRunInput,
+  ): Promise<SyncPersistenceOccurrenceResult>;
+  failSyncRun(
+    input: FailSyncRunInput,
+  ): Promise<SyncPersistenceOccurrenceResult>;
+  advanceSyncProcess(
+    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+  ): Promise<SyncPersistenceOccurrenceResult>;
+  completeSyncClaim(
+    input: Omit<CompleteSyncClaimCommand, 'kind'>,
+  ): Promise<SyncPersistenceOccurrenceResult>;
+}
+
 export interface SyncPersistenceModule {
+  registerSyncSchedule(
+    input: RegisterSyncScheduleInput,
+  ): SyncScheduleRegistration;
+  lockSyncSchedule(processName: string): void;
+  inspectSyncRun(syncRunId: string): SyncRunInspection | undefined;
+  lockSyncRun(input: LockSyncRunInput): SyncRunClaim;
+  renewSyncRunLease(input: RenewSyncRunLeaseInput): SyncRunClaim;
+  retrySyncRun(input: RetrySyncRunInput): SyncPersistenceOccurrenceResult;
+  completeSyncRun(
+    input: CompleteSyncRunInput,
+  ): SyncPersistenceOccurrenceResult;
+  failSyncRun(input: FailSyncRunInput): SyncPersistenceOccurrenceResult;
+  advanceSyncProcess(
+    input: Omit<SetSyncProcessPhaseCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
+  completeSyncClaim(
+    input: Omit<CompleteSyncClaimCommand, 'kind'>,
+  ): SyncPersistenceOccurrenceResult;
   inspectSyncSchedule(
     input: InspectSyncScheduleInput,
   ): SyncScheduleInspection;
