@@ -118,6 +118,7 @@ describe('Remote APP persistence statement adaptation', () => {
     expect(syncStorageSnapshot(undefined)).toEqual({ kind: 'MISSING' });
     expect(syncStorageMutationOutcome({
       operation: {
+        dialect: 'sqlite',
         capability: 'syncOccurrence',
         name: 'claimRun',
       },
@@ -127,6 +128,7 @@ describe('Remote APP persistence statement adaptation', () => {
     })).toEqual({ kind: 'CLAIMED', affectedRows: 1 });
     expect(syncStorageMutationOutcome({
       operation: {
+        dialect: 'postgres',
         capability: 'schedule',
         name: 'updateRecurrence',
       },
@@ -135,6 +137,7 @@ describe('Remote APP persistence statement adaptation', () => {
     })).toEqual({ kind: 'NO_CHANGE', affectedRows: 0 });
     expect(() => syncStorageMutationOutcome({
       operation: {
+        dialect: 'sqlite',
         capability: 'schedule',
         name: 'updateRecurrence',
       },
@@ -147,8 +150,8 @@ describe('Remote APP persistence statement adaptation', () => {
     const failure = new Error('connection reset');
 
     await expect(runSyncStorageOperation({
-      dialect: 'postgres',
       operation: {
+        dialect: 'postgres',
         capability: 'bootstrap',
         name: 'loadRun',
       },
@@ -172,8 +175,8 @@ describe('Remote APP persistence statement adaptation', () => {
     'normalizes known $dialect conflicts as expected outcomes',
     async ({ dialect, code }) => {
       await expect(runSyncStorageOperation({
-        dialect,
         operation: {
+          dialect,
           capability: 'identityDesiredState',
           name: 'persistMapping',
         },

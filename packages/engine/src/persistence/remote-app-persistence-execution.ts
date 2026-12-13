@@ -104,8 +104,7 @@ export function createRemoteSyncStorageCapabilities(
   return {
     schedule: {
       load: ({ processName }) => runSyncStorageOperation({
-        dialect,
-        operation: { capability: 'schedule', name: 'load' },
+        operation: { dialect, capability: 'schedule', name: 'load' },
         execute: async () => {
           const row = (await read<{
             process_name: string;
@@ -134,11 +133,13 @@ export function createRemoteSyncStorageCapabilities(
         },
       }),
       updateRecurrence: (effect) => runSyncStorageOperation({
-        dialect,
-        operation: { capability: 'schedule', name: 'updateRecurrence' },
+        operation: {
+          dialect,
+          capability: 'schedule',
+          name: 'updateRecurrence',
+        },
         conflictOnKnownDuplicate: true,
         execute: async (operation) => syncStorageMutationOutcome({
-          dialect,
           operation,
           affectedRows: (await write(
             'updateSyncSchedulesSetRecurrenceByProcessNameAndRevision',
@@ -157,8 +158,7 @@ export function createRemoteSyncStorageCapabilities(
     },
     syncOccurrence: {
       load: ({ syncRunId }) => runSyncStorageOperation({
-        dialect,
-        operation: { capability: 'syncOccurrence', name: 'load' },
+        operation: { dialect, capability: 'syncOccurrence', name: 'load' },
         execute: async () => {
           const row = await execution.syncLifecycle.loadRunForUpdate(
             host,
@@ -176,11 +176,13 @@ export function createRemoteSyncStorageCapabilities(
         },
       }),
       claimPhase: (effect) => runSyncStorageOperation({
-        dialect,
-        operation: { capability: 'syncOccurrence', name: 'claimPhase' },
+        operation: {
+          dialect,
+          capability: 'syncOccurrence',
+          name: 'claimPhase',
+        },
         conflictOnKnownDuplicate: true,
         execute: async (operation) => syncStorageMutationOutcome({
-          dialect,
           operation,
           affectedRows: await execution.syncLifecycle.updateRunPhase(
             host,
@@ -194,8 +196,8 @@ export function createRemoteSyncStorageCapabilities(
     },
     pollingReconciliation: {
       load: ({ pollingRunId }) => runSyncStorageOperation({
-        dialect,
         operation: {
+          dialect,
           capability: 'pollingReconciliation',
           name: 'load',
         },
@@ -220,14 +222,13 @@ export function createRemoteSyncStorageCapabilities(
         },
       }),
       fail: (effect) => runSyncStorageOperation({
-        dialect,
         operation: {
+          dialect,
           capability: 'pollingReconciliation',
           name: 'fail',
         },
         conflictOnKnownDuplicate: true,
         execute: async (operation) => syncStorageMutationOutcome({
-          dialect,
           operation,
           affectedRows: (await write(
             'updatePollingRunsSetStatusById',
@@ -239,8 +240,7 @@ export function createRemoteSyncStorageCapabilities(
     },
     bootstrap: {
       load: ({ bootstrapRunId }) => runSyncStorageOperation({
-        dialect,
-        operation: { capability: 'bootstrap', name: 'load' },
+        operation: { dialect, capability: 'bootstrap', name: 'load' },
         execute: async () => {
           const row = (await read<{
             id: string;
@@ -264,11 +264,9 @@ export function createRemoteSyncStorageCapabilities(
         },
       }),
       fail: (effect) => runSyncStorageOperation({
-        dialect,
-        operation: { capability: 'bootstrap', name: 'fail' },
+        operation: { dialect, capability: 'bootstrap', name: 'fail' },
         conflictOnKnownDuplicate: true,
         execute: async (operation) => syncStorageMutationOutcome({
-          dialect,
           operation,
           affectedRows: (await write(
             'failBootstrapRun',
@@ -281,8 +279,11 @@ export function createRemoteSyncStorageCapabilities(
     },
     identityDesiredState: {
       load: (input) => runSyncStorageOperation({
-        dialect,
-        operation: { capability: 'identityDesiredState', name: 'load' },
+        operation: {
+          dialect,
+          capability: 'identityDesiredState',
+          name: 'load',
+        },
         execute: async () => {
           const row = (await read<{
             delivered_projection: string | Record<string, unknown> | null;
@@ -312,14 +313,13 @@ export function createRemoteSyncStorageCapabilities(
         },
       }),
       clearDeliveredProjection: (effect) => runSyncStorageOperation({
-        dialect,
         operation: {
+          dialect,
           capability: 'identityDesiredState',
           name: 'clearDeliveredProjection',
         },
         conflictOnKnownDuplicate: true,
         execute: async (operation) => syncStorageMutationOutcome({
-          dialect,
           operation,
           affectedRows: (await write(
             'updateDesiredProjectionsSetDeliveredProjectionByEntityIdAndInternalId',
@@ -337,8 +337,8 @@ export function createRemoteSyncStorageCapabilities(
     },
     syncTarMaterialization: {
       load: ({ transactionId }) => runSyncStorageOperation({
-        dialect,
         operation: {
+          dialect,
           capability: 'syncTarMaterialization',
           name: 'load',
         },
@@ -362,14 +362,13 @@ export function createRemoteSyncStorageCapabilities(
         },
       }),
       complete: ({ transactionId }) => runSyncStorageOperation({
-        dialect,
         operation: {
+          dialect,
           capability: 'syncTarMaterialization',
           name: 'complete',
         },
         conflictOnKnownDuplicate: true,
         execute: async (operation) => syncStorageMutationOutcome({
-          dialect,
           operation,
           affectedRows: (await write(
             'completeBootstrapActivationTrigger',

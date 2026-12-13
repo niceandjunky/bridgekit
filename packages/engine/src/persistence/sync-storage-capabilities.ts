@@ -14,6 +14,7 @@ export type SyncStorageCapabilityName =
   | 'syncTarMaterialization';
 
 export interface SyncStorageOperation {
+  readonly dialect: SyncStorageDialect;
   readonly capability: SyncStorageCapabilityName;
   readonly name: string;
 }
@@ -42,19 +43,19 @@ export class SyncStorageOperationError extends Error {
   public readonly dialect: SyncStorageDialect;
 
   public constructor(
-    dialect: SyncStorageDialect,
     operation: SyncStorageOperation,
     cause: unknown,
   ) {
     const operationName = `${operation.capability}.${operation.name}`;
     super(
-      `Sync storage operation ${operationName} failed on ${dialect}: ` +
+      `Sync storage operation ${operationName} failed on ` +
+        `${operation.dialect}: ` +
         errorMessage(cause),
       { cause },
     );
     this.name = 'SyncStorageOperationError';
     this.operation = operationName;
-    this.dialect = dialect;
+    this.dialect = operation.dialect;
   }
 }
 
@@ -259,7 +260,6 @@ export function syncStorageSnapshot<Snapshot>(
 
 export function syncStorageMutationOutcome(input: {
   readonly operation: SyncStorageOperation;
-  readonly dialect?: SyncStorageDialect;
   readonly affectedRows: number;
   readonly expectedRows: number;
   readonly success?: 'APPLIED' | 'CLAIMED';
@@ -272,7 +272,6 @@ export function syncStorageMutationOutcome(input: {
     input.expectedRows < 1
   ) {
     throw new SyncStorageOperationError(
-      input.dialect ?? 'sqlite',
       input.operation,
       new Error(
         `Invalid affected-row values ${input.affectedRows}/${input.expectedRows}`,
@@ -292,7 +291,6 @@ export function syncStorageMutationOutcome(input: {
     };
   }
   throw new SyncStorageOperationError(
-    input.dialect ?? 'sqlite',
     input.operation,
     new Error(
       `Expected ${input.expectedRows} affected row(s), received ` +
@@ -302,7 +300,6 @@ export function syncStorageMutationOutcome(input: {
 }
 
 export function runSyncStorageOperation<Result>(input: {
-  readonly dialect: SyncStorageDialect;
   readonly operation: SyncStorageOperation;
   readonly conflictOnKnownDuplicate?: false;
   readonly execute: (
@@ -310,7 +307,6 @@ export function runSyncStorageOperation<Result>(input: {
   ) => Result | Promise<Result>;
 }): Result | Promise<Result>;
 export function runSyncStorageOperation<Result>(input: {
-  readonly dialect: SyncStorageDialect;
   readonly operation: SyncStorageOperation;
   readonly conflictOnKnownDuplicate: true;
   readonly execute: (
@@ -318,7 +314,6 @@ export function runSyncStorageOperation<Result>(input: {
   ) => Result | Promise<Result>;
 }): Result | Promise<Result | SyncStorageMutationOutcome>;
 export function runSyncStorageOperation<Result>(input: {
-  readonly dialect: SyncStorageDialect;
   readonly operation: SyncStorageOperation;
   readonly conflictOnKnownDuplicate?: boolean;
   readonly execute: (
@@ -330,14 +325,12 @@ export function runSyncStorageOperation<Result>(input: {
     if (!isPromiseLike(result)) return result;
     return Promise.resolve(result).catch((error: unknown) =>
       storageFailure(
-        input.dialect,
         input.operation,
         error,
         input.conflictOnKnownDuplicate === true,
       ));
   } catch (error) {
     return storageFailure(
-      input.dialect,
       input.operation,
       error,
       input.conflictOnKnownDuplicate === true,
@@ -386,7 +379,6 @@ export function normalizeSyncStorageTimestamp(
 }
 
 function storageFailure(
-  dialect: SyncStorageDialect,
   operation: SyncStorageOperation,
   error: unknown,
   conflictOnKnownDuplicate: boolean,
@@ -395,7 +387,7 @@ function storageFailure(
     return { kind: 'CONFLICT', affectedRows: 0 };
   }
   if (error instanceof SyncStorageOperationError) throw error;
-  throw new SyncStorageOperationError(dialect, operation, error);
+  throw new SyncStorageOperationError(operation, error);
 }
 
 function isKnownDuplicateError(error: unknown): boolean {
