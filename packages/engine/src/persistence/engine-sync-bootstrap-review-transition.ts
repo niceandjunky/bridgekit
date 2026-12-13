@@ -25,7 +25,7 @@ import {
   type BootstrapProposalAcceptanceContext,
   type BootstrapProposalAcceptancePlan,
   type BootstrapProposalReviewEvidence,
-} from '../sync/bootstrap-proposal-acceptance.js';
+} from '../domain/sync-transitions.js';
 import { engineSyncStableJson } from './engine-sync-stable-json.js';
 
 

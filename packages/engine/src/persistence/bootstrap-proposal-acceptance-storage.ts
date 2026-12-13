@@ -8,7 +8,7 @@ import {
 import type {
   BootstrapProposalRecord,
   BootstrapProposalReviewEvidence,
-} from '../sync/bootstrap-proposal-acceptance.js';
+} from '../domain/sync-transitions.js';
 import { normalizeRemoteTimestamp } from './remote-values.js';
 
 export interface BootstrapProposalOutcomeRow {
