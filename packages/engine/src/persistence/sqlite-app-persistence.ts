@@ -207,8 +207,10 @@ import {
   normalizeSyncStorageBoolean,
   normalizeSyncStorageNumber,
   normalizeSyncStorageTimestamp,
+  normalizeSyncBootstrapInspectionReview,
+  normalizeSyncBootstrapProposalOutcome,
+  normalizeSyncBootstrapProposalReview,
   parseSyncStorageJsonObject,
-  parseSyncStorageJsonStringArray,
   runSyncStorageOperation,
   SyncStorageOperationError,
   syncStorageMutationOutcome,
@@ -246,6 +248,7 @@ import {
   executeEngineSyncBootstrapStartTransition,
   executeEngineSyncBootstrapTargetClassificationTransition,
   planEngineSyncBootstrapReviewHandoff,
+  resolveEngineSyncBootstrapReviewPhase,
   resolveEngineSyncBootstrapOperatorCommand,
 } from './engine-sync-bootstrap-review-transition.js';
 import {
@@ -1920,7 +1923,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
               'Synchronous schedule storage returned a Promise',
             );
           }
-          const admitted = storage.bootstrap.admit({
+          const admitted = storage.bootstrap.admitForStart({
             bootstrapRunId: command.bootstrapRunId,
             processName: command.processName,
             sourceSystemId: command.sourceSystemId,
@@ -1947,7 +1950,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         if (schedule instanceof Promise) {
           throw new Error('Synchronous schedule storage returned a Promise');
         }
-        const begun = storage.bootstrap.begin({
+        const begun = storage.bootstrap.beginPolling({
           bootstrapRunId: command.bootstrapRunId,
           processName: command.processName,
           sourceSystemId: command.sourceSystemId,
@@ -5072,40 +5075,23 @@ function createSqliteSyncStorageCapabilities(
             FROM sync_bootstrap_review_cases
             WHERE bootstrap_run_id = ?
             ORDER BY id
-          `).all(run.id).map((reviewCase) => {
-            let candidateRecordIds: readonly string[];
-            let proposal: Readonly<Record<string, unknown>>;
-            try {
-              candidateRecordIds = parseSyncStorageJsonStringArray(
-                reviewCase.candidate_ids,
-                `Bootstrap review case ${reviewCase.id} candidates`,
-              );
-              proposal = parseSyncStorageJsonObject(
-                reviewCase.proposal,
-                `Bootstrap review case ${reviewCase.id} proposal`,
-              );
-            } catch (error) {
-              throw new SyncPersistenceCommandError(
-                'CORRUPT_STATE',
-                `Sync Bootstrap review case ${reviewCase.id} ` +
-                  'contains malformed data',
-                { cause: error },
-              );
-            }
-            return {
+          `).all(run.id).map((reviewCase) =>
+            normalizeSyncBootstrapInspectionReview({
               id: reviewCase.id,
               bootstrapRunId: reviewCase.bootstrap_run_id,
-              systemId: reviewCase.system_id,
-              externalId: reviewCase.external_id,
+              identity: {
+                systemId: reviewCase.system_id,
+                externalId: reviewCase.external_id,
+              },
               reason: reviewCase.reason,
               outcome: reviewCase.outcome,
               state: reviewCase.state,
-              candidateRecordIds,
+              candidateRecordIds: reviewCase.candidate_ids,
               snapshotStatus: reviewCase.snapshot_status,
-              proposal,
+              proposal: reviewCase.proposal,
               updatedAt: reviewCase.updated_at,
-            };
-          }) as SyncBootstrapInspectionStorageSnapshot['reviewCases'];
+            })
+          ) as SyncBootstrapInspectionStorageSnapshot['reviewCases'];
           const schedule = persistence.prepare(`
             SELECT enabled, next_due_at
             FROM sync_schedules
@@ -5344,11 +5330,11 @@ function createSqliteSyncStorageCapabilities(
           };
         },
       }),
-      begin: (effect) => runSyncStorageOperation({
+      beginPolling: (effect) => runSyncStorageOperation({
         operation: {
           dialect: 'sqlite',
           capability: 'bootstrap',
-          name: 'begin',
+          name: 'beginPolling',
         },
         execute: (operation) => syncStorageMutationOutcome({
           operation,
@@ -5385,11 +5371,11 @@ function createSqliteSyncStorageCapabilities(
           expectedRows: 1,
         }),
       }),
-      admit: (effect) => runSyncStorageOperation({
+      admitForStart: (effect) => runSyncStorageOperation({
         operation: {
           dialect: 'sqlite',
           capability: 'bootstrap',
-          name: 'admit',
+          name: 'admitForStart',
         },
         execute: (operation) => syncStorageMutationOutcome({
           operation,
@@ -5441,29 +5427,19 @@ function createSqliteSyncStorageCapabilities(
                    evidence, proposal
             FROM sync_bootstrap_outcomes
             WHERE bootstrap_run_id = ?
-          `).all(input.bootstrapRunId).map((outcome) => ({
-            identity: {
-              systemId: outcome.system_id,
-              externalId: outcome.external_id,
-            },
-            outcome: outcome.outcome as SyncBootstrapOutcome,
-            reason: outcome.reason,
-            candidateRecordIds: parseSyncStorageJsonStringArray(
-              outcome.candidate_ids,
-              `Bootstrap outcome ${outcome.system_id}:` +
-                `${outcome.external_id} candidates`,
-            ),
-            evidence: parseSyncStorageJsonObject(
-              outcome.evidence,
-              `Bootstrap outcome ${outcome.system_id}:` +
-                `${outcome.external_id} evidence`,
-            ),
-            proposal: parseSyncStorageJsonObject(
-              outcome.proposal,
-              `Bootstrap outcome ${outcome.system_id}:` +
-                `${outcome.external_id} proposal`,
-            ),
-          }));
+          `).all(input.bootstrapRunId).map((outcome) =>
+            normalizeSyncBootstrapProposalOutcome({
+              identity: {
+                systemId: outcome.system_id,
+                externalId: outcome.external_id,
+              },
+              outcome: outcome.outcome as SyncBootstrapOutcome,
+              reason: outcome.reason,
+              candidateRecordIds: outcome.candidate_ids,
+              evidence: outcome.evidence,
+              proposal: outcome.proposal,
+            })
+          );
           const reviewCases = persistence.prepare(`
             SELECT id, system_id, external_id, outcome, reason,
                    candidate_ids, evidence, proposal, state, decision,
@@ -5476,43 +5452,31 @@ function createSqliteSyncStorageCapabilities(
               ${input.requiredForActivationOnly
                 ? "AND required_for_activation = 1"
                 : ''}
-          `).all(input.bootstrapRunId).map((reviewCase) => ({
-            reviewCaseId: reviewCase.id,
-            identity: {
-              systemId: reviewCase.system_id,
-              externalId: reviewCase.external_id,
-            },
-            outcome: reviewCase.outcome as SyncBootstrapOutcome | null,
-            reason: reviewCase.reason,
-            candidateRecordIds: parseSyncStorageJsonStringArray(
-              reviewCase.candidate_ids,
-              `Bootstrap review case ${reviewCase.id} candidates`,
-            ),
-            evidence: parseSyncStorageJsonObject(
-              reviewCase.evidence,
-              `Bootstrap review case ${reviewCase.id} evidence`,
-            ),
-            proposal: parseSyncStorageJsonObject(
-              reviewCase.proposal,
-              `Bootstrap review case ${reviewCase.id} proposal`,
-            ),
-            state: reviewCase.state as 'OPEN' | 'RESOLVED',
-            operatorDecision: reviewCase.decision === null
-              ? undefined
-              : {
-                  decision: reviewCase.decision as SyncBootstrapReviewDecision,
-                  reason: reviewCase.decision_reason,
-                  reviewer: reviewCase.reviewer,
-                  decidedAt: reviewCase.decided_at,
-                  sourcePollingRunId:
-                    reviewCase.approved_source_polling_run_id,
-                  targetPollingRunId:
-                    reviewCase.approved_target_polling_run_id,
-                  approvalValid: normalizeSyncStorageBoolean(
-                    reviewCase.approval_valid,
-                  ),
-                },
-          }));
+          `).all(input.bootstrapRunId).map((reviewCase) =>
+            normalizeSyncBootstrapProposalReview({
+              reviewCaseId: reviewCase.id,
+              identity: {
+                systemId: reviewCase.system_id,
+                externalId: reviewCase.external_id,
+              },
+              outcome: reviewCase.outcome as SyncBootstrapOutcome | null,
+              reason: reviewCase.reason,
+              candidateRecordIds: reviewCase.candidate_ids,
+              evidence: reviewCase.evidence,
+              proposal: reviewCase.proposal,
+              state: reviewCase.state as 'OPEN' | 'RESOLVED',
+              decision: reviewCase.decision as
+                SyncBootstrapReviewDecision | null,
+              decisionReason: reviewCase.decision_reason,
+              reviewer: reviewCase.reviewer,
+              decidedAt: reviewCase.decided_at,
+              sourcePollingRunId:
+                reviewCase.approved_source_polling_run_id,
+              targetPollingRunId:
+                reviewCase.approved_target_polling_run_id,
+              approvalValid: reviewCase.approval_valid,
+            })
+          );
           return { outcomes, reviewCases };
         },
       }),
@@ -5763,13 +5727,14 @@ function createSqliteSyncStorageCapabilities(
           },
           execute: () =>
             persistence.prepare(`
-              SELECT state, snapshot_status, decision, approval_valid,
+              SELECT outcome, state, snapshot_status, decision, approval_valid,
                      approved_source_polling_run_id,
                      approved_target_polling_run_id
               FROM sync_bootstrap_review_cases
               WHERE bootstrap_run_id = ?
                 AND required_for_activation = 1
             `).all(bootstrapRunId).map((reviewCase) => ({
+              outcome: reviewCase.outcome as SyncBootstrapOutcome | null,
               state: reviewCase.state,
               snapshotStatus: reviewCase.snapshot_status,
               decision: reviewCase.decision,
@@ -5942,62 +5907,25 @@ function createSqliteSyncStorageCapabilities(
               Number(reviewCase.approvalValid),
             );
           }
-          const nextStatus = sqliteBootstrapNeedsReview(
-            persistence,
-            effect.bootstrapRunId,
-            effect.sourcePollingRunId,
-            effect.targetPollingRunId,
-          ) ? 'AWAITING_REVIEW' : 'AWAITING_ACTIVATION';
-          persistence.prepare(`
+          return { kind: 'APPLIED' as const, affectedRows: 1 };
+        },
+      }),
+      setPhase: ({ bootstrapRunId, phase }) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'bootstrap',
+          name: 'setPhase',
+        },
+        execute: (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: persistence.prepare(`
             UPDATE sync_bootstrap_runs
             SET status = ?
             WHERE id = ?
               AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
-          `).run(nextStatus, effect.bootstrapRunId);
-          return { kind: 'APPLIED' as const, affectedRows: 1 };
-        },
-      }),
-      advanceIfReady: ({ bootstrapRunId }) => runSyncStorageOperation({
-        operation: {
-          dialect: 'sqlite',
-          capability: 'bootstrap',
-          name: 'advanceIfReady',
-        },
-        execute: (operation) => {
-          const run = persistence.prepare(`
-            SELECT source_polling_run_id, target_polling_run_id
-            FROM sync_bootstrap_runs
-            WHERE id = ?
-          `).get(bootstrapRunId) as
-            | {
-                source_polling_run_id: string | null;
-                target_polling_run_id: string | null;
-              }
-            | undefined;
-          if (
-            run === undefined ||
-            run.source_polling_run_id === null ||
-            run.target_polling_run_id === null
-          ) {
-            return { kind: 'NO_CHANGE' as const, affectedRows: 0 };
-          }
-          const nextStatus = sqliteBootstrapNeedsReview(
-            persistence,
-            bootstrapRunId,
-            run.source_polling_run_id,
-            run.target_polling_run_id,
-          ) ? 'AWAITING_REVIEW' : 'AWAITING_ACTIVATION';
-          return syncStorageMutationOutcome({
-            operation,
-            affectedRows: persistence.prepare(`
-              UPDATE sync_bootstrap_runs
-              SET status = ?
-              WHERE id = ?
-                AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
-            `).run(nextStatus, bootstrapRunId).changes,
-            expectedRows: 1,
-          });
-        },
+          `).run(phase, bootstrapRunId).changes,
+          expectedRows: 1,
+        }),
       }),
       fail: (effect) => runSyncStorageOperation({
         operation: {
@@ -6729,35 +6657,6 @@ function sqliteBootstrapStorageRun(
           `Bootstrap run ${row.id} report`,
         ),
   };
-}
-
-function sqliteBootstrapNeedsReview(
-  persistence: SqliteAppPersistence,
-  bootstrapRunId: string,
-  sourcePollingRunId: string,
-  targetPollingRunId: string,
-): boolean {
-  return persistence.prepare(`
-    SELECT id
-    FROM sync_bootstrap_review_cases
-    WHERE bootstrap_run_id = ?
-      AND required_for_activation = 1
-      AND snapshot_status = 'CURRENT'
-      AND (
-        state <> 'RESOLVED'
-        OR approval_valid <> 1
-        OR approved_target_polling_run_id <> ?
-        OR (
-          outcome <> 'UNMANAGED'
-          AND approved_source_polling_run_id <> ?
-        )
-      )
-    LIMIT 1
-  `).get(
-    bootstrapRunId,
-    targetPollingRunId,
-    sourcePollingRunId,
-  ) !== undefined;
 }
 
 function asAsyncPersistenceModule<Module extends object>(
@@ -8047,36 +7946,15 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         throw new Error('Synchronous schedule storage returned a Promise');
       }
       const scheduleWasEnabled = loaded.kind === 'FOUND'
-        ? Number(loaded.value.bootstrapWasEnabled ?? loaded.value.enabled)
+        ? loaded.value.bootstrapWasEnabled ?? loaded.value.enabled
         : null;
-      this.database.prepare(`
-        INSERT INTO sync_bootstrap_runs (
-          id, process_name, source_system_id, target_system_id,
-          entity_id, sync_run_id, status, schedule_was_enabled
-        ) VALUES (?, ?, ?, ?, ?, ?, 'BOOTSTRAPPING', ?)
-        ON CONFLICT(id) DO UPDATE SET
-          process_name = excluded.process_name,
-          source_system_id = excluded.source_system_id,
-          target_system_id = excluded.target_system_id,
-          entity_id = excluded.entity_id,
-          sync_run_id = excluded.sync_run_id,
-          schedule_was_enabled = COALESCE(
-            sync_bootstrap_runs.schedule_was_enabled,
-            excluded.schedule_was_enabled
-          ),
-          status = 'BOOTSTRAPPING',
-          report = NULL,
-          error_message = NULL,
-          completed_at = NULL
-      `).run(
-        input.bootstrapRunId,
-        input.processName,
-        input.sourceSystemId,
-        input.targetSystemId,
-        input.entityId,
-        input.syncRunId,
+      const begun = storage.bootstrap.beginPolling({
+        ...input,
         scheduleWasEnabled,
-      );
+      });
+      if (begun instanceof Promise) {
+        throw new Error('Synchronous Bootstrap storage returned a Promise');
+      }
       const gated = storage.schedule.applyBootstrapGate({
         processName: input.processName,
         required: true,
@@ -8094,22 +7972,16 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       if (loaded instanceof Promise) {
         throw new Error('Synchronous schedule storage returned a Promise');
       }
-      this.database.prepare(`
-        INSERT INTO sync_bootstrap_runs (
-          id, process_name, source_system_id, target_system_id,
-          entity_id, sync_run_id, status, schedule_was_enabled
-        ) VALUES (?, ?, ?, ?, ?, ?, 'AWAITING_START', ?)
-      `).run(
-        input.bootstrapRunId,
-        input.processName,
-        input.sourceSystemId,
-        input.targetSystemId,
-        input.entityId,
-        input.syncRunId,
-        loaded.kind === 'FOUND'
-          ? Number(loaded.value.bootstrapWasEnabled ?? loaded.value.enabled)
-          : null,
-      );
+      const admitted = getSelectedSyncStorageCapabilities(this)
+        .bootstrap.admitForStart({
+          ...input,
+          scheduleWasEnabled: loaded.kind === 'FOUND'
+            ? loaded.value.bootstrapWasEnabled ?? loaded.value.enabled
+            : null,
+        });
+      if (admitted instanceof Promise) {
+        throw new Error('Synchronous Bootstrap storage returned a Promise');
+      }
     })();
   }
 
@@ -8195,9 +8067,19 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         bootstrapRunId: report.bootstrapRunId,
         sourcePollingRunId: report.sourcePollingRunId,
         targetPollingRunId: report.targetPollingRunId,
-        status: report.status === 'SUCCESS'
-          ? 'AWAITING_ACTIVATION'
-          : 'AWAITING_REVIEW',
+        status: resolveEngineSyncBootstrapReviewPhase({
+          sourcePollingRunId: report.sourcePollingRunId,
+          targetPollingRunId: report.targetPollingRunId,
+          reviewCases: reviewCases.filter(
+            ({ requiredForActivation }) => requiredForActivation,
+          ).map((reviewCase) => ({
+            outcome: reviewCase.outcome,
+            state: reviewCase.state,
+            approvalValid: reviewCase.approvalValid,
+            sourcePollingRunId: reviewCase.sourcePollingRunId,
+            targetPollingRunId: reviewCase.targetPollingRunId,
+          })),
+        }),
         report: { ...report },
         outcomes,
         reviewCases,
@@ -8408,23 +8290,19 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   }
 
   public restoreSyncBootstrapSchedule(bootstrapRunId: string): void {
-    const run = this.database.prepare(`
-      SELECT process_name, schedule_was_enabled
-      FROM sync_bootstrap_runs
-      WHERE id = ?
-        AND status = 'SUCCESS'
-    `).get(bootstrapRunId) as
-      | {
-          process_name: string;
-          schedule_was_enabled: number | null;
-        }
-      | undefined;
-    if (run === undefined) {
+    const loaded = getSelectedSyncStorageCapabilities(this)
+      .bootstrap.loadForUpdate({ bootstrapRunId });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous Bootstrap storage returned a Promise');
+    }
+    if (loaded.kind === 'MISSING' || loaded.value.status !== 'SUCCESS') {
       throw new Error('Sync Bootstrap run is not activated');
     }
     this.restoreSyncBootstrapScheduleIntent(
-      run.process_name,
-      run.schedule_was_enabled,
+      loaded.value.processName,
+      loaded.value.scheduleWasEnabled === null
+        ? null
+        : Number(loaded.value.scheduleWasEnabled),
     );
   }
 
@@ -8654,8 +8532,23 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   }
 
   private advanceSyncBootstrapIfReady(bootstrapRunId: string): void {
-    const advanced = getSelectedSyncStorageCapabilities(this)
-      .bootstrap.advanceIfReady({ bootstrapRunId });
+    const storage = getSelectedSyncStorageCapabilities(this).bootstrap;
+    const snapshots = storage.loadSnapshots({ bootstrapRunId });
+    if (snapshots instanceof Promise) {
+      throw new Error('Synchronous Bootstrap storage returned a Promise');
+    }
+    if (snapshots.kind === 'MISSING') return;
+    const reviewCases = storage.loadActivationReviewState({ bootstrapRunId });
+    if (reviewCases instanceof Promise) {
+      throw new Error('Synchronous Bootstrap storage returned a Promise');
+    }
+    const advanced = storage.setPhase({
+      bootstrapRunId,
+      phase: resolveEngineSyncBootstrapReviewPhase({
+        ...snapshots.value,
+        reviewCases,
+      }),
+    });
     if (advanced instanceof Promise) {
       throw new Error('Synchronous Bootstrap storage returned a Promise');
     }

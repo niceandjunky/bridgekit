@@ -101,6 +101,7 @@ import {
   executeEngineSyncBootstrapStartTransition,
   executeEngineSyncBootstrapTargetClassificationTransition,
   planEngineSyncBootstrapReviewHandoff,
+  resolveEngineSyncBootstrapReviewPhase,
   resolveEngineSyncBootstrapOperatorCommand,
 } from './engine-sync-bootstrap-review-transition.js';
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
@@ -1200,7 +1201,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
             database,
             command.processName,
           );
-          await bootstrapStorage.admit({
+          await bootstrapStorage.admitForStart({
             bootstrapRunId: command.bootstrapRunId,
             processName: command.processName,
             sourceSystemId: command.sourceSystemId,
@@ -1220,7 +1221,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           database,
           command.processName,
         );
-        await bootstrapStorage.begin({
+        await bootstrapStorage.beginPolling({
           bootstrapRunId: command.bootstrapRunId,
           processName: command.processName,
           sourceSystemId: command.sourceSystemId,
@@ -2511,9 +2512,19 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       bootstrapRunId: report.bootstrapRunId,
       sourcePollingRunId: report.sourcePollingRunId,
       targetPollingRunId: report.targetPollingRunId,
-      status: report.status === 'SUCCESS'
-        ? 'AWAITING_ACTIVATION'
-        : 'AWAITING_REVIEW',
+      status: resolveEngineSyncBootstrapReviewPhase({
+        sourcePollingRunId: report.sourcePollingRunId,
+        targetPollingRunId: report.targetPollingRunId,
+        reviewCases: reviewCases.filter(
+          ({ requiredForActivation }) => requiredForActivation,
+        ).map((reviewCase) => ({
+          outcome: reviewCase.outcome,
+          state: reviewCase.state,
+          approvalValid: reviewCase.approvalValid,
+          sourcePollingRunId: reviewCase.sourcePollingRunId,
+          targetPollingRunId: reviewCase.targetPollingRunId,
+        })),
+      }),
       report: { ...report },
       outcomes,
       reviewCases,
@@ -2609,8 +2620,19 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     database: SyncDatabase,
     bootstrapRunId: string,
   ): Promise<void> {
-    await getSelectedSyncStorageCapabilities(database)
-      .bootstrap.advanceIfReady({ bootstrapRunId });
+    const storage = getSelectedSyncStorageCapabilities(database).bootstrap;
+    const snapshots = await storage.loadSnapshots({ bootstrapRunId });
+    if (snapshots.kind === 'MISSING') return;
+    const reviewCases = await storage.loadActivationReviewState({
+      bootstrapRunId,
+    });
+    await storage.setPhase({
+      bootstrapRunId,
+      phase: resolveEngineSyncBootstrapReviewPhase({
+        ...snapshots.value,
+        reviewCases,
+      }),
+    });
   }
 
   private async latestBootstrapIn(

@@ -37,14 +37,13 @@ import type {
   SyncBootstrapReviewDecision,
 } from '../contracts/sync-persistence.js';
 import {
-  SyncPersistenceCommandError,
-} from '../contracts/sync-persistence.js';
-import {
   normalizeSyncStorageBoolean,
   normalizeSyncStorageNumber,
   normalizeSyncStorageTimestamp,
+  normalizeSyncBootstrapInspectionReview,
+  normalizeSyncBootstrapProposalOutcome,
+  normalizeSyncBootstrapProposalReview,
   parseSyncStorageJsonObject,
-  parseSyncStorageJsonStringArray,
   registerSelectedSyncStorageCapabilities,
   runSyncStorageOperation,
   syncStorageMutationOutcome,
@@ -1310,48 +1309,29 @@ export function createRemoteSyncStorageCapabilities(
             outcome: string | null;
             state: 'OPEN' | 'RESOLVED';
             candidate_ids: string | string[];
-            snapshot_status: string;
+            snapshot_status: 'CURRENT' | 'STALE';
             proposal: string | Record<string, unknown>;
             updated_at: string | Date | null;
           }>(
             'selectBootstrapInspectionReviewCases',
             [run.id],
-          )).rows.map((reviewCase) => {
-            let candidateRecordIds: readonly string[];
-            let proposal: Readonly<Record<string, unknown>>;
-            try {
-              candidateRecordIds = parseSyncStorageJsonStringArray(
-                reviewCase.candidate_ids,
-                `Bootstrap review case ${reviewCase.id} candidates`,
-              );
-              proposal = parseSyncStorageJsonObject(
-                reviewCase.proposal,
-                `Bootstrap review case ${reviewCase.id} proposal`,
-              );
-            } catch (error) {
-              throw new SyncPersistenceCommandError(
-                'CORRUPT_STATE',
-                `Sync Bootstrap review case ${reviewCase.id} ` +
-                  'contains malformed data',
-                { cause: error },
-              );
-            }
-            return {
+          )).rows.map((reviewCase) =>
+            normalizeSyncBootstrapInspectionReview({
               id: reviewCase.id,
               bootstrapRunId: reviewCase.bootstrap_run_id,
-              systemId: reviewCase.system_id,
-              externalId: reviewCase.external_id,
+              identity: {
+                systemId: reviewCase.system_id,
+                externalId: reviewCase.external_id,
+              },
               reason: reviewCase.reason,
               outcome: reviewCase.outcome,
               state: reviewCase.state,
-              candidateRecordIds,
+              candidateRecordIds: reviewCase.candidate_ids,
               snapshotStatus: reviewCase.snapshot_status,
-              proposal,
-              updatedAt: normalizeSyncStorageTimestamp(
-                reviewCase.updated_at,
-              ),
-            };
-          });
+              proposal: reviewCase.proposal,
+              updatedAt: reviewCase.updated_at,
+            })
+          );
           const schedule = (await read<{
             enabled: number | boolean;
             next_due_at: string | Date;
@@ -1549,8 +1529,8 @@ export function createRemoteSyncStorageCapabilities(
           };
         },
       }),
-      begin: (effect) => runSyncStorageOperation({
-        operation: { dialect, capability: 'bootstrap', name: 'begin' },
+      beginPolling: (effect) => runSyncStorageOperation({
+        operation: { dialect, capability: 'bootstrap', name: 'beginPolling' },
         execute: async (operation) => syncStorageMutationOutcome({
           operation,
           affectedRows: (await write(
@@ -1570,8 +1550,12 @@ export function createRemoteSyncStorageCapabilities(
           expectedRows: 1,
         }),
       }),
-      admit: (effect) => runSyncStorageOperation({
-        operation: { dialect, capability: 'bootstrap', name: 'admit' },
+      admitForStart: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'admitForStart',
+        },
         execute: async (operation) => syncStorageMutationOutcome({
           operation,
           affectedRows: (await write(
@@ -1621,29 +1605,19 @@ export function createRemoteSyncStorageCapabilities(
           }>(
             'selectBootstrapProposalOutcomesForUpdate',
             [input.bootstrapRunId],
-          )).rows.map((outcome) => ({
-            identity: {
+          )).rows.map((outcome) =>
+            normalizeSyncBootstrapProposalOutcome({
+              identity: {
               systemId: outcome.system_id,
               externalId: outcome.external_id,
-            },
-            outcome: outcome.outcome,
-            reason: outcome.reason,
-            candidateRecordIds: parseSyncStorageJsonStringArray(
-              outcome.candidate_ids,
-              `Bootstrap outcome ${outcome.system_id}:` +
-                `${outcome.external_id} candidates`,
-            ),
-            evidence: parseSyncStorageJsonObject(
-              outcome.evidence,
-              `Bootstrap outcome ${outcome.system_id}:` +
-                `${outcome.external_id} evidence`,
-            ),
-            proposal: parseSyncStorageJsonObject(
-              outcome.proposal,
-              `Bootstrap outcome ${outcome.system_id}:` +
-                `${outcome.external_id} proposal`,
-            ),
-          }));
+              },
+              outcome: outcome.outcome,
+              reason: outcome.reason,
+              candidateRecordIds: outcome.candidate_ids,
+              evidence: outcome.evidence,
+              proposal: outcome.proposal,
+            })
+          );
           const reviewCases = (await read<{
             id: string;
             system_id: string;
@@ -1666,45 +1640,30 @@ export function createRemoteSyncStorageCapabilities(
               ? 'selectSyncBootstrapReviewCasesByBootstrapRunIdForUpdate'
               : 'selectBootstrapProposalReviewCasesForUpdate',
             [input.bootstrapRunId],
-          )).rows.map((reviewCase) => ({
-            reviewCaseId: reviewCase.id,
-            identity: {
-              systemId: reviewCase.system_id,
-              externalId: reviewCase.external_id,
-            },
-            outcome: reviewCase.outcome,
-            reason: reviewCase.reason,
-            candidateRecordIds: parseSyncStorageJsonStringArray(
-              reviewCase.candidate_ids,
-              `Bootstrap review case ${reviewCase.id} candidates`,
-            ),
-            evidence: parseSyncStorageJsonObject(
-              reviewCase.evidence,
-              `Bootstrap review case ${reviewCase.id} evidence`,
-            ),
-            proposal: parseSyncStorageJsonObject(
-              reviewCase.proposal,
-              `Bootstrap review case ${reviewCase.id} proposal`,
-            ),
-            state: reviewCase.state,
-            operatorDecision: reviewCase.decision === null
-              ? undefined
-              : {
-                  decision: reviewCase.decision,
-                  reason: reviewCase.decision_reason,
-                  reviewer: reviewCase.reviewer,
-                  decidedAt: normalizeSyncStorageTimestamp(
-                    reviewCase.decided_at,
-                  ),
-                  sourcePollingRunId:
-                    reviewCase.approved_source_polling_run_id,
-                  targetPollingRunId:
-                    reviewCase.approved_target_polling_run_id,
-                  approvalValid: normalizeSyncStorageBoolean(
-                    reviewCase.approval_valid,
-                  ),
-                },
-          }));
+          )).rows.map((reviewCase) =>
+            normalizeSyncBootstrapProposalReview({
+              reviewCaseId: reviewCase.id,
+              identity: {
+                systemId: reviewCase.system_id,
+                externalId: reviewCase.external_id,
+              },
+              outcome: reviewCase.outcome,
+              reason: reviewCase.reason,
+              candidateRecordIds: reviewCase.candidate_ids,
+              evidence: reviewCase.evidence,
+              proposal: reviewCase.proposal,
+              state: reviewCase.state,
+              decision: reviewCase.decision,
+              decisionReason: reviewCase.decision_reason,
+              reviewer: reviewCase.reviewer,
+              decidedAt: reviewCase.decided_at,
+              sourcePollingRunId:
+                reviewCase.approved_source_polling_run_id,
+              targetPollingRunId:
+                reviewCase.approved_target_polling_run_id,
+              approvalValid: reviewCase.approval_valid,
+            })
+          );
           return { outcomes, reviewCases };
         },
       }),
@@ -1920,6 +1879,7 @@ export function createRemoteSyncStorageCapabilities(
           },
           execute: async () =>
             (await read<{
+              outcome: SyncBootstrapOutcome | null;
               state: string;
               snapshot_status: string;
               decision: string | null;
@@ -1930,6 +1890,7 @@ export function createRemoteSyncStorageCapabilities(
               'selectBootstrapActivationReviewState',
               [bootstrapRunId],
             )).rows.map((reviewCase) => ({
+              outcome: reviewCase.outcome,
               state: reviewCase.state,
               snapshotStatus: reviewCase.snapshot_status,
               decision: reviewCase.decision,
@@ -2067,57 +2028,23 @@ export function createRemoteSyncStorageCapabilities(
               ],
             );
           }
-          const open = (await read(
-            'selectOpenBootstrapReviewCase',
-            [effect.bootstrapRunId],
-          )).rows[0];
-          await write(
-            'advanceBootstrapRunPhase',
-            [
-              open === undefined ? 'AWAITING_ACTIVATION' : 'AWAITING_REVIEW',
-              effect.bootstrapRunId,
-            ],
-          );
           return { kind: 'APPLIED' as const, affectedRows: 1 };
         },
       }),
-      advanceIfReady: ({ bootstrapRunId }) => runSyncStorageOperation({
+      setPhase: ({ bootstrapRunId, phase }) => runSyncStorageOperation({
         operation: {
           dialect,
           capability: 'bootstrap',
-          name: 'advanceIfReady',
+          name: 'setPhase',
         },
-        execute: async (operation) => {
-          const run = (await read<{
-            source_polling_run_id: string | null;
-            target_polling_run_id: string | null;
-          }>(
-            'selectBootstrapSnapshots',
-            [bootstrapRunId],
-          )).rows[0];
-          if (
-            run === undefined ||
-            run.source_polling_run_id === null ||
-            run.target_polling_run_id === null
-          ) {
-            return { kind: 'NO_CHANGE' as const, affectedRows: 0 };
-          }
-          const open = (await read(
-            'selectOpenBootstrapReviewCase',
-            [bootstrapRunId],
-          )).rows[0];
-          return syncStorageMutationOutcome({
-            operation,
-            affectedRows: (await write(
-              'advanceBootstrapRunPhase',
-              [
-                open === undefined ? 'AWAITING_ACTIVATION' : 'AWAITING_REVIEW',
-                bootstrapRunId,
-              ],
-            )).affectedRows,
-            expectedRows: 1,
-          });
-        },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'advanceBootstrapRunPhase',
+            [phase, bootstrapRunId],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
       }),
       fail: (effect) => runSyncStorageOperation({
         operation: { dialect, capability: 'bootstrap', name: 'fail' },
