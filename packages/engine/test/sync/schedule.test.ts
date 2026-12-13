@@ -544,6 +544,57 @@ describe.each<AdvancementAdapter>([
 });
 
 describe('SyncScheduleService', () => {
+  it('registers through the canonical Sync Persistence operation', () => {
+    const database = initializeDatabase(':memory:');
+    databases.push(database);
+    const register = vi.spyOn(database.sync, 'registerSyncSchedule');
+    const definition = createAdvancementDefinition(
+      'canonical-registration-delegation',
+    );
+    const now = new Date('2026-01-10T10:30:00.000Z');
+
+    new SyncScheduleService(database).register(definition, now);
+
+    expect(register).toHaveBeenCalledWith({
+      ...definition,
+      now,
+    });
+  });
+
+  it('uses canonical lock and retry operations during advancement',
+    async () => {
+      const database = initializeDatabase(':memory:');
+      databases.push(database);
+      const lockSchedule = vi.spyOn(database.sync, 'lockSyncSchedule');
+      const retryRun = vi.spyOn(database.sync, 'retrySyncRun');
+      const definition = createAdvancementDefinition(
+        'canonical-advancement-delegation',
+      );
+      const service = new SyncScheduleService(database);
+      const now = new Date('2026-01-10T10:30:00.000Z');
+      service.register(definition, now);
+
+      const outcome = await service.advance(definition, {
+        owner: 'worker-a',
+        now: new Date('2026-01-10T11:00:00.000Z'),
+        processClaim: async () => {
+          throw new Error('SOURCE_UNAVAILABLE');
+        },
+      });
+
+      expect(lockSchedule).toHaveBeenCalledWith(definition.processName);
+      expect(retryRun).toHaveBeenCalledWith({
+        syncRunId: expect.any(String),
+        leaseOwner: 'worker-a',
+        errorMessage: 'UNEXPECTED_ERROR',
+        now: new Date('2026-01-10T11:00:00.000Z'),
+      });
+      expect(outcome).toMatchObject({
+        status: 'RETRY_RELEASED',
+        processName: definition.processName,
+      });
+    });
+
   it('recomputes a remote schedule occurrence on recurrence revision',
     async () => {
       const schedule = {

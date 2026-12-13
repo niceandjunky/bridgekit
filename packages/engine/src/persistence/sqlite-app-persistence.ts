@@ -133,7 +133,11 @@ import {
   type AsyncEntityPersistenceDatabase,
 } from '../contracts/entity-persistence.js';
 import { SqliteTarRepository } from './sqlite-tar-repository.js';
-import { SyncScheduleService } from '../sync/schedule.js';
+import {
+  getLegacySyncSchedulePersistence,
+  LegacySyncSchedulePersistence,
+  registerLegacySyncSchedulePersistence,
+} from './legacy-sync-schedule.js';
 import type {
   SyncRunClaim,
   SyncScheduleRegistration,
@@ -845,6 +849,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     Object.assign(this.entitySession, {
       sync: asAsyncPersistenceModule(this),
     });
+    registerLegacySyncSchedulePersistence(
+      this,
+      new LegacySyncSchedulePersistence(persistence),
+    );
     const contributions = typeof contributionsProvider === 'function'
       ? contributionsProvider({
           sync: this,
@@ -862,7 +870,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public requestManualSyncRun(
     input: RequestManualSyncRunInput,
   ): ManualSyncRunRequest {
-    return new SyncScheduleService(this.#persistence).requestManualRun(
+    return getLegacySyncSchedulePersistence(this).requestManualRun(
       input.processName,
       input.requestedAt,
     );
@@ -875,7 +883,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       'REGISTER_SYNC_SCHEDULE',
       () => {
         const { now, ...definition } = input;
-        return new SyncScheduleService(this.#persistence).register(
+        return getLegacySyncSchedulePersistence(this).register(
           definition,
           now,
         );
@@ -1211,7 +1219,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public inspectSyncSchedule(
     input: InspectSyncScheduleInput,
   ): SyncScheduleInspection {
-    return new SyncScheduleService(this.#persistence).inspect(
+    return getLegacySyncSchedulePersistence(this).inspect(
       input.processName,
       input.now,
     );
@@ -1220,7 +1228,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public enableSyncSchedule(
     input: EnableSyncScheduleInput,
   ): SyncScheduleRegistration {
-    return new SyncScheduleService(this.#persistence).enable(
+    return getLegacySyncSchedulePersistence(this).enable(
       input.processName,
       input.now,
     );
@@ -1229,7 +1237,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public disableSyncSchedule(
     input: DisableSyncScheduleInput,
   ): SyncScheduleRegistration {
-    return new SyncScheduleService(this.#persistence).disable(
+    return getLegacySyncSchedulePersistence(this).disable(
       input.processName,
     );
   }
@@ -1237,7 +1245,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   public updateSyncScheduleRecurrence(
     input: UpdateSyncScheduleRecurrenceInput,
   ): SyncScheduleInspection {
-    return new SyncScheduleService(this.#persistence).updateRecurrence(input);
+    return getLegacySyncSchedulePersistence(this).updateRecurrence(input);
   }
 
   public async applyReconciliationContribution<
