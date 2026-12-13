@@ -506,23 +506,18 @@ function recordEngineSyncReconciliationTransitionFailure(
     failure: EngineSyncReconciliationHandoffFailure,
   ) => void,
 ): void {
-  if (snapshot === undefined) return;
-  const failure = planEngineSyncReconciliationHandoffFailure({
+  const failure = engineSyncReconciliationTransitionFailure(
     command,
     snapshot,
     error,
-  });
+  );
   if (failure === undefined) return;
   try {
     recordFailure(failure);
   } catch (loggingError) {
-    const loggingMessage = loggingError instanceof Error
-      ? loggingError.message
-      : String(loggingError);
-    throw new Error(
-      `${failure.message}; reconciliation failure logging failed: ` +
-        loggingMessage,
-      { cause: loggingError },
+    throw engineSyncReconciliationFailureLoggingError(
+      failure,
+      loggingError,
     );
   }
 }
@@ -535,23 +530,46 @@ async function recordAsyncEngineSyncReconciliationTransitionFailure(
     failure: EngineSyncReconciliationHandoffFailure,
   ) => Promise<void>,
 ): Promise<void> {
-  if (snapshot === undefined) return;
-  const failure = planEngineSyncReconciliationHandoffFailure({
+  const failure = engineSyncReconciliationTransitionFailure(
     command,
     snapshot,
     error,
-  });
+  );
   if (failure === undefined) return;
   try {
     await recordFailure(failure);
   } catch (loggingError) {
-    const loggingMessage = loggingError instanceof Error
-      ? loggingError.message
-      : String(loggingError);
-    throw new Error(
-      `${failure.message}; reconciliation failure logging failed: ` +
-        loggingMessage,
-      { cause: loggingError },
+    throw engineSyncReconciliationFailureLoggingError(
+      failure,
+      loggingError,
     );
   }
+}
+
+function engineSyncReconciliationTransitionFailure(
+  command: Omit<CompleteSyncClaimCommand, 'kind'>,
+  snapshot: EngineSyncReconciliationHandoffSnapshot | undefined,
+  error: unknown,
+): EngineSyncReconciliationHandoffFailure | undefined {
+  return snapshot === undefined
+    ? undefined
+    : planEngineSyncReconciliationHandoffFailure({
+        command,
+        snapshot,
+        error,
+      });
+}
+
+function engineSyncReconciliationFailureLoggingError(
+  failure: EngineSyncReconciliationHandoffFailure,
+  loggingError: unknown,
+): Error {
+  const loggingMessage = loggingError instanceof Error
+    ? loggingError.message
+    : String(loggingError);
+  return new Error(
+    `${failure.message}; reconciliation failure logging failed: ` +
+      loggingMessage,
+    { cause: loggingError },
+  );
 }
