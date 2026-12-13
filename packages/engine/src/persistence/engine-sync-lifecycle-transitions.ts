@@ -13,21 +13,19 @@ type EngineSyncLifecycleEffects =
   | SyncEngineSyncLifecyclePersistenceEffects
   | AsyncEngineSyncLifecyclePersistenceEffects;
 
-type EngineSyncLifecycleTransition<
+function createEngineSyncLifecycleTransition<
   Method extends keyof SyncPersistenceModule,
-> = (
+>(
   effects: EngineSyncLifecycleEffects,
-  parameters: SyncPersistenceModule[Method] extends (
+  method: Method,
+): (
+  ...parameters: SyncPersistenceModule[Method] extends (
     ...parameters: infer Parameters
   ) => unknown
     ? Parameters
-    : never,
-) => unknown;
-
-function persistenceEngineSyncLifecycleTransition<
-  Method extends keyof SyncPersistenceModule,
->(method: Method): EngineSyncLifecycleTransition<Method> {
-  return (effects, parameters) =>
+    : never
+) => unknown {
+  return (...parameters) =>
     dispatchEngineSyncLifecycleEffect(
       effects,
       method,
@@ -35,69 +33,106 @@ function persistenceEngineSyncLifecycleTransition<
     );
 }
 
-const ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES = {
-  schedule: {
-    inspectSyncSchedule:
-      persistenceEngineSyncLifecycleTransition('inspectSyncSchedule'),
-    enableSyncSchedule:
-      persistenceEngineSyncLifecycleTransition('enableSyncSchedule'),
-    disableSyncSchedule:
-      persistenceEngineSyncLifecycleTransition('disableSyncSchedule'),
-    updateSyncScheduleRecurrence:
-      persistenceEngineSyncLifecycleTransition('updateSyncScheduleRecurrence'),
-    requestManualSyncRun:
-      persistenceEngineSyncLifecycleTransition('requestManualSyncRun'),
+const ENGINE_SYNC_SCHEDULE_TRANSITION_MODULE = {
+  create(effects: EngineSyncLifecycleEffects) {
+    return {
+      inspectSyncSchedule:
+        createEngineSyncLifecycleTransition(effects, 'inspectSyncSchedule'),
+      enableSyncSchedule:
+        createEngineSyncLifecycleTransition(effects, 'enableSyncSchedule'),
+      disableSyncSchedule:
+        createEngineSyncLifecycleTransition(effects, 'disableSyncSchedule'),
+      updateSyncScheduleRecurrence:
+        createEngineSyncLifecycleTransition(
+          effects,
+          'updateSyncScheduleRecurrence',
+        ),
+      requestManualSyncRun:
+        createEngineSyncLifecycleTransition(effects, 'requestManualSyncRun'),
+    };
   },
-  bootstrap: {
-    inspectBootstrap:
-      persistenceEngineSyncLifecycleTransition('inspectBootstrap'),
-    beginBootstrap:
-      persistenceEngineSyncLifecycleTransition('beginBootstrap'),
-    executeBootstrapOperatorCommand:
-      persistenceEngineSyncLifecycleTransition(
-        'executeBootstrapOperatorCommand',
-      ),
-    completeBootstrap:
-      persistenceEngineSyncLifecycleTransition('completeBootstrap'),
-    failBootstrap:
-      persistenceEngineSyncLifecycleTransition('failBootstrap'),
+};
+
+const ENGINE_SYNC_BOOTSTRAP_TRANSITION_MODULE = {
+  create(effects: EngineSyncLifecycleEffects) {
+    return {
+      inspectBootstrap:
+        createEngineSyncLifecycleTransition(effects, 'inspectBootstrap'),
+      beginBootstrap:
+        createEngineSyncLifecycleTransition(effects, 'beginBootstrap'),
+      executeBootstrapOperatorCommand:
+        createEngineSyncLifecycleTransition(
+          effects,
+          'executeBootstrapOperatorCommand',
+        ),
+      completeBootstrap:
+        createEngineSyncLifecycleTransition(effects, 'completeBootstrap'),
+      failBootstrap:
+        createEngineSyncLifecycleTransition(effects, 'failBootstrap'),
+    };
   },
-  occurrence: {
-    acquirePolling:
-      persistenceEngineSyncLifecycleTransition('acquirePolling'),
-    applyReconciliationContribution:
-      persistenceEngineSyncLifecycleTransition(
-        'applyReconciliationContribution',
-      ),
-    applyProcessContribution:
-      persistenceEngineSyncLifecycleTransition(
-        'applyProcessContribution',
-      ),
-    applyFinalizationContribution:
-      persistenceEngineSyncLifecycleTransition(
-        'applyFinalizationContribution',
-      ),
-    observeDesire:
-      persistenceEngineSyncLifecycleTransition('observeDesire'),
-    completeTriggerProcessing:
-      persistenceEngineSyncLifecycleTransition('completeTriggerProcessing'),
+};
+
+const ENGINE_SYNC_OCCURRENCE_TRANSITION_MODULE = {
+  create(effects: EngineSyncLifecycleEffects) {
+    return {
+      acquirePolling:
+        createEngineSyncLifecycleTransition(effects, 'acquirePolling'),
+      applyReconciliationContribution:
+        createEngineSyncLifecycleTransition(
+          effects,
+          'applyReconciliationContribution',
+        ),
+      applyProcessContribution:
+        createEngineSyncLifecycleTransition(
+          effects,
+          'applyProcessContribution',
+        ),
+      applyFinalizationContribution:
+        createEngineSyncLifecycleTransition(
+          effects,
+          'applyFinalizationContribution',
+        ),
+      observeDesire:
+        createEngineSyncLifecycleTransition(effects, 'observeDesire'),
+      completeTriggerProcessing:
+        createEngineSyncLifecycleTransition(
+          effects,
+          'completeTriggerProcessing',
+        ),
+    };
   },
-  evidence: {
-    getSyncProcessContributionEvidence:
-      persistenceEngineSyncLifecycleTransition(
-        'getSyncProcessContributionEvidence',
-      ),
-    getReconciliationContributionEvidence:
-      persistenceEngineSyncLifecycleTransition(
-        'getReconciliationContributionEvidence',
-      ),
+};
+
+const ENGINE_SYNC_EVIDENCE_TRANSITION_MODULE = {
+  create(effects: EngineSyncLifecycleEffects) {
+    return {
+      getSyncProcessContributionEvidence:
+        createEngineSyncLifecycleTransition(
+          effects,
+          'getSyncProcessContributionEvidence',
+        ),
+      getReconciliationContributionEvidence:
+        createEngineSyncLifecycleTransition(
+          effects,
+          'getReconciliationContributionEvidence',
+        ),
+    };
   },
-} as const;
+};
+
+const ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES = [
+  ENGINE_SYNC_SCHEDULE_TRANSITION_MODULE,
+  ENGINE_SYNC_BOOTSTRAP_TRANSITION_MODULE,
+  ENGINE_SYNC_OCCURRENCE_TRANSITION_MODULE,
+  ENGINE_SYNC_EVIDENCE_TRANSITION_MODULE,
+] as const;
 
 type EngineSyncLifecycleMethod =
-  keyof typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES[
-    keyof typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES
-  ];
+  | keyof ReturnType<typeof ENGINE_SYNC_SCHEDULE_TRANSITION_MODULE.create>
+  | keyof ReturnType<typeof ENGINE_SYNC_BOOTSTRAP_TRANSITION_MODULE.create>
+  | keyof ReturnType<typeof ENGINE_SYNC_OCCURRENCE_TRANSITION_MODULE.create>
+  | keyof ReturnType<typeof ENGINE_SYNC_EVIDENCE_TRANSITION_MODULE.create>;
 
 const ENGINE_SYNC_LIFECYCLE_READ_METHODS = [
   'inspectSyncSchedule',
@@ -156,25 +191,25 @@ type EngineSyncLifecyclePersistenceResult<
 export type EngineSyncSchedulePolicy =
   Pick<
     SyncPersistenceModule,
-    keyof typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES.schedule
+    keyof ReturnType<typeof ENGINE_SYNC_SCHEDULE_TRANSITION_MODULE.create>
   >;
 
 export type EngineSyncBootstrapLifecycle =
   Pick<
     SyncPersistenceModule,
-    keyof typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES.bootstrap
+    keyof ReturnType<typeof ENGINE_SYNC_BOOTSTRAP_TRANSITION_MODULE.create>
   >;
 
 export type EngineSyncOccurrenceLifecycle =
   Pick<
     SyncPersistenceModule,
-    keyof typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES.occurrence
+    keyof ReturnType<typeof ENGINE_SYNC_OCCURRENCE_TRANSITION_MODULE.create>
   >;
 
 export type EngineSyncEvidencePolicy =
   Pick<
     SyncPersistenceModule,
-    keyof typeof ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES.evidence
+    keyof ReturnType<typeof ENGINE_SYNC_EVIDENCE_TRANSITION_MODULE.create>
   >;
 
 export type SyncEngineSyncLifecycle =
@@ -373,21 +408,11 @@ function createEngineSyncLifecycleFacade(
 function createEngineSyncLifecycleFacade(
   effects: EngineSyncLifecycleEffects,
 ): SyncEngineSyncLifecycle | AsyncEngineSyncLifecycle {
-  const transitions = Object.assign(
+  return Object.assign(
     {},
-    ...Object.values(ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES),
-  ) as Record<
-    EngineSyncLifecycleMethod,
-    EngineSyncLifecycleTransition<EngineSyncLifecycleMethod>
-  >;
-  return Object.fromEntries(
-    Object.entries(transitions).map(([method, transition]) => [
-      method,
-      (...parameters: never[]) => transition(
-        effects,
-        parameters,
-      ),
-    ]),
+    ...ENGINE_SYNC_LIFECYCLE_TRANSITION_MODULES.map((module) =>
+      module.create(effects)
+    ),
   ) as AsyncEngineSyncLifecycle;
 }
 
