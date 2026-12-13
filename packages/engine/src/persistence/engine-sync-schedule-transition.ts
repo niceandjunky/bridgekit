@@ -5,21 +5,15 @@ import type {
   RequestManualSyncRunInput,
 } from '../contracts/sync-persistence.js';
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
+import {
+  evaluateEngineSyncScheduleAdmission,
+} from '../domain/sync-transitions.js';
 import type {
   SyncScheduleStorageSnapshot,
 } from './sync-storage-capabilities.js';
 
-type EngineSyncScheduleTransitionMethod<Result> = Result | Promise<Result>;
 type ManualRunRejectionReason =
   Extract<ManualSyncRunRequest, { accepted: false }>['reason'];
-
-export type EngineSyncScheduleAdmission =
-  | 'ADMITTED'
-  | 'SCHEDULE_NOT_REGISTERED'
-  | 'BOOTSTRAP_REQUIRED'
-  | 'SCHEDULE_DISABLED'
-  | 'ACTIVE_RUN'
-  | 'OCCURRENCE_EXISTS';
 
 export interface EngineSyncScheduleIntent {
   readonly bootstrapWasEnabled: boolean | null;
@@ -56,39 +50,6 @@ export function engineSyncScheduleRegistrationFromStorage(
       ? {}
       : { activeRunId: row.activeRunId }),
   };
-}
-
-export function evaluateEngineSyncScheduleAdmission(input: {
-  readonly scheduleRegistered: boolean;
-  readonly bootstrapRequired: boolean;
-  readonly enabled: boolean;
-  readonly activeRunId?: string;
-  readonly existingRunId?: string;
-}): EngineSyncScheduleAdmission {
-  if (!input.scheduleRegistered) return 'SCHEDULE_NOT_REGISTERED';
-  if (input.bootstrapRequired) return 'BOOTSTRAP_REQUIRED';
-  if (!input.enabled) return 'SCHEDULE_DISABLED';
-  if (input.activeRunId !== undefined) return 'ACTIVE_RUN';
-  if (input.existingRunId !== undefined) return 'OCCURRENCE_EXISTS';
-  return 'ADMITTED';
-}
-
-export interface EngineSyncScheduleAdmissionTransitionEffects<Result> {
-  admit(): EngineSyncScheduleTransitionMethod<Result>;
-  reject(admission: Exclude<
-    EngineSyncScheduleAdmission,
-    'ADMITTED'
-  >): EngineSyncScheduleTransitionMethod<Result>;
-}
-
-export function executeEngineSyncScheduleAdmissionTransition<Result>(
-  input: Parameters<typeof evaluateEngineSyncScheduleAdmission>[0],
-  effects: EngineSyncScheduleAdmissionTransitionEffects<Result>,
-): Result | Promise<Result> {
-  const admission = evaluateEngineSyncScheduleAdmission(input);
-  return admission === 'ADMITTED'
-    ? effects.admit()
-    : effects.reject(admission);
 }
 
 export function planEngineSyncScheduleIntent(input: {

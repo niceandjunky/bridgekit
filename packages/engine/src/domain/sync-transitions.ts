@@ -152,6 +152,302 @@ export interface SyncScheduleClaimOptions {
   leaseDurationMs: number;
 }
 
+export type EngineSyncScheduleAdmission =
+  | 'ADMITTED'
+  | 'SCHEDULE_NOT_REGISTERED'
+  | 'BOOTSTRAP_REQUIRED'
+  | 'SCHEDULE_DISABLED'
+  | 'ACTIVE_RUN'
+  | 'OCCURRENCE_EXISTS';
+
+type EngineSyncScheduleTransitionMethod<Result> = Result | Promise<Result>;
+
+export interface EngineSyncScheduleAdmissionTransitionEffects<Result> {
+  admit(): EngineSyncScheduleTransitionMethod<Result>;
+  reject(
+    admission: Exclude<EngineSyncScheduleAdmission, 'ADMITTED'>,
+  ): EngineSyncScheduleTransitionMethod<Result>;
+}
+
+export function evaluateEngineSyncScheduleAdmission(input: {
+  readonly scheduleRegistered: boolean;
+  readonly bootstrapRequired: boolean;
+  readonly enabled: boolean;
+  readonly activeRunId?: string;
+  readonly existingRunId?: string;
+}): EngineSyncScheduleAdmission {
+  if (!input.scheduleRegistered) return 'SCHEDULE_NOT_REGISTERED';
+  if (input.bootstrapRequired) return 'BOOTSTRAP_REQUIRED';
+  if (!input.enabled) return 'SCHEDULE_DISABLED';
+  if (input.activeRunId !== undefined) return 'ACTIVE_RUN';
+  if (input.existingRunId !== undefined) return 'OCCURRENCE_EXISTS';
+  return 'ADMITTED';
+}
+
+export function executeEngineSyncScheduleAdmissionTransition<Result>(
+  input: Parameters<typeof evaluateEngineSyncScheduleAdmission>[0],
+  effects: EngineSyncScheduleAdmissionTransitionEffects<Result>,
+): EngineSyncScheduleTransitionMethod<Result> {
+  const admission = evaluateEngineSyncScheduleAdmission(input);
+  return admission === 'ADMITTED'
+    ? effects.admit()
+    : effects.reject(admission);
+}
+
+export type EngineSyncOccurrenceRecoveryPlan =
+  | {
+      readonly kind: 'CREATE';
+      readonly occurrence: {
+        readonly occurrenceAt: string;
+        readonly owner: string;
+        readonly leaseExpiresAt: string;
+        readonly nextDueAt: string;
+      };
+    }
+  | {
+      readonly kind: 'PRESERVE';
+      readonly schedule: {
+        readonly processName: string;
+        readonly nextDueAt: string;
+      };
+    }
+  | {
+      readonly kind: 'RESUME';
+      readonly attachment: {
+        readonly processName: string;
+        readonly runId: string;
+      };
+      readonly lease: {
+        readonly runId: string;
+        readonly owner: string;
+        readonly now: Date;
+        readonly expiresAt: string;
+        readonly processName: string;
+      };
+    };
+
+export function planEngineSyncOccurrenceRecovery(input: {
+  readonly existingRunId: string | undefined;
+  readonly completedAt: string | null | undefined;
+  readonly processName: string;
+  readonly occurrenceAt: string;
+  readonly owner: string;
+  readonly now: Date;
+  readonly leaseExpiresAt: string;
+  readonly nextDueAt: string;
+}): EngineSyncOccurrenceRecoveryPlan {
+  if (input.existingRunId === undefined) {
+    return {
+      kind: 'CREATE',
+      occurrence: {
+        occurrenceAt: input.occurrenceAt,
+        owner: input.owner,
+        leaseExpiresAt: input.leaseExpiresAt,
+        nextDueAt: input.nextDueAt,
+      },
+    };
+  }
+  if (input.completedAt !== null) {
+    return {
+      kind: 'PRESERVE',
+      schedule: {
+        processName: input.processName,
+        nextDueAt: input.nextDueAt,
+      },
+    };
+  }
+  return {
+    kind: 'RESUME',
+    attachment: {
+      processName: input.processName,
+      runId: input.existingRunId,
+    },
+    lease: {
+      runId: input.existingRunId,
+      owner: input.owner,
+      now: input.now,
+      expiresAt: input.leaseExpiresAt,
+      processName: input.processName,
+    },
+  };
+}
+
+export interface EngineSyncOccurrenceRecoveryTransitionEffects<Result> {
+  create(
+    occurrence: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'CREATE' }
+    >['occurrence'],
+  ): EngineSyncScheduleTransitionMethod<Result>;
+  preserve(
+    schedule: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'PRESERVE' }
+    >['schedule'],
+  ): EngineSyncScheduleTransitionMethod<void>;
+  attach(
+    attachment: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'RESUME' }
+    >['attachment'],
+  ): EngineSyncScheduleTransitionMethod<void>;
+  resume(
+    lease: Extract<
+      EngineSyncOccurrenceRecoveryPlan,
+      { kind: 'RESUME' }
+    >['lease'],
+  ): EngineSyncScheduleTransitionMethod<Result>;
+}
+
+export function executeEngineSyncOccurrenceRecoveryTransition<Result>(
+  input: Parameters<typeof planEngineSyncOccurrenceRecovery>[0],
+  effects: EngineSyncOccurrenceRecoveryTransitionEffects<Result>,
+): EngineSyncScheduleTransitionMethod<Result | undefined> {
+  const plan = planEngineSyncOccurrenceRecovery(input);
+  if (plan.kind === 'CREATE') {
+    return effects.create(plan.occurrence);
+  }
+  if (plan.kind === 'PRESERVE') {
+    const preserved = effects.preserve(plan.schedule);
+    return isPromiseLike(preserved)
+      ? preserved.then(() => undefined)
+      : undefined;
+  }
+  const attached = effects.attach(plan.attachment);
+  return isPromiseLike(attached)
+    ? attached.then(() => effects.resume(plan.lease))
+    : effects.resume(plan.lease);
+}
+
+export function claimSyncSchedule(
+  adapter: SyncScheduleClaimAdapter,
+  options: SyncScheduleClaimOptions,
+): SyncScheduleAdvancementResult<SyncRunClaim | undefined> {
+  const leaseExpiresAt = new Date(
+    options.now.getTime() + options.leaseDurationMs,
+  ).toISOString();
+  return flatMapTransition(
+    adapter.loadSchedule(options.processName),
+    (schedule) => {
+      if (schedule === undefined) {
+        return undefined;
+      }
+      return flatMapTransition(
+        adapter.isBootstrapRequired(options.processName),
+        (bootstrapRequired) =>
+          executeEngineSyncScheduleAdmissionTransition({
+            scheduleRegistered: true,
+            bootstrapRequired,
+            enabled: schedule.enabled,
+          }, {
+            reject: () => undefined,
+            admit: () => {
+              if (schedule.activeRunId !== undefined) {
+                return resumeSyncScheduleClaim(
+                  adapter,
+                  schedule.activeRunId,
+                  options.owner,
+                  options.now,
+                  leaseExpiresAt,
+                  schedule.processName,
+                );
+              }
+              if (schedule.nextDueAt > options.now.toISOString()) {
+                return undefined;
+              }
+
+              const occurrenceAt = latestOccurrenceAtOrBefore(
+                schedule.recurrence,
+                schedule.timeZone,
+                options.now,
+              );
+              const nextDueAt = nextOccurrence(
+                schedule.recurrence,
+                schedule.timeZone,
+                occurrenceAt,
+              ).toISOString();
+              return flatMapTransition(
+                adapter.loadRunForOccurrence(
+                  schedule.processName,
+                  occurrenceAt.toISOString(),
+                ),
+                (existing) =>
+                  executeEngineSyncOccurrenceRecoveryTransition({
+                    existingRunId: existing?.id,
+                    completedAt: existing?.completedAt,
+                    processName: schedule.processName,
+                    occurrenceAt: occurrenceAt.toISOString(),
+                    owner: options.owner,
+                    now: options.now,
+                    leaseExpiresAt,
+                    nextDueAt,
+                  }, {
+                    create: (occurrence) =>
+                      adapter.createClaimedOccurrence(
+                        schedule,
+                        occurrence,
+                      ),
+                    preserve: (state) =>
+                      adapter.preserveOccurrence(
+                        state.processName,
+                        state.nextDueAt,
+                      ),
+                    attach: (attachment) =>
+                      adapter.attachOccurrence(
+                        attachment.processName,
+                        attachment.runId,
+                      ),
+                    resume: (lease) =>
+                      resumeSyncScheduleClaim(
+                        adapter,
+                        lease.runId,
+                        lease.owner,
+                        lease.now,
+                        lease.expiresAt,
+                        lease.processName,
+                      ),
+                  }),
+              );
+            },
+          }),
+      );
+    },
+  );
+}
+
+export function resumeSyncScheduleClaim(
+  adapter: SyncScheduleClaimAdapter,
+  runId: string,
+  owner: string,
+  now: Date,
+  leaseExpiresAt: string,
+  processName: string,
+): SyncScheduleAdvancementResult<SyncRunClaim | undefined> {
+  return flatMapTransition(adapter.loadRun(runId, processName), (run) => {
+    if (run.phase === 'ACTIONS_READY') {
+      return undefined;
+    }
+    if (
+      run.leaseExpiresAt !== null
+      && run.leaseExpiresAt > now.toISOString()
+    ) {
+      return run.leaseOwner === owner
+        ? adapter.loadClaim(runId)
+        : undefined;
+    }
+    return flatMapTransition(
+      adapter.claimExpiredRun(
+        runId,
+        owner,
+        now,
+        leaseExpiresAt,
+        processName,
+      ),
+      (claimed) => claimed ? adapter.loadClaim(runId) : undefined,
+    );
+  });
+}
+
 export type {
   SyncScheduleAdvancementOptions,
   SyncScheduleAdvancementOutcome,
@@ -1009,4 +1305,19 @@ function addWallClockHours(
     day: shifted.getUTCDate(),
     hour: shifted.getUTCHours(),
   };
+}
+
+function flatMapTransition<Result, Next>(
+  result: SyncScheduleAdvancementResult<Result>,
+  next: (value: Result) => SyncScheduleAdvancementResult<Next>,
+): SyncScheduleAdvancementResult<Next> {
+  return isPromiseLike(result) ? result.then(next) : next(result);
+}
+
+function isPromiseLike<Result>(
+  value: SyncScheduleAdvancementResult<Result>,
+): value is Promise<Result> {
+  return value !== null
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as Promise<Result>).then === 'function';
 }
