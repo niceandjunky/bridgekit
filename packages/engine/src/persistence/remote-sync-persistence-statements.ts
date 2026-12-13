@@ -139,6 +139,7 @@ export const remoteSyncStatements = {
   restoreSyncScheduleAfterBootstrap: 'restoreSyncScheduleAfterBootstrap',
   updateSyncSchedulesSetActiveRunIdByActiveRunIdAndTriggerId: 'updateSyncSchedulesSetActiveRunIdByActiveRunIdAndTriggerId',
   updateSyncSchedulesSetRecurrenceByProcessName: 'updateSyncSchedulesSetRecurrenceByProcessName',
+  updateSyncSchedulesSetRecurrenceByProcessNameAndRevision: 'updateSyncSchedulesSetRecurrenceByProcessNameAndRevision',
   updateSyncSchedulesSetActiveRunIdByProcessName: 'updateSyncSchedulesSetActiveRunIdByProcessName',
   updateSyncSchedulesSetBootstrapWasEnabledByProcessName: 'updateSyncSchedulesSetBootstrapWasEnabledByProcessName',
   updateSyncSchedulesSetNextDueAtByProcessName: 'updateSyncSchedulesSetNextDueAtByProcessName',
@@ -1002,6 +1003,13 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
             revision = revision + 1,
             updated_at = CURRENT_TIMESTAMP
         WHERE process_name = ?
+      `,
+  updateSyncSchedulesSetRecurrenceByProcessNameAndRevision: `
+        UPDATE sync_schedules
+        SET recurrence = ?, time_zone = ?, next_due_at = ?,
+            revision = revision + 1,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE process_name = ? AND revision = ?
       `,
   updateSyncSchedulesSetActiveRunIdByProcessName: `
         UPDATE sync_schedules

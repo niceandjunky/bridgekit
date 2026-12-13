@@ -403,7 +403,10 @@ function isKnownDuplicateError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null || !('code' in error)) {
     return false;
   }
-  return error.code === '23505' || error.code === 'ER_DUP_ENTRY';
+  return error.code === '23505'
+    || error.code === 'ER_DUP_ENTRY'
+    || error.code === 'SQLITE_CONSTRAINT_UNIQUE'
+    || error.code === 'SQLITE_CONSTRAINT_PRIMARYKEY';
 }
 
 function isPromiseLike<Result>(

@@ -8,6 +8,8 @@ import {
 import {
   isRemoteSyncPersistenceReadStatement,
   isRemoteSyncPersistenceWriteStatement,
+  type RemoteSyncPersistenceReadStatement,
+  type RemoteSyncPersistenceWriteStatement,
 } from './remote-sync-persistence-statements.js';
 import type {
   RemoteAppPersistenceDialect,
@@ -91,10 +93,14 @@ export function createRemoteSyncStorageCapabilities(
   host: RemoteAppPersistenceExecutionHost,
 ): SyncStorageCapabilities {
   const dialect = execution.dialect;
-  const query = <Row extends Record<string, unknown>>(
-    sql: string,
+  const read = <Row extends Record<string, unknown>>(
+    operation: RemoteSyncPersistenceReadStatement,
     parameters: readonly unknown[] = [],
-  ) => execution.execute<Row>(host.database, sql, parameters);
+  ) => execution.syncStatements.read<Row>(host, operation, parameters);
+  const write = (
+    operation: RemoteSyncPersistenceWriteStatement,
+    parameters: readonly unknown[],
+  ) => execution.syncStatements.write(host, operation, parameters);
   return {
     schedule: {
       load: ({ processName }) => runSyncStorageOperation({
@@ -102,7 +108,7 @@ export function createRemoteSyncStorageCapabilities(
         capability: 'schedule',
         name: 'load',
         execute: async () => {
-          const row = (await query<{
+          const row = (await read<{
             process_name: string;
             recurrence: string | Record<string, unknown>;
             time_zone: string;
@@ -110,12 +116,10 @@ export function createRemoteSyncStorageCapabilities(
             next_due_at: string | Date;
             active_run_id: string | null;
             revision: number | string;
-          }>(`
-            SELECT process_name, recurrence, time_zone, enabled, next_due_at,
-              active_run_id, revision
-            FROM sync_schedules
-            WHERE process_name = ?
-          `, [processName])).rows[0];
+          }>(
+            'selectSyncSchedule',
+            [processName],
+          )).rows[0];
           return syncStorageSnapshot(row === undefined ? undefined : {
             processName: row.process_name,
             recurrence: parseSyncStorageJsonObject(
@@ -134,24 +138,23 @@ export function createRemoteSyncStorageCapabilities(
         dialect,
         capability: 'schedule',
         name: 'updateRecurrence',
+        conflictOnKnownDuplicate: true,
         execute: async () => syncStorageMutationOutcome({
           dialect,
           operation: {
             capability: 'schedule',
             name: 'updateRecurrence',
           },
-          affectedRows: (await query(`
-            UPDATE sync_schedules
-            SET recurrence = ?, time_zone = ?, next_due_at = ?,
-              revision = revision + 1, updated_at = CURRENT_TIMESTAMP
-            WHERE process_name = ? AND revision = ?
-          `, [
+          affectedRows: (await write(
+            'updateSyncSchedulesSetRecurrenceByProcessNameAndRevision',
+            [
             JSON.stringify(effect.recurrence),
             effect.timeZone,
             effect.nextDueAt,
             effect.processName,
             effect.expectedRevision,
-          ])).affectedRows,
+            ],
+          )).affectedRows,
           expectedRows: 1,
           zero: 'CONFLICT',
         }),
@@ -163,19 +166,12 @@ export function createRemoteSyncStorageCapabilities(
         capability: 'syncOccurrence',
         name: 'load',
         execute: async () => {
-          const row = (await query<{
-            id: string;
-            phase: string;
-            lease_owner: string | null;
-            lease_expires_at: string | Date | null;
-            completed_at: string | Date | null;
-          }>(`
-            SELECT id, phase, lease_owner, lease_expires_at, completed_at
-            FROM sync_runs
-            WHERE id = ?
-          `, [syncRunId])).rows[0];
+          const row = await execution.syncLifecycle.loadRunForUpdate(
+            host,
+            syncRunId,
+          );
           return syncStorageSnapshot(row === undefined ? undefined : {
-            syncRunId: row.id,
+            syncRunId,
             phase: row.phase,
             leaseOwner: row.lease_owner,
             leaseExpiresAt: normalizeSyncStorageTimestamp(
@@ -189,29 +185,17 @@ export function createRemoteSyncStorageCapabilities(
         dialect,
         capability: 'syncOccurrence',
         name: 'claimPhase',
+        conflictOnKnownDuplicate: true,
         execute: async () => syncStorageMutationOutcome({
           dialect,
           operation: {
             capability: 'syncOccurrence',
             name: 'claimPhase',
           },
-          affectedRows: (await query(`
-            UPDATE sync_runs
-            SET phase = ?, updated_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND lease_owner = ? AND completed_at IS NULL
-              AND (
-                ${dialect === 'postgres' ? '?::timestamptz' : '?'} IS NULL
-                OR lease_expires_at > ${
-                  dialect === 'postgres' ? '?::timestamptz' : '?'
-                }
-              )
-          `, [
-            effect.phase,
-            effect.syncRunId,
-            effect.leaseOwner,
-            effect.leaseFenceAt,
-            effect.leaseFenceAt,
-          ])).affectedRows,
+          affectedRows: await execution.syncLifecycle.updateRunPhase(
+            host,
+            effect,
+          ),
           expectedRows: 1,
           success: 'CLAIMED',
           zero: 'CONFLICT',
@@ -224,17 +208,16 @@ export function createRemoteSyncStorageCapabilities(
         capability: 'pollingReconciliation',
         name: 'load',
         execute: async () => {
-          const row = (await query<{
+          const row = (await read<{
             id: string;
             status: string;
             completed_at: string | Date | null;
             record_count: number | string;
             error_message: string | null;
-          }>(`
-            SELECT id, status, completed_at, record_count, error_message
-            FROM polling_runs
-            WHERE id = ?
-          `, [pollingRunId])).rows[0];
+          }>(
+            'selectPollingRunsById',
+            [pollingRunId],
+          )).rows[0];
           return syncStorageSnapshot(row === undefined ? undefined : {
             pollingRunId: row.id,
             status: row.status,
@@ -248,18 +231,17 @@ export function createRemoteSyncStorageCapabilities(
         dialect,
         capability: 'pollingReconciliation',
         name: 'fail',
+        conflictOnKnownDuplicate: true,
         execute: async () => syncStorageMutationOutcome({
           dialect,
           operation: {
             capability: 'pollingReconciliation',
             name: 'fail',
           },
-          affectedRows: (await query(`
-            UPDATE polling_runs
-            SET status = 'FAILED', error_message = ?,
-              completed_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-          `, [effect.errorMessage, effect.pollingRunId])).affectedRows,
+          affectedRows: (await write(
+            'updatePollingRunsSetStatusById',
+            [effect.errorMessage, effect.pollingRunId],
+          )).affectedRows,
           expectedRows: 1,
         }),
       }),
@@ -270,19 +252,17 @@ export function createRemoteSyncStorageCapabilities(
         capability: 'bootstrap',
         name: 'load',
         execute: async () => {
-          const row = (await query<{
+          const row = (await read<{
             id: string;
             process_name: string;
             status: string;
             started_at: string | Date;
             completed_at: string | Date | null;
             error_message: string | null;
-          }>(`
-            SELECT id, process_name, status, started_at, completed_at,
-              error_message
-            FROM sync_bootstrap_runs
-            WHERE id = ?
-          `, [bootstrapRunId])).rows[0];
+          }>(
+            'selectBootstrapRunById',
+            [bootstrapRunId],
+          )).rows[0];
           return syncStorageSnapshot(row === undefined ? undefined : {
             bootstrapRunId: row.id,
             processName: row.process_name,
@@ -297,20 +277,17 @@ export function createRemoteSyncStorageCapabilities(
         dialect,
         capability: 'bootstrap',
         name: 'fail',
+        conflictOnKnownDuplicate: true,
         execute: async () => syncStorageMutationOutcome({
           dialect,
           operation: {
             capability: 'bootstrap',
             name: 'fail',
           },
-          affectedRows: (await query(`
-            UPDATE sync_bootstrap_runs
-            SET status = 'FAILED', error_message = ?,
-              completed_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND status IN (
-              'BOOTSTRAPPING', 'AWAITING_REVIEW', 'AWAITING_ACTIVATION'
-            )
-          `, [effect.errorMessage, effect.bootstrapRunId])).affectedRows,
+          affectedRows: (await write(
+            'failBootstrapRun',
+            [effect.errorMessage, effect.bootstrapRunId],
+          )).affectedRows,
           expectedRows: 1,
           zero: 'CONFLICT',
         }),
@@ -322,30 +299,21 @@ export function createRemoteSyncStorageCapabilities(
         capability: 'identityDesiredState',
         name: 'load',
         execute: async () => {
-          const row = (await query<{
-            entity_id: string;
-            internal_id: string;
-            target_system_id: string;
+          const row = (await read<{
             delivered_projection: string | Record<string, unknown> | null;
             delivered_at: string | Date | null;
-          }>(`
-            SELECT entity_id, internal_id, target_system_id,
-              delivered_projection, delivered_at
-            FROM desired_projections
-            WHERE entity_id = ? AND internal_id = ?
-              AND source_system_id = ? AND source_external_id = ?
-              AND target_system_id = ?
-          `, [
+          }>(
+            'selectDesiredProjectionDeliveryState',
+            [
             input.entityId,
             input.internalId,
-            input.sourceSystemId,
-            input.sourceExternalId,
             input.targetSystemId,
-          ])).rows[0];
+            ],
+          )).rows[0];
           return syncStorageSnapshot(row === undefined ? undefined : {
-            entityId: row.entity_id,
-            internalId: row.internal_id,
-            targetSystemId: row.target_system_id,
+            entityId: input.entityId,
+            internalId: input.internalId,
+            targetSystemId: input.targetSystemId,
             deliveredProjection: row.delivered_projection === null
               ? null
               : parseSyncStorageJsonObject(
@@ -360,26 +328,23 @@ export function createRemoteSyncStorageCapabilities(
         dialect,
         capability: 'identityDesiredState',
         name: 'clearDeliveredProjection',
+        conflictOnKnownDuplicate: true,
         execute: async () => syncStorageMutationOutcome({
           dialect,
           operation: {
             capability: 'identityDesiredState',
             name: 'clearDeliveredProjection',
           },
-          affectedRows: (await query(`
-            UPDATE desired_projections
-            SET delivered_projection = NULL, delivered_at = CURRENT_TIMESTAMP,
-              updated_at = CURRENT_TIMESTAMP
-            WHERE entity_id = ? AND internal_id = ?
-              AND source_system_id = ? AND source_external_id = ?
-              AND target_system_id = ? AND source_present = 0
-          `, [
+          affectedRows: (await write(
+            'updateDesiredProjectionsSetDeliveredProjectionByEntityIdAndInternalId',
+            [
             effect.entityId,
             effect.internalId,
             effect.sourceSystemId,
             effect.sourceExternalId,
             effect.targetSystemId,
-          ])).affectedRows,
+            ],
+          )).affectedRows,
           expectedRows: 1,
         }),
       }),
@@ -390,40 +355,47 @@ export function createRemoteSyncStorageCapabilities(
         capability: 'syncTarMaterialization',
         name: 'load',
         execute: async () => {
-          const row = (await query<{
-            id: string;
-            status: string;
+          const payload = (await read<{
             raw_payload: string | Record<string, unknown>;
-          }>(`
-            SELECT id, status, raw_payload
-            FROM triggers
-            WHERE id = ?
-          `, [transactionId])).rows[0];
-          return syncStorageSnapshot(row === undefined ? undefined : {
-            transactionId: row.id,
-            status: row.status,
+          }>(
+            'selectSyncProcessPayload',
+            [transactionId],
+          )).rows[0];
+          const summary = (await read<{
+            trigger_status: string;
+          }>(
+            'selectTriggerDeliverySummary',
+            [transactionId],
+          )).rows[0];
+          return syncStorageSnapshot(
+            payload === undefined || summary === undefined
+              ? undefined
+              : {
+            transactionId,
+            status: summary.trigger_status,
             rawPayload: parseSyncStorageJsonObject(
-              row.raw_payload,
+              payload.raw_payload,
               'Sync TAR raw payload',
             ),
-          });
+              },
+          );
         },
       }),
       complete: ({ transactionId }) => runSyncStorageOperation({
         dialect,
         capability: 'syncTarMaterialization',
         name: 'complete',
+        conflictOnKnownDuplicate: true,
         execute: async () => syncStorageMutationOutcome({
           dialect,
           operation: {
             capability: 'syncTarMaterialization',
             name: 'complete',
           },
-          affectedRows: (await query(`
-            UPDATE triggers
-            SET status = 'processed'
-            WHERE id = ?
-          `, [transactionId])).affectedRows,
+          affectedRows: (await write(
+            'completeBootstrapActivationTrigger',
+            [transactionId],
+          )).affectedRows,
           expectedRows: 1,
         }),
       }),

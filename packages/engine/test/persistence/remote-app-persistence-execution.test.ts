@@ -165,6 +165,7 @@ describe('Remote APP persistence statement adaptation', () => {
     { dialect: 'postgres', code: '23505' },
     { dialect: 'mysql', code: 'ER_DUP_ENTRY' },
     { dialect: 'mariadb', code: 'ER_DUP_ENTRY' },
+    { dialect: 'sqlite', code: 'SQLITE_CONSTRAINT_UNIQUE' },
   ] as const)(
     'normalizes known $dialect conflicts as expected outcomes',
     async ({ dialect, code }) => {

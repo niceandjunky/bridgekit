@@ -70,6 +70,13 @@ describe.each(databaseCases)(
           expect(publicEngine).not.toHaveProperty(
             'getSelectedSyncStorageCapabilities',
           );
+          await persistence.transaction(async (transaction) => {
+            const transactionStorage =
+              getSelectedSyncStorageCapabilities(transaction);
+            expect(getSelectedSyncStorageCapabilities(transaction)).toBe(
+              transactionStorage,
+            );
+          });
           await expect(Promise.resolve(selected.schedule.load({
             processName: 'missing-schedule',
           }))).resolves.toEqual({ kind: 'MISSING' });

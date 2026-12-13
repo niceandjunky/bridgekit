@@ -3316,12 +3316,10 @@ implements AsyncAppPersistenceTransaction {
           this.persistence.engineRetentionPersistenceEffects(),
         ),
     });
-    if (this.transactionDatabase === undefined) {
-      registerSelectedSyncStorageCapabilities(
-        this,
-        createSqliteSyncStorageCapabilities(this.persistence),
-      );
-    }
+    registerSelectedSyncStorageCapabilities(
+      this,
+      createSqliteSyncStorageCapabilities(this.persistence),
+    );
     this.engineTar = registerAsyncEngineTar(this, {
       transaction: (operation) => this.runEngineTarTransaction((storage) =>
         operation(storage)),
@@ -4062,6 +4060,7 @@ function createSqliteSyncStorageCapabilities(
         ...operation,
         capability: 'schedule',
         name: 'updateRecurrence',
+        conflictOnKnownDuplicate: true,
         execute: () => syncStorageMutationOutcome({
           dialect: 'sqlite',
           operation: {
@@ -4117,6 +4116,7 @@ function createSqliteSyncStorageCapabilities(
         ...operation,
         capability: 'syncOccurrence',
         name: 'claimPhase',
+        conflictOnKnownDuplicate: true,
         execute: () => syncStorageMutationOutcome({
           dialect: 'sqlite',
           operation: {
@@ -4171,6 +4171,7 @@ function createSqliteSyncStorageCapabilities(
         ...operation,
         capability: 'pollingReconciliation',
         name: 'fail',
+        conflictOnKnownDuplicate: true,
         execute: () => syncStorageMutationOutcome({
           dialect: 'sqlite',
           operation: {
@@ -4220,6 +4221,7 @@ function createSqliteSyncStorageCapabilities(
         ...operation,
         capability: 'bootstrap',
         name: 'fail',
+        conflictOnKnownDuplicate: true,
         execute: () => syncStorageMutationOutcome({
           dialect: 'sqlite',
           operation: {
@@ -4283,6 +4285,7 @@ function createSqliteSyncStorageCapabilities(
         ...operation,
         capability: 'identityDesiredState',
         name: 'clearDeliveredProjection',
+        conflictOnKnownDuplicate: true,
         execute: () => syncStorageMutationOutcome({
           dialect: 'sqlite',
           operation: {
@@ -4336,6 +4339,7 @@ function createSqliteSyncStorageCapabilities(
         ...operation,
         capability: 'syncTarMaterialization',
         name: 'complete',
+        conflictOnKnownDuplicate: true,
         execute: () => syncStorageMutationOutcome({
           dialect: 'sqlite',
           operation: {
