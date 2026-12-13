@@ -80,9 +80,6 @@ import {
 } from './bootstrap-proposal-acceptance-storage.js';
 import { normalizeRemoteTimestamp } from './remote-values.js';
 import {
-  acquireEnginePolling,
-  assertEnginePersistedPollingEvidence,
-  assertEnginePollingEvidence,
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapPhase,
   assertEngineSyncBootstrapReport,
@@ -90,15 +87,22 @@ import {
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
-  engineSyncReconciliationPollingEvidenceRevision,
   engineSyncBootstrapRequired,
-  executeAsyncEngineSyncReconciliationHandoff,
-  planEngineSyncReconciliationHandoff,
-  planEngineSyncReconciliationHandoffFailure,
   planEngineSyncBootstrapActivation,
   planEngineSyncBootstrapReviewHandoff,
   resolveEngineSyncBootstrapScheduleRestoration,
 } from './engine-sync-lifecycle.js';
+import {
+  acquireEnginePolling,
+  assertEnginePersistedPollingEvidence,
+  assertEnginePollingEvidence,
+} from './engine-sync-polling-transition.js';
+import {
+  engineSyncReconciliationPollingEvidenceRevision,
+  executeAsyncEngineSyncReconciliationTransition,
+  planEngineSyncReconciliationHandoffFailure,
+  type EngineSyncReconciliationHandoffSnapshot,
+} from './engine-sync-reconciliation-transition.js';
 import {
   executeAsyncEngineSyncManualRunAdmissionTransition,
   executeAsyncEngineSyncScheduleIntentTransition,
@@ -1010,14 +1014,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   public async completeSyncClaim(
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
   ): Promise<SyncPersistenceOccurrenceResult> {
-    let snapshot:
-      | Parameters<typeof planEngineSyncReconciliationHandoff>[1]
-      | undefined;
+    let snapshot: EngineSyncReconciliationHandoffSnapshot | undefined;
     try {
       return await this.transaction(async (database) => {
         snapshot = await this.reconciliationHandoffSnapshot(database, input);
-        const plan = planEngineSyncReconciliationHandoff(input, snapshot);
-        return executeAsyncEngineSyncReconciliationHandoff(plan, {
+        return executeAsyncEngineSyncReconciliationTransition(input, snapshot, {
           advanceSyncProcess: (advance) =>
             advancePostgresSyncProcess(database, advance),
           beginReconciliation: async (begin) => {
@@ -1091,7 +1092,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   private async reconciliationHandoffSnapshot(
     database: SyncDatabase,
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
-  ): Promise<Parameters<typeof planEngineSyncReconciliationHandoff>[1]> {
+  ): Promise<EngineSyncReconciliationHandoffSnapshot> {
     const run = await database.syncLifecycle.loadRunForUpdate(input.syncRunId);
     const polling = await selectOne<{
       id: string;

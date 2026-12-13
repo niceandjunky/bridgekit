@@ -190,9 +190,6 @@ import type {
   SyncEngineMappingPersistenceEffects,
 } from './engine-identity-state.js';
 import {
-  acquireEnginePolling,
-  assertEnginePersistedPollingEvidence,
-  assertEnginePollingEvidence,
   assertEngineReconciliationContributionEvidence,
   assertEngineSyncBootstrapPhase,
   assertEngineSyncBootstrapReport,
@@ -200,14 +197,10 @@ import {
   assertEngineSyncOccurrenceTransition,
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
-  engineSyncReconciliationPollingEvidenceRevision,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivationFreshness,
   planEngineSyncBootstrapActivation,
   type EngineSyncBootstrapActivationCompletion,
-  executeEngineSyncReconciliationHandoff,
-  planEngineSyncReconciliationHandoff,
-  planEngineSyncReconciliationHandoffFailure,
   planEngineSyncBootstrapReviewHandoff,
   resolveEngineSyncBootstrapScheduleRestoration,
   createAsyncEngineSyncLifecyclePersistenceEffects,
@@ -215,6 +208,17 @@ import {
   registerAsyncEngineSyncLifecycle,
   registerSyncEngineSyncLifecycle,
 } from './engine-sync-lifecycle.js';
+import {
+  acquireEnginePolling,
+  assertEnginePersistedPollingEvidence,
+  assertEnginePollingEvidence,
+} from './engine-sync-polling-transition.js';
+import {
+  engineSyncReconciliationPollingEvidenceRevision,
+  executeEngineSyncReconciliationTransition,
+  planEngineSyncReconciliationHandoffFailure,
+  type EngineSyncReconciliationHandoffSnapshot,
+} from './engine-sync-reconciliation-transition.js';
 import {
   executeEngineSyncBootstrapActivationCommand,
   executeEngineSyncBootstrapActivationTransition,
@@ -1637,8 +1641,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     try {
       return this.#database.transaction(() => {
         snapshot = this.reconciliationHandoffSnapshot(input);
-        const plan = planEngineSyncReconciliationHandoff(input, snapshot);
-        return executeEngineSyncReconciliationHandoff(plan, {
+        return executeEngineSyncReconciliationTransition(input, snapshot, {
           advanceSyncProcess: (advance) =>
             this.#execute({ kind: 'SET_SYNC_PROCESS_PHASE', ...advance }),
           beginReconciliation: (begin) =>
@@ -1706,7 +1709,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
 
   private reconciliationHandoffSnapshot(
     input: Omit<CompleteSyncClaimCommand, 'kind'>,
-  ): Parameters<typeof planEngineSyncReconciliationHandoff>[1] {
+  ): EngineSyncReconciliationHandoffSnapshot {
     const run = this.#database.prepare(`
       SELECT phase, lease_owner, lease_expires_at, completed_at
       FROM sync_runs
