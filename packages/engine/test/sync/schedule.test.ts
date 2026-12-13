@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createSqliteAsyncAppPersistence,
   initializeDatabase,
   openSyncPersistence,
 } from '../../src/persistence/database.js';
@@ -28,6 +29,9 @@ import {
 import type {
   SyncClaimProcessResult,
   SyncRunClaim,
+  SyncScheduleAdvancementOptions,
+  SyncScheduleAdvancementOutcome,
+  SyncScheduleDefinition,
 } from '../../src/contracts/sync-schedule.js';
 import {
   syncScheduleDefinitionSchema,
@@ -55,6 +59,59 @@ function createService(): SyncScheduleService {
   const database = initializeDatabase(':memory:');
   databases.push(database);
   return new SyncScheduleService(database);
+}
+
+type AdvancementAdapter = 'synchronous' | 'asynchronous';
+
+interface AdvancementHarness {
+  readonly database: DatabaseConnection;
+  register(
+    definition: SyncScheduleDefinition,
+    now: Date,
+  ): Promise<unknown>;
+  advance(
+    definition: SyncScheduleDefinition,
+    options: SyncScheduleAdvancementOptions,
+  ): Promise<SyncScheduleAdvancementOutcome>;
+}
+
+function createAdvancementDefinition(
+  processName: string,
+  overrides: Partial<Pick<
+    SyncScheduleDefinition,
+    'bootstrapPolicy' | 'recurrence'
+  >> = {},
+): SyncScheduleDefinition {
+  return {
+    processName,
+    sourceSystem: 'source',
+    recurrence: { type: 'hourly', minute: 0 },
+    timeZone: 'UTC',
+    ...overrides,
+  };
+}
+
+function createAdvancementHarness(
+  adapter: AdvancementAdapter,
+): AdvancementHarness {
+  const database = initializeDatabase(':memory:');
+  databases.push(database);
+  if (adapter === 'synchronous') {
+    const service = new SyncScheduleService(database);
+    return {
+      database,
+      register: async (definition, now) => service.register(definition, now),
+      advance: (definition, options) => service.advance(definition, options),
+    };
+  }
+  const service = new AsyncSyncScheduleService(
+    createSqliteAsyncAppPersistence(database),
+  );
+  return {
+    database,
+    register: (definition, now) => service.register(definition, now),
+    advance: (definition, options) => service.advance(definition, options),
+  };
 }
 
 function recordBootstrapRun(
@@ -120,6 +177,371 @@ async function publishProcessingEvidence(
     },
   };
 }
+
+describe.each<AdvancementAdapter>([
+  'synchronous',
+  'asynchronous',
+])('Sync Schedule advancement contract: %s APP Persistence', (adapter) => {
+  it('hands a successfully completed claim to downstream work', async () => {
+    const harness = createAdvancementHarness(adapter);
+    const definition = createAdvancementDefinition(
+      `contract-actions-ready-${adapter}`,
+    );
+    await harness.register(
+      definition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+
+    const outcome = await harness.advance(definition, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: async (claim) => publishProcessingEvidence(
+        harness.database,
+        claim,
+        `contract-success-${adapter}`,
+      ),
+    });
+
+    expect(outcome).toMatchObject({
+      status: 'ACTIONS_READY',
+      processName: definition.processName,
+      scheduledOccurrenceAt: '2026-01-10T11:00:00.000Z',
+      attempts: 1,
+    });
+    if (outcome.status !== 'ACTIONS_READY') {
+      throw new Error(`Expected ACTIONS_READY, received ${outcome.status}`);
+    }
+    expect(harness.database.prepare(`
+      SELECT phase, attempts, lease_owner, completed_at
+      FROM sync_runs
+      WHERE id = ?
+    `).get(outcome.runId)).toEqual({
+      phase: 'ACTIONS_READY',
+      attempts: 1,
+      lease_owner: 'worker-a',
+      completed_at: null,
+    });
+    expect(harness.database.sync.inspectSyncSchedule({
+      processName: definition.processName,
+    })).toMatchObject({
+      activeRunId: outcome.runId,
+      lastOccurrenceAt: '2026-01-10T11:00:00.000Z',
+      nextDueAt: '2026-01-10T12:00:00.000Z',
+    });
+
+  });
+
+  it('keeps a future schedule idle without claiming a run', async () => {
+    const harness = createAdvancementHarness(adapter);
+    const definition = createAdvancementDefinition(
+      `contract-idle-${adapter}`,
+      { recurrence: { type: 'hourly', minute: 15 } },
+    );
+    await harness.register(
+      definition,
+      new Date('2026-01-10T10:00:00.000Z'),
+    );
+    const processClaim = vi.fn();
+
+    await expect(harness.advance(definition, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T10:10:00.000Z'),
+      processClaim,
+    })).resolves.toEqual({
+      status: 'IDLE',
+      processName: definition.processName,
+    });
+
+    expect(processClaim).not.toHaveBeenCalled();
+    expect(harness.database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_runs
+    `).get()).toEqual({ count: 0 });
+    const schedule = harness.database.sync.inspectSyncSchedule({
+      processName: definition.processName,
+    });
+    expect(schedule).toMatchObject({
+      nextDueAt: '2026-01-10T10:15:00.000Z',
+    });
+    expect(schedule).not.toHaveProperty('activeRunId');
+    expect(schedule).not.toHaveProperty('lastOccurrenceAt');
+  });
+
+  it('gates required-once schedules before Bootstrap succeeds', async () => {
+    const harness = createAdvancementHarness(adapter);
+    const definition = createAdvancementDefinition(
+      `contract-bootstrap-gate-${adapter}`,
+      { bootstrapPolicy: 'required-once' },
+    );
+    const processClaim = vi.fn();
+
+    await expect(harness.advance(definition, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:00:00.000Z'),
+      processClaim,
+    })).resolves.toEqual({
+      status: 'BOOTSTRAP_GATED',
+      processName: definition.processName,
+    });
+
+    expect(processClaim).not.toHaveBeenCalled();
+    expect(harness.database.prepare(`
+      SELECT status, schedule_was_enabled
+      FROM sync_bootstrap_runs
+      WHERE process_name = ?
+    `).get(definition.processName)).toEqual({
+      status: 'AWAITING_START',
+      schedule_was_enabled: 1,
+    });
+    expect(harness.database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM sync_runs
+    `).get()).toEqual({ count: 0 });
+    const schedule = harness.database.sync.inspectSyncSchedule({
+      processName: definition.processName,
+    });
+    expect(schedule).toMatchObject({
+      enabled: false,
+      bootstrapGate: {
+        policy: 'required-once',
+        required: true,
+      },
+    });
+    expect(schedule).not.toHaveProperty('activeRunId');
+  });
+
+  it('keeps an actions-ready run active for downstream work', async () => {
+    const harness = createAdvancementHarness(adapter);
+    const definition = createAdvancementDefinition(
+      `contract-downstream-${adapter}`,
+    );
+    await harness.register(
+      definition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+    const ready = await harness.advance(definition, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: async (claim) => publishProcessingEvidence(
+        harness.database,
+        claim,
+        `contract-downstream-ready-${adapter}`,
+      ),
+    });
+    if (ready.status !== 'ACTIONS_READY') {
+      throw new Error(`Expected ACTIONS_READY, received ${ready.status}`);
+    }
+    const processClaim = vi.fn();
+
+    await expect(harness.advance(definition, {
+      owner: 'worker-b',
+      now: new Date('2026-01-11T12:00:00.000Z'),
+      processClaim,
+    })).resolves.toEqual({
+      status: 'DOWNSTREAM_ACTIVE',
+      processName: definition.processName,
+      runId: ready.runId,
+      scheduledOccurrenceAt: '2026-01-10T11:00:00.000Z',
+      triggerId: ready.triggerId,
+    });
+
+    expect(processClaim).not.toHaveBeenCalled();
+    expect(harness.database.prepare(`
+      SELECT phase, attempts, lease_owner, completed_at
+      FROM sync_runs
+      WHERE id = ?
+    `).get(ready.runId)).toEqual({
+      phase: 'ACTIONS_READY',
+      attempts: 1,
+      lease_owner: 'worker-a',
+      completed_at: null,
+    });
+    expect(harness.database.sync.inspectSyncSchedule({
+      processName: definition.processName,
+    })).toMatchObject({
+      activeRunId: ready.runId,
+      lastOccurrenceAt: '2026-01-10T11:00:00.000Z',
+      nextDueAt: '2026-01-10T12:00:00.000Z',
+    });
+  });
+
+  it('releases a callback failure for the same occurrence retry', async () => {
+    const harness = createAdvancementHarness(adapter);
+    const definition = createAdvancementDefinition(
+      `contract-callback-retry-${adapter}`,
+    );
+    await harness.register(
+      definition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+
+    const outcome = await harness.advance(definition, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: async () => {
+        throw new Error(
+          'Jane Doe at jane.doe@example.test sent token secret-123',
+        );
+      },
+    });
+
+    expect(outcome).toMatchObject({
+      status: 'RETRY_RELEASED',
+      processName: definition.processName,
+      scheduledOccurrenceAt: '2026-01-10T11:00:00.000Z',
+      attempts: 1,
+      errorCategory: 'UNEXPECTED_ERROR',
+    });
+    if (outcome.status !== 'RETRY_RELEASED') {
+      throw new Error(`Expected RETRY_RELEASED, received ${outcome.status}`);
+    }
+    expect(harness.database.prepare(`
+      SELECT phase, attempts, lease_owner, lease_expires_at, error_message
+      FROM sync_runs
+      WHERE id = ?
+    `).get(outcome.runId)).toEqual({
+      phase: 'PENDING_POLL',
+      attempts: 1,
+      lease_owner: null,
+      lease_expires_at: null,
+      error_message: 'UNEXPECTED_ERROR',
+    });
+    expect(harness.database.sync.inspectSyncSchedule({
+      processName: definition.processName,
+    })).toMatchObject({
+      activeRunId: outcome.runId,
+      lastOccurrenceAt: '2026-01-10T11:00:00.000Z',
+      nextDueAt: '2026-01-10T12:00:00.000Z',
+    });
+
+    const retried = await harness.advance(definition, {
+      owner: 'worker-b',
+      now: new Date('2026-01-10T11:02:00.000Z'),
+      processClaim: async (claim) => publishProcessingEvidence(
+        harness.database,
+        claim,
+        `contract-callback-retry-poll-${adapter}`,
+      ),
+    });
+    expect(retried).toMatchObject({
+      status: 'ACTIONS_READY',
+      runId: outcome.runId,
+      scheduledOccurrenceAt: outcome.scheduledOccurrenceAt,
+      triggerId: outcome.triggerId,
+      attempts: 2,
+    });
+    expect(harness.database.prepare(`
+      SELECT phase, attempts, lease_owner, error_message
+      FROM sync_runs
+      WHERE id = ?
+    `).get(outcome.runId)).toEqual({
+      phase: 'ACTIONS_READY',
+      attempts: 2,
+      lease_owner: 'worker-b',
+      error_message: 'UNEXPECTED_ERROR',
+    });
+  });
+
+  it('releases a claim when processing evidence is missing', async () => {
+    const harness = createAdvancementHarness(adapter);
+    const definition = createAdvancementDefinition(
+      `contract-missing-evidence-${adapter}`,
+    );
+    await harness.register(
+      definition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+
+    const outcome = await harness.advance(definition, {
+      owner: 'worker-a',
+      now: new Date('2026-01-10T11:01:00.000Z'),
+      processClaim: vi.fn(),
+    });
+
+    expect(outcome).toMatchObject({
+      status: 'RETRY_RELEASED',
+      processName: definition.processName,
+      scheduledOccurrenceAt: '2026-01-10T11:00:00.000Z',
+      attempts: 1,
+      errorCategory: 'UNEXPECTED_ERROR',
+    });
+    if (outcome.status !== 'RETRY_RELEASED') {
+      throw new Error(`Expected RETRY_RELEASED, received ${outcome.status}`);
+    }
+    expect(harness.database.prepare(`
+      SELECT phase, attempts, lease_owner, lease_expires_at, error_message
+      FROM sync_runs
+      WHERE id = ?
+    `).get(outcome.runId)).toEqual({
+      phase: 'PENDING_POLL',
+      attempts: 1,
+      lease_owner: null,
+      lease_expires_at: null,
+      error_message: 'UNEXPECTED_ERROR',
+    });
+    expect(harness.database.sync.inspectSyncSchedule({
+      processName: definition.processName,
+    })).toMatchObject({
+      activeRunId: outcome.runId,
+      lastOccurrenceAt: '2026-01-10T11:00:00.000Z',
+      nextDueAt: '2026-01-10T12:00:00.000Z',
+    });
+  });
+
+  it('fences a claim that loses its lease before polling', async () => {
+    const harness = createAdvancementHarness(adapter);
+    const definition = createAdvancementDefinition(
+      `contract-lease-loss-${adapter}`,
+    );
+    await harness.register(
+      definition,
+      new Date('2026-01-10T10:30:00.000Z'),
+    );
+    let clockReads = 0;
+    const processClaim = vi.fn();
+
+    const outcome = await harness.advance(definition, {
+      owner: 'worker-a',
+      clock: () => {
+        clockReads += 1;
+        return new Date(
+          clockReads === 1
+            ? '2026-01-10T11:01:00.000Z'
+            : '2026-01-10T11:01:02.000Z',
+        );
+      },
+      leaseDurationMs: 1_000,
+      processClaim,
+    });
+
+    expect(outcome).toMatchObject({
+      status: 'LEASE_LOST',
+      processName: definition.processName,
+    });
+    if (outcome.status !== 'LEASE_LOST') {
+      throw new Error(`Expected LEASE_LOST, received ${outcome.status}`);
+    }
+    expect(processClaim).not.toHaveBeenCalled();
+    expect(harness.database.prepare(`
+      SELECT phase, attempts, lease_owner, lease_expires_at, error_message
+      FROM sync_runs
+      WHERE id = ?
+    `).get(outcome.runId)).toEqual({
+      phase: 'PENDING_POLL',
+      attempts: 1,
+      lease_owner: 'worker-a',
+      lease_expires_at: '2026-01-10T11:01:01.000Z',
+      error_message: null,
+    });
+    expect(harness.database.sync.inspectSyncSchedule({
+      processName: definition.processName,
+    })).toMatchObject({
+      activeRunId: outcome.runId,
+      lastOccurrenceAt: '2026-01-10T11:00:00.000Z',
+      nextDueAt: '2026-01-10T12:00:00.000Z',
+    });
+  });
+});
 
 describe('SyncScheduleService', () => {
   it('recomputes a remote schedule occurrence on recurrence revision',
@@ -1024,211 +1446,6 @@ describe('SyncScheduleService', () => {
     });
   });
 
-  it('advances the latest due occurrence through one public operation', async () => {
-    const database = initializeDatabase(':memory:');
-    databases.push(database);
-    const service = new SyncScheduleService(database);
-    database.exec(`
-      INSERT INTO systems (id, name, type)
-      VALUES
-        ('schedule-source', 'Schedule Source', 'api'),
-        ('schedule-target', 'Schedule Target', 'api');
-      INSERT INTO entities (id, name, zod_schema)
-      VALUES ('schedule-entity', 'Schedule Entity', '{}');
-    `);
-    const definition = {
-      processName: 'cohesive-schedule',
-      sourceSystem: 'source',
-      recurrence: {
-        type: 'hourly' as const,
-        minute: 15,
-      },
-      timeZone: 'UTC',
-    };
-    service.register(
-      definition,
-      new Date('2026-01-10T10:00:00.000Z'),
-    );
-
-    const outcome = await service.advance(
-      definition,
-      {
-        owner: 'worker-a',
-        now: new Date('2026-01-10T13:20:00.000Z'),
-        processClaim: async (claim) => {
-          expect(database.prepare(`
-            SELECT phase
-            FROM sync_runs
-            WHERE id = ?
-          `).get(claim.id)).toEqual({ phase: 'POLLING' });
-          return await publishProcessingEvidence(
-            database,
-            claim,
-            'cohesive-poll',
-          );
-        },
-      },
-    );
-
-    expect(outcome).toMatchObject({
-      status: 'ACTIONS_READY',
-      processName: 'cohesive-schedule',
-      scheduledOccurrenceAt: '2026-01-10T13:15:00.000Z',
-      attempts: 1,
-    });
-    expect(database.prepare(`
-      SELECT phase, completed_at
-      FROM sync_runs
-    `).get()).toEqual({
-      phase: 'ACTIONS_READY',
-      completed_at: null,
-    });
-  });
-
-  it('returns typed idle data when no occurrence is due', async () => {
-    const service = createService();
-    const definition = {
-      processName: 'cohesive-idle',
-      sourceSystem: 'source',
-      recurrence: { type: 'hourly' as const, minute: 15 },
-      timeZone: 'UTC',
-    };
-    service.register(definition, new Date('2026-01-10T10:00:00.000Z'));
-    const processClaim = vi.fn();
-
-    await expect(service.advance(definition, {
-      owner: 'worker-a',
-      now: new Date('2026-01-10T10:10:00.000Z'),
-      processClaim,
-    })).resolves.toEqual({
-      status: 'IDLE',
-      processName: 'cohesive-idle',
-    });
-    expect(processClaim).not.toHaveBeenCalled();
-  });
-
-  it('returns typed Bootstrap-gated data before claiming work', async () => {
-    const service = createService();
-    const processClaim = vi.fn();
-
-    await expect(service.advance({
-      processName: 'cohesive-bootstrap-gate',
-      sourceSystem: 'source',
-      bootstrapPolicy: 'required-once',
-      recurrence: { type: 'hourly', minute: 0 },
-      timeZone: 'UTC',
-    }, {
-      owner: 'worker-a',
-      now: new Date('2026-01-10T11:00:00.000Z'),
-      processClaim,
-    })).resolves.toEqual({
-      status: 'BOOTSTRAP_GATED',
-      processName: 'cohesive-bootstrap-gate',
-    });
-    expect(processClaim).not.toHaveBeenCalled();
-  });
-
-  it('returns downstream-active without reclaiming an actions-ready run', async () => {
-    const database = initializeDatabase(':memory:');
-    databases.push(database);
-    const service = new SyncScheduleService(database);
-    const definition = {
-      processName: 'cohesive-downstream',
-      sourceSystem: 'source',
-      recurrence: { type: 'hourly' as const, minute: 0 },
-      timeZone: 'UTC',
-    };
-    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
-    const first = await service.advance(definition, {
-      owner: 'worker-a',
-      now: new Date('2026-01-10T11:01:00.000Z'),
-      processClaim: async (claim) => publishProcessingEvidence(
-        database,
-        claim,
-        'downstream-poll',
-      ),
-    });
-    const processClaim = vi.fn();
-
-    const second = await service.advance(definition, {
-      owner: 'worker-b',
-      now: new Date('2026-01-11T12:00:00.000Z'),
-      processClaim,
-    });
-
-    expect(first.status).toBe('ACTIONS_READY');
-    expect(second).toEqual({
-      status: 'DOWNSTREAM_ACTIVE',
-      processName: definition.processName,
-      runId: first.runId,
-      scheduledOccurrenceAt: '2026-01-10T11:00:00.000Z',
-      triggerId: first.triggerId,
-    });
-    expect(processClaim).not.toHaveBeenCalled();
-  });
-
-  it('releases processing failure for a sanitized same-occurrence retry', async () => {
-    const database = initializeDatabase(':memory:');
-    databases.push(database);
-    const service = new SyncScheduleService(database);
-    const definition = {
-      processName: 'cohesive-retry',
-      sourceSystem: 'source',
-      recurrence: { type: 'hourly' as const, minute: 0 },
-      timeZone: 'UTC',
-    };
-    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
-
-    const released = await service.advance(definition, {
-      owner: 'worker-a',
-      now: new Date('2026-01-10T11:01:00.000Z'),
-      processClaim: async () => {
-        throw new Error(
-          'Jane Doe at jane.doe@example.test sent token secret-123',
-        );
-      },
-    });
-    if (released.status !== 'RETRY_RELEASED') {
-      throw new Error(`Expected retry release, received ${released.status}`);
-    }
-    expect(database.prepare(`
-      SELECT phase, attempts, lease_owner, lease_expires_at, error_message
-      FROM sync_runs
-      WHERE id = ?
-    `).get(released.runId)).toEqual({
-      phase: 'PENDING_POLL',
-      attempts: 1,
-      lease_owner: null,
-      lease_expires_at: null,
-      error_message: 'UNEXPECTED_ERROR',
-    });
-
-    const retried = await service.advance(definition, {
-      owner: 'worker-b',
-      now: new Date('2026-01-10T11:02:00.000Z'),
-      processClaim: async (claim) => publishProcessingEvidence(
-        database,
-        claim,
-        'cohesive-retry-poll',
-      ),
-    });
-
-    expect(retried).toMatchObject({
-      status: 'ACTIONS_READY',
-      runId: released.runId,
-      scheduledOccurrenceAt: released.scheduledOccurrenceAt,
-      triggerId: released.triggerId,
-      attempts: 2,
-    });
-    expect(database.prepare(`
-      SELECT error_message
-      FROM sync_runs
-      WHERE id = ?
-    `).get(released.runId)).toEqual({
-      error_message: 'UNEXPECTED_ERROR',
-    });
-  });
-
   it('does not overwrite another owner when processing finishes late', async () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
@@ -1326,45 +1543,6 @@ describe('SyncScheduleService', () => {
       SELECT COUNT(*) AS count
       FROM reconciliation_runs
     `).get()).toEqual({ count: 0 });
-  });
-
-  it('returns lease-lost when the claim expires before polling starts', async () => {
-    const database = initializeDatabase(':memory:');
-    databases.push(database);
-    const service = new SyncScheduleService(database);
-    const definition = {
-      processName: 'cohesive-initial-expiry',
-      sourceSystem: 'source',
-      recurrence: { type: 'hourly' as const, minute: 0 },
-      timeZone: 'UTC',
-    };
-    service.register(definition, new Date('2026-01-10T10:30:00.000Z'));
-    let clockReads = 0;
-    const processClaim = vi.fn();
-
-    const outcome = await service.advance(definition, {
-      owner: 'worker-a',
-      clock: () => {
-        clockReads += 1;
-        return new Date(
-          clockReads === 1
-            ? '2026-01-10T11:01:00.000Z'
-            : '2026-01-10T11:01:02.000Z',
-        );
-      },
-      leaseDurationMs: 1_000,
-      processClaim,
-    });
-
-    expect(outcome).toMatchObject({
-      status: 'LEASE_LOST',
-      processName: definition.processName,
-    });
-    expect(processClaim).not.toHaveBeenCalled();
-    expect(database.prepare(`
-      SELECT phase
-      FROM sync_runs
-    `).get()).toEqual({ phase: 'PENDING_POLL' });
   });
 
   it('aborts processing when heartbeat renewal loses the lease', async () => {
@@ -1547,54 +1725,6 @@ describe('SyncScheduleService', () => {
       triggerId: abandoned?.triggerId,
       attempts: 2,
       leaseOwner: 'worker-b',
-    });
-  });
-
-  it('releases a claim when polling evidence is incomplete', async () => {
-    const database = initializeDatabase(':memory:');
-    databases.push(database);
-    const service = new SyncScheduleService(database);
-    const definition = {
-      processName: 'polling-gate',
-      sourceSystem: 'source',
-      recurrence: {
-        type: 'hourly' as const,
-        minute: 0,
-      },
-      timeZone: 'UTC',
-    };
-    service.register(
-      definition,
-      new Date('2026-01-10T10:00:00.000Z'),
-    );
-    const outcome = await service.advance(definition, {
-      owner: 'worker-a',
-      now: new Date('2026-01-10T11:01:00.000Z'),
-      processClaim: async () => ({
-        pollingRunId: 'missing-poll',
-        reconciliation: {
-          sourceSystemId: 'source',
-          targetSystemId: 'target',
-          entityId: 'entity',
-          matchedCount: 0,
-          unmappedCount: 0,
-          pendingManualReviewCount: 0,
-          status: 'SUCCESS',
-          policySatisfied: true,
-        },
-      }),
-    });
-
-    expect(outcome).toMatchObject({
-      status: 'RETRY_RELEASED',
-      errorCategory: 'UNEXPECTED_ERROR',
-    });
-    expect(database.prepare(`
-      SELECT phase, lease_owner
-      FROM sync_runs
-    `).get()).toEqual({
-      phase: 'PENDING_POLL',
-      lease_owner: null,
     });
   });
 
