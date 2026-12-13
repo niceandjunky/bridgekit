@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
   AsyncEntityPersistenceDatabase,
-} from '../contracts/entity-persistence.js';
+} from './contracts/entity-persistence.js';
 import {
   createAsyncEntityPersistenceMigrationOperations,
   runAsyncEntityPersistenceMigrations,
