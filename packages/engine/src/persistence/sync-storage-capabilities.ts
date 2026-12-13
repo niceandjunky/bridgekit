@@ -255,11 +255,8 @@ export interface SyncPollingEvidenceStorageSnapshot {
   readonly pollingRunId: string;
 }
 
-export interface PublishSyncPollingStorageEffect {
-  readonly pollingRunId: string;
-  readonly systemId: string;
-  readonly entityId: string;
-  readonly syncRunId: string;
+export interface PublishSyncPollingStorageEffect
+  extends SyncPollingStorageReference {
   readonly records: readonly PollingRecord[];
   readonly preserveMappings?: boolean;
 }
@@ -267,6 +264,13 @@ export interface PublishSyncPollingStorageEffect {
 export interface SyncPollingPublicationStorageSnapshot {
   readonly pollingRunId: string;
   readonly evidence: readonly SyncPollingEvidenceStorageSnapshot[];
+}
+
+export interface SyncPollingStorageReference {
+  readonly pollingRunId: string;
+  readonly syncRunId: string;
+  readonly systemId: string;
+  readonly entityId: string;
 }
 
 export interface LoadSyncPollingPrerequisiteStorageInput {
@@ -281,12 +285,8 @@ export interface SyncPollingPrerequisiteStorageSnapshot {
   readonly evidence: readonly SyncPollingEvidenceStorageSnapshot[];
 }
 
-export interface LoadSyncPollingHandoffStorageInput {
-  readonly pollingRunId: string;
-  readonly syncRunId: string;
-  readonly systemId: string;
-  readonly entityId: string;
-}
+export type LoadSyncPollingHandoffStorageInput =
+  SyncPollingStorageReference;
 
 export interface SyncPollingHandoffStorageSnapshot {
   readonly currentPollingRunId: string | undefined;
@@ -582,7 +582,6 @@ export interface SyncStoragePollingReconciliationCapabilities {
   }): SyncStorageMaybePromise<SyncStorageSnapshot<{ pollingRunId: string }>>;
   listEvidence(input: {
     readonly pollingRunId: string;
-    readonly lock?: boolean;
   }): SyncStorageMaybePromise<readonly SyncPollingEvidenceStorageSnapshot[]>;
   listLatestLogs(input: {
     readonly systemId: string;

@@ -772,23 +772,13 @@ export function createRemoteSyncStorageCapabilities(
           name: 'load',
         },
         execute: async () => {
-          const row = (await read<{
-            id: string;
-            status: string;
-            completed_at: string | Date | null;
-            record_count: number | string;
-            error_message: string | null;
-          }>(
+          const row = (await read<RemotePollingRow>(
             'selectPollingRunsById',
             [pollingRunId],
           )).rows[0];
-          return syncStorageSnapshot(row === undefined ? undefined : {
-            pollingRunId: row.id,
-            status: row.status,
-            recordCount: normalizeSyncStorageNumber(row.record_count),
-            completedAt: normalizeSyncStorageTimestamp(row.completed_at),
-            errorMessage: row.error_message,
-          });
+          return syncStorageSnapshot(
+            row === undefined ? undefined : normalizeRemotePolling(row),
+          );
         },
       }),
       loadCompleted: ({ systemId, entityId, syncRunId }) =>
@@ -829,18 +819,16 @@ export function createRemoteSyncStorageCapabilities(
             );
           },
         }),
-      listEvidence: ({ pollingRunId, lock = false }) =>
+      listEvidence: ({ pollingRunId }) =>
         runSyncStorageOperation({
           operation: {
             dialect,
             capability: 'pollingReconciliation',
-            name: lock ? 'lockEvidence' : 'listEvidence',
+            name: 'listEvidence',
           },
           execute: async () => normalizeRemotePollingEvidence(
             (await read<RemotePollingEvidenceRow>(
-              lock
-                ? 'selectPollingEvidenceByPollingRunIdForUpdate'
-                : 'selectPollingEvidenceByPollingRunId',
+              'selectPollingEvidenceByPollingRunId',
               [pollingRunId],
             )).rows,
           ),
@@ -881,17 +869,6 @@ export function createRemoteSyncStorageCapabilities(
             name: 'ensureEntities',
           },
           execute: async () => {
-            if (
-              effect.sourceSystemId === undefined ||
-              effect.targetSystemId === undefined ||
-              effect.entityId === undefined
-            ) {
-              await write(
-                'failReconciliationRun',
-                [effect.message, effect.reconciliationRunId],
-              );
-              return;
-            }
             await write(
               'insertSystemsOnConflict',
               [system.id, system.name, system.connectionType],
@@ -910,6 +887,17 @@ export function createRemoteSyncStorageCapabilities(
             name: 'begin',
           },
           execute: async () => {
+            if (
+              effect.sourceSystemId === undefined ||
+              effect.targetSystemId === undefined ||
+              effect.entityId === undefined
+            ) {
+              await write(
+                'failReconciliationRun',
+                [effect.message, effect.reconciliationRunId],
+              );
+              return;
+            }
             await write(
               'insertPollingRunsOnConflict',
               [pollingRunId, systemId, entityId],
