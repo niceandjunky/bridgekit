@@ -15,6 +15,7 @@ import type {
   SyncScheduleAdvancementOptions,
   SyncScheduleAdvancementOutcome,
   SyncScheduleDefinition,
+  SyncScheduleRegistrar,
   SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
 import {
@@ -45,10 +46,7 @@ export class SyncScheduleService {
   public async advance(
     definition: SyncScheduleDefinition,
     options: SyncScheduleAdvancementOptions,
-    register?: (
-      input: SyncScheduleDefinition,
-      now: Date,
-    ) => SyncScheduleRegistration,
+    register?: SyncScheduleRegistrar,
   ): Promise<SyncScheduleAdvancementOutcome> {
     return await advanceSyncSchedule(
       this.createAdvancementAdapter(register),
@@ -103,10 +101,7 @@ export class SyncScheduleService {
   }
 
   private createAdvancementAdapter(
-    register?: (
-      input: SyncScheduleDefinition,
-      now: Date,
-    ) => SyncScheduleRegistration,
+    register?: SyncScheduleRegistrar,
   ): SyncScheduleAdvancementAdapter {
     return {
       register: register ?? (

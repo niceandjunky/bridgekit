@@ -10,6 +10,7 @@ import {
   type SyncScheduleAdvancementOptions,
   type SyncScheduleAdvancementOutcome,
   type SyncScheduleDefinition,
+  type SyncScheduleRegistrar,
   type SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
 import type {
@@ -63,10 +64,7 @@ export class LegacySyncSchedulePersistence {
   public async advance(
     definition: SyncScheduleDefinition,
     options: SyncScheduleAdvancementOptions,
-    register?: (
-      input: SyncScheduleDefinition,
-      now: Date,
-    ) => SyncScheduleRegistration,
+    register?: SyncScheduleRegistrar,
   ): Promise<SyncScheduleAdvancementOutcome> {
     return await new SyncScheduleService(this.database).advance(
       definition,

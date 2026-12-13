@@ -35,6 +35,7 @@ import type {
   SyncScheduleAdvancementOptions,
   SyncScheduleAdvancementOutcome,
   SyncScheduleDefinition,
+  SyncScheduleRegistrar,
 } from '../../src/contracts/sync-schedule.js';
 import {
   syncScheduleDefinitionSchema,
@@ -612,10 +613,10 @@ describe('SyncScheduleService', () => {
       const definition = createAdvancementDefinition(
         'legacy-advancement-registration',
       );
-      const register = vi.fn((
-        input: SyncScheduleDefinition,
-        now: Date,
-      ) => database.sync.registerSyncSchedule({ ...input, now }));
+      const register = vi.fn<SyncScheduleRegistrar>(
+        (input, now) =>
+          database.sync.registerSyncSchedule({ ...input, now }),
+      );
       const now = new Date('2026-01-10T10:30:00.000Z');
 
       await expect(
