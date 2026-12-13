@@ -2,6 +2,7 @@
 import type {
   ReconciliationContributionEvidence,
   SyncPersistenceContributionOutcome,
+  SyncProcessContributionEvidence,
 } from '../contracts/sync-persistence.js';
 import {
   SyncPersistenceCommandError,

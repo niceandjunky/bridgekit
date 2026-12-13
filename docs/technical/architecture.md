@@ -291,21 +291,24 @@ mapping and operational persistence. APP entity tables must be reviewed and
 relationally explicit; the Engine does not generate arbitrary DDL or store all
 canonical state in a generic JSON table.
 
-Within Engine persistence, three internal deep modules own lifecycle policy:
+Within Engine persistence, internal deep modules own lifecycle policy.
 `engine-identity-state.ts` owns mapping replacement, archival, and
-desired/delivered projection intent; `engine-sync-lifecycle.ts` owns
-schedule, Sync occurrence, Bootstrap, evidence, and revision policy; and
-`engine-retention.ts` owns cleanup eligibility and retention cutoff policy.
-Their interfaces contain lifecycle values rather than database rows, SQL,
-sessions, transaction callbacks, or vendor clients.
+desired/delivered projection intent. Focused Sync transition modules own
+schedule, occurrence, polling, reconciliation, Bootstrap review and activation,
+evidence, revision, history classification, and retention semantics;
+`engine-sync-lifecycle.ts` remains the thin registration and composition point
+for that policy. `engine-retention.ts` owns cleanup eligibility and retention
+cutoff policy. Their interfaces contain lifecycle values rather than database
+rows, SQL, sessions, transaction callbacks, or vendor clients.
 
 Dialect adapters remain responsible for the corresponding storage mechanics:
 queries and mutations, normalization, timestamp expressions, transactions,
 leases and locks, revisions, migrations, batching, and session behavior.
-Shared semantic policy must cross the registered deep-module boundary instead
-of being reimplemented by an HTTP handler, worker, Client Project, or Dialect
-adapter. Public `AppPersistence`, `SyncPersistenceModule`, and synchronous
-SQLite compatibility remain composition surfaces, not alternate policy owners.
+Shared semantic policy must cross the owning transition or registered
+deep-module boundary instead of being reimplemented by an HTTP handler, worker,
+Client Project, or Dialect adapter. Public `AppPersistence`,
+`SyncPersistenceModule`, and synchronous SQLite compatibility remain
+composition surfaces, not alternate policy owners.
 
 External Systems retain authority over their own records. Bridgekit stores only
 the canonical identity, persistent identity projection, relationships, and
