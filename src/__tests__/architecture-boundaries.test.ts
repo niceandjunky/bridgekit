@@ -1143,6 +1143,9 @@ describe('architecture boundaries', () => {
     const contractSource = readFileSync(contractPath, 'utf8');
 
     expect(contractSource).not.toContain('InternalSyncSchedulePersistence');
+    expect(contractSource).not.toMatch(
+      /\blockSyncSchedule\s*\(/,
+    );
     expect(contractSource).toMatch(
       /readonly sync: SyncPersistenceModule;/,
     );

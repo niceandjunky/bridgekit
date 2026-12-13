@@ -1320,7 +1320,6 @@ export interface SynchronousSyncPersistenceOperations {
   registerSyncSchedule(
     input: RegisterSyncScheduleInput,
   ): SyncScheduleRegistration;
-  lockSyncSchedule(processName: string): void;
   loadSyncSchedule(
     processName: string,
   ): SyncScheduleRegistration | undefined;
@@ -1347,7 +1346,6 @@ export interface AsyncSyncPersistenceOperations {
   registerSyncSchedule(
     input: RegisterSyncScheduleInput,
   ): Promise<SyncScheduleRegistration>;
-  lockSyncSchedule(processName: string): Promise<void>;
   loadSyncSchedule(
     processName: string,
   ): Promise<SyncScheduleRegistration | undefined>;
@@ -1378,7 +1376,6 @@ export interface SyncPersistenceModule {
   registerSyncSchedule(
     input: RegisterSyncScheduleInput,
   ): SyncScheduleRegistration;
-  lockSyncSchedule(processName: string): void;
   loadSyncSchedule(
     processName: string,
   ): SyncScheduleRegistration | undefined;

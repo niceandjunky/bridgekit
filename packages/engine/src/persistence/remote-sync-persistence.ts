@@ -1243,17 +1243,6 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     });
   }
 
-  public async lockSyncSchedule(processName: string): Promise<void> {
-    return runAsyncSyncPersistenceOperation(
-      'LOCK_SYNC_SCHEDULE',
-      async () => {
-        await getSelectedSyncStorageCapabilities(
-          this.#database,
-        ).schedule.lock({ processName });
-      },
-    );
-  }
-
   public async loadSyncSchedule(
     processName: string,
   ): Promise<SyncScheduleRegistration | undefined> {
