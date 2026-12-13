@@ -29,9 +29,6 @@ export {
 } from './app-persistence-contract.js';
 export {
   openAsyncAppPersistence,
+  openReadOnlySyncBootstrapInspection,
   openSyncPersistence,
 } from './app-persistence.js';
-export {
-  initializeAppPersistence,
-  openReadOnlySyncBootstrapInspection,
-} from './app-persistence-compatibility.js';

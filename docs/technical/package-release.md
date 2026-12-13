@@ -50,6 +50,13 @@ published package surface. The generated Blank and Example projects are the
 reference migration shape and import only the supported Engine and Baseline
 package roots.
 
+The legacy synchronous `initializeAppPersistence` compatibility opener is
+removed. Full APP Persistence consumers should use
+`openAsyncAppPersistence`; Client Projects that need the Sync Persistence
+module should use `openSyncPersistence`. Lower-level Engine tests should call
+the SQLite adapter or Composition seam that owns the behavior under test
+instead of restoring an internal compatibility alias.
+
 Repositories should execute portable, parameterized SQL through the supplied
 session rather than retain a vendor client or a synchronous SQLite callback.
 Dialect-specific SQL remains a Client Project responsibility, with the

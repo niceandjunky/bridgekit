@@ -3,7 +3,6 @@ import type { ContractRegistry } from '../contracts/host-contribution.js';
 import { SyncBootstrapInspectionError } from '../contracts/sync-persistence.js';
 import type { DatabaseSystemConnection } from '../contracts/action-delivery-driver.js';
 import type {
-  AppPersistence,
   AppPersistenceOptions,
   AsyncAppPersistence,
   AsyncAppPersistenceSession,
@@ -21,31 +20,6 @@ import {
   openMysqlAppPersistence,
   openReadOnlyMysqlAppPersistence,
 } from './mysql-app-persistence.js';
-
-export function initializeComposedAppPersistence(
-  options: AppPersistenceOptions,
-  contractRegistry: ContractRegistry | undefined,
-  openSqlite: (
-    connection: string,
-    registry: ContractRegistry | undefined,
-    entityPersistence: AppPersistenceOptions['entityPersistence'],
-    syncContributions: AppPersistenceOptions['syncContributions'],
-  ) => AppPersistence,
-): AppPersistence {
-  if (options.driver !== 'sqlite') {
-    throw new Error(
-      `APP Database Connection Type ${options.driver} is Current, but ` +
-        'synchronous initialization supports only sqlite; use ' +
-        'openAsyncAppPersistence for remote APP Databases',
-    );
-  }
-  return openSqlite(
-    options.connection,
-    contractRegistry,
-    options.entityPersistence,
-    options.syncContributions,
-  );
-}
 
 export async function openAsyncAppPersistence(
   options: AppPersistenceOptions,
