@@ -525,7 +525,7 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
        `,
   selectActiveIdentityMapping: `SELECT 1 AS present FROM mappings
        WHERE entity_id = ? AND internal_id = ? AND state = 'MAPPED' LIMIT 1`,
-  lockUnresolvedIdentityMapping: `SELECT id, internal_id FROM mappings
+  lockUnresolvedIdentityMapping: `SELECT id, internal_id, state, identifier FROM mappings
          WHERE entity_id = ? AND system_id = ? AND external_id = ?
            AND state IN ('PENDING_MANUAL_REVIEW', 'UNMAPPED') FOR UPDATE`,
   lockMappedIdentity: `SELECT internal_id FROM mappings

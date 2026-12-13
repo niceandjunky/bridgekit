@@ -17,6 +17,7 @@ import {
   type EngineSyncBootstrapReviewAttribution,
   type EngineSyncBootstrapSnapshotEvidence,
 } from './engine-sync-bootstrap-review-transition.js';
+import { SyncStorageOperationError } from './sync-storage-capabilities.js';
 
 type EngineSyncBootstrapActivationMethod<Result> = Result | Promise<Result>;
 
@@ -251,6 +252,11 @@ export function evaluateEngineSyncBootstrapActivationFreshness(input:
 export function engineSyncBootstrapActivationFailureMessage(
   error: unknown,
 ): string | undefined {
+  if (error instanceof SyncStorageOperationError) {
+    return error.cause instanceof Error
+      ? error.cause.message
+      : String(error.cause ?? error);
+  }
   if (error instanceof SyncPersistenceCommandError) {
     if (
       error.code === 'STALE_REVISION' ||

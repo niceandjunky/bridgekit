@@ -7,6 +7,7 @@ import {
 } from '../../src/contracts/entity-persistence.js';
 import {
   defineSyncPersistenceContribution,
+  type ReconciliationMappingUpdate,
   type ReconciliationDesiredProjection,
 } from '../../src/contracts/sync-persistence.js';
 import {
@@ -16,6 +17,9 @@ import {
   type AsyncEngineIdentityState,
   type SyncEngineMappingPersistenceEffects,
 } from '../../src/persistence/engine-identity-state.js';
+import {
+  getSelectedSyncStorageCapabilities,
+} from '../../src/persistence/sync-storage-capabilities.js';
 import type {
   AppPersistenceOptions,
   AsyncAppPersistence,
@@ -505,6 +509,120 @@ describe('Engine Identity State persistence contract', () => {
           systemId: fixture.sourceSystemId,
           externalId: 'source-current',
         })).resolves.toBe('canonical-1');
+        const storage = getSelectedSyncStorageCapabilities(fixture.persistence);
+        await expect(Promise.resolve(
+          storage.identityDesiredState.resolveCanonicalIdentity({
+            entityId: fixture.entityId,
+            systemId: fixture.sourceSystemId,
+            externalId: 'source-old',
+          }),
+        )).resolves.toEqual({ kind: 'MISSING' });
+        await expect(Promise.resolve(
+          storage.identityDesiredState.resolveCanonicalIdentity({
+            entityId: fixture.entityId,
+            systemId: fixture.sourceSystemId,
+            externalId: 'source-current',
+          }),
+        )).resolves.toEqual({
+          kind: 'FOUND',
+          value: { internalId: 'canonical-1' },
+        });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  it.each(allAppDatabaseCases())(
+    'reports semantic reconciliation mapping mutation outcomes on $driver',
+    async (testCase) => {
+      const fixture = await openIdentityFixture(testCase);
+      const mapped: ReconciliationMappingUpdate = {
+        log: {
+          id: `mapped-log-${fixture.sourceSystemId}`,
+          system_id: fixture.sourceSystemId,
+          external_id: 'mapped-source',
+          identifier: null,
+          payload: '{}',
+          transfer_projection: '{}',
+          polling_run_id: 'mapping-contract-poll',
+        },
+        internalId: 'mapped-internal',
+        state: 'MAPPED',
+      };
+      const candidate: ReconciliationMappingUpdate = {
+        log: {
+          ...mapped.log,
+          id: `candidate-log-${fixture.sourceSystemId}`,
+          external_id: 'candidate-source',
+        },
+        internalId: 'candidate-internal',
+        state: 'UNMAPPED',
+      };
+      const storage =
+        getSelectedSyncStorageCapabilities(fixture.persistence);
+
+      try {
+        await expect(Promise.resolve(
+          storage.identityDesiredState.upsertReconciliationMapping({
+            entityId: fixture.entityId,
+            mapping: mapped,
+          }),
+        )).resolves.toEqual({ kind: 'APPLIED', affectedRows: 1 });
+        await expect(Promise.resolve(
+          storage.identityDesiredState.upsertReconciliationMapping({
+            entityId: fixture.entityId,
+            mapping: mapped,
+          }),
+        )).resolves.toEqual({ kind: 'NO_CHANGE', affectedRows: 0 });
+        await expect(Promise.resolve(
+          storage.identityDesiredState.findReconciliationIdentity({
+            entityId: fixture.entityId,
+            log: mapped.log,
+            state: 'ACTIVE',
+          }),
+        )).resolves.toEqual({
+          kind: 'FOUND',
+          value: { internalId: mapped.internalId },
+        });
+        await expect(Promise.resolve(
+          storage.identityDesiredState.findReconciliationIdentity({
+            entityId: fixture.entityId,
+            log: mapped.log,
+            state: 'UNMAPPED',
+          }),
+        )).resolves.toEqual({ kind: 'MISSING' });
+
+        await expect(Promise.resolve(
+          storage.identityDesiredState.upsertReconciliationMapping({
+            entityId: fixture.entityId,
+            mapping: candidate,
+          }),
+        )).resolves.toEqual({ kind: 'APPLIED', affectedRows: 1 });
+        await expect(Promise.resolve(
+          storage.identityDesiredState.upsertReconciliationMapping({
+            entityId: fixture.entityId,
+            mapping: candidate,
+          }),
+        )).resolves.toEqual({ kind: 'NO_CHANGE', affectedRows: 0 });
+        await expect(Promise.resolve(
+          storage.identityDesiredState.archiveSupersededMappings({
+            entityId: fixture.entityId,
+            logs: [candidate.log],
+            desiredMappings: new Map([
+              [candidate.log.id, [candidate]],
+            ]),
+            outcomes: new Map([[candidate.log.id, 'UNMAPPED']]),
+          }),
+        )).resolves.toEqual({ kind: 'NO_CHANGE', affectedRows: 0 });
+        await expect(Promise.resolve(
+          storage.identityDesiredState.archiveSupersededMappings({
+            entityId: fixture.entityId,
+            logs: [candidate.log],
+            desiredMappings: new Map(),
+            outcomes: new Map([[candidate.log.id, 'UNMAPPED']]),
+          }),
+        )).resolves.toEqual({ kind: 'APPLIED', affectedRows: 1 });
       } finally {
         await fixture.close();
       }

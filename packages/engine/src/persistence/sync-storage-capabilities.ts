@@ -1,4 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
+import type {
+  ArchiveMappingByExternalIdInput,
+  ArchiveMappingInput,
+  RecordDeliveredProjectionInput,
+  ReplaceMappingInput,
+  ResolveCanonicalIdentityInput,
+  UpdateDesiredProjectionInput,
+} from './engine-identity-state.js';
+import type {
+  DesireActionIdentity,
+  DesireObservation,
+  DesireObservationResult,
+} from '../contracts/desire-generation.js';
+import type {
+  PersistedSyncLog,
+  ReconciliationDesiredProjection,
+  ReconciliationMappingUpdate,
+  ReconciliationState,
+} from '../contracts/sync-persistence.js';
+import type {
+  ActionDefinition,
+} from './app-persistence-contract.js';
+
 export type SyncStorageDialect =
   | 'sqlite'
   | 'postgres'
@@ -234,6 +257,100 @@ export interface SyncDesiredProjectionStorageSnapshot {
   readonly deliveredAt: string | null;
 }
 
+export interface SyncCanonicalIdentityStorageSnapshot {
+  readonly internalId: string;
+}
+
+export interface SyncMappedTargetStorageSnapshot {
+  readonly externalId: string;
+  readonly deliveredProjection: Record<string, unknown> | undefined;
+}
+export interface LoadSyncMappedTargetStorageInput {
+  readonly entityId: string;
+  readonly internalId: string;
+  readonly targetSystemId: string;
+}
+
+export interface FindSyncReconciliationIdentityStorageInput {
+  readonly entityId: string;
+  readonly log: PersistedSyncLog;
+  readonly state: ReconciliationState | 'ACTIVE' | 'ARCHIVED';
+}
+
+export interface FinalizeSyncDesiredAbsenceStorageEffect {
+  readonly entityId: string;
+  readonly internalId: string;
+  readonly sourceSystemId: string;
+  readonly sourceExternalId: string;
+  readonly targetSystemId: string;
+  readonly targetExternalId: string;
+}
+
+export interface MarkSyncDesiredProjectionsAbsentStorageEffect {
+  readonly entityId: string;
+  readonly sourceSystemId: string;
+  readonly targetSystemId: string;
+  readonly pollingRunId: string;
+  readonly presentExternalIds: readonly string[];
+}
+
+export interface SyncDesiredAbsenceStorageSnapshot {
+  readonly internalId: string;
+  readonly sourceExternalId: string;
+  readonly targetExternalId?: string;
+}
+
+export interface UpsertSyncReconciliationMappingStorageEffect {
+  readonly entityId: string;
+  readonly mapping: ReconciliationMappingUpdate;
+}
+
+export interface ArchiveSyncSupersededMappingsStorageEffect {
+  readonly entityId: string;
+  readonly logs: readonly PersistedSyncLog[];
+  readonly desiredMappings: ReadonlyMap<
+    string,
+    readonly ReconciliationMappingUpdate[]
+  >;
+  readonly outcomes: ReadonlyMap<
+    string,
+    ReconciliationState
+  >;
+}
+
+export interface MaterializeSyncTriggerStorageEffect {
+  readonly transactionId: string;
+  readonly sourceSystem: string;
+  readonly eventType: string;
+  readonly sourceId: string;
+  readonly rawPayload: unknown;
+  readonly status: 'pending' | 'processed';
+}
+
+export interface MaterializeSyncActionStorageEffect {
+  readonly transactionId: string;
+  readonly actionIndex: number;
+  readonly action: ActionDefinition;
+}
+
+export interface UpdateSyncTriggerPayloadStorageEffect {
+  readonly transactionId: string;
+  readonly rawPayload: unknown;
+}
+
+export interface LinkSyncActionToCurrentDesireStorageEffect {
+  readonly transactionId: string;
+  readonly actionIndex: number;
+  readonly entityId: string;
+  readonly internalId: string;
+  readonly targetSystemId: string;
+}
+
+export interface ResetSyncDeliveryErrorStorageEffect {
+  readonly transactionId: string;
+  readonly deliveryStatus: 'PENDING' | 'SUCCESS';
+}
+
 export interface LoadSyncDesiredProjectionStorageInput {
   readonly entityId: string;
   readonly internalId: string;
@@ -368,6 +485,57 @@ export interface SyncStorageBootstrapCapabilities {
 }
 
 export interface SyncStorageIdentityDesiredStateCapabilities {
+  findReconciliationIdentity(
+    input: FindSyncReconciliationIdentityStorageInput,
+  ): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncCanonicalIdentityStorageSnapshot>
+  >;
+  resolveCanonicalIdentity(
+    input: ResolveCanonicalIdentityInput,
+  ): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncCanonicalIdentityStorageSnapshot>
+  >;
+  loadMappedTarget(
+    input: LoadSyncMappedTargetStorageInput,
+  ): SyncStorageMaybePromise<
+    SyncStorageSnapshot<SyncMappedTargetStorageSnapshot>
+  >;
+  replaceMapping(
+    input: ReplaceMappingInput,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  archiveMapping(
+    input: ArchiveMappingInput,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  archiveMappingByExternalId(
+    input: ArchiveMappingByExternalIdInput,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  recordDeliveredProjection(
+    input: RecordDeliveredProjectionInput,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  updateDesiredProjection(
+    input: UpdateDesiredProjectionInput,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  upsertDesiredProjection(input: {
+    readonly entityId: string;
+    readonly desired: ReconciliationDesiredProjection;
+  }): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  recordDesireObservation(
+    observation: DesireObservation,
+  ): SyncStorageMaybePromise<DesireObservationResult>;
+  finalizeDesiredAbsence(
+    effect: FinalizeSyncDesiredAbsenceStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageSnapshot<{
+    readonly hasActiveMappings: boolean;
+  }>>;
+  markDesiredProjectionsAbsent(
+    effect: MarkSyncDesiredProjectionsAbsentStorageEffect,
+  ): SyncStorageMaybePromise<readonly SyncDesiredAbsenceStorageSnapshot[]>;
+  upsertReconciliationMapping(
+    effect: UpsertSyncReconciliationMappingStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  archiveSupersededMappings(
+    effect: ArchiveSyncSupersededMappingsStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
   load(
     input: LoadSyncDesiredProjectionStorageInput,
   ): SyncStorageMaybePromise<
@@ -386,6 +554,24 @@ export interface SyncStorageTarMaterializationCapabilities {
   >;
   complete(
     effect: CompleteSyncTarMaterializationStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  materializeTrigger(
+    effect: MaterializeSyncTriggerStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  updateTriggerPayload(
+    effect: UpdateSyncTriggerPayloadStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  materializeAction(
+    effect: MaterializeSyncActionStorageEffect,
+  ): SyncStorageMaybePromise<string>;
+  linkActionToDesire(
+    identity: DesireActionIdentity,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  linkActionToCurrentDesire(
+    effect: LinkSyncActionToCurrentDesireStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  resetDeliveryError(
+    effect: ResetSyncDeliveryErrorStorageEffect,
   ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
 }
 
