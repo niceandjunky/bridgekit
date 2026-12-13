@@ -7,7 +7,7 @@ import type {
 } from './engine-retention.js';
 import {
   classifyEngineSyncHistory,
-} from './engine-sync-lifecycle.js';
+} from './engine-sync-history-transition.js';
 
 type RetentionCandidateRow =
   & { readonly id: string }

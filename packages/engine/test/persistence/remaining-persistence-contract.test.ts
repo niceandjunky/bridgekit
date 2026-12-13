@@ -6,6 +6,8 @@ import {
   classifyEngineSyncSnapshotHistory,
   classifyEngineTarSyncHistory,
   classifyEngineSyncHistory,
+} from '../../src/persistence/engine-sync-history-transition.js';
+import {
   createAsyncEngineSyncLifecyclePersistenceEffects,
   createAsyncEngineSyncLifecycle,
   getAsyncEngineSyncLifecycle,

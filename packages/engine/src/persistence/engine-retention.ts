@@ -7,11 +7,11 @@ import type {
 } from './app-persistence-contract.js';
 import type {
   EngineSyncHistorySemantics,
-} from './engine-sync-lifecycle.js';
+} from './engine-sync-history-transition.js';
 import {
   classifyEngineSyncRunHistory,
   classifyEngineSyncSnapshotHistory,
-} from './engine-sync-lifecycle.js';
+} from './engine-sync-history-transition.js';
 
 export interface EngineRetentionPolicy {
   readonly tarRetentionDays: number;

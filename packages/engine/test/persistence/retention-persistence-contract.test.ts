@@ -9,7 +9,7 @@ import {
 import {
   classifyEngineSyncHistory,
   classifyEngineTarSyncHistory,
-} from '../../src/persistence/engine-sync-lifecycle.js';
+} from '../../src/persistence/engine-sync-history-transition.js';
 import {
   classifyEngineSyncRunRetentionCandidate,
   classifyEngineSyncSnapshotRetentionCandidate,

@@ -400,12 +400,64 @@ describe('Engine remaining persistence ownership', () => {
     expect(retentionSource).toContain('classifyEngineSyncRunHistory(');
   });
 
+  it('keeps Sync lifecycle transitions independent of the composition barrel',
+    () => {
+      const lifecyclePath = path.join(
+        packageRoot,
+        'src/persistence/engine-sync-lifecycle.ts',
+      );
+      const lifecycleSource = readFileSync(lifecyclePath, 'utf8');
+      const lifecycle = ts.createSourceFile(
+        lifecyclePath,
+        lifecycleSource,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TS,
+      );
+      expect(
+        lifecycle.statements.every(ts.isExportDeclaration),
+        'engine-sync-lifecycle.ts must remain a composition barrel',
+      ).toBe(true);
+      expect(lifecycleSource).toContain(
+        "export * from './engine-sync-lifecycle-transitions.js';",
+      );
+      expect(lifecycle.statements).toHaveLength(1);
+
+      const transitionModules = [
+        'engine-sync-bootstrap-activation-transition.ts',
+        'engine-sync-bootstrap-review-transition.ts',
+        'engine-sync-history-transition.ts',
+        'engine-sync-lifecycle-transitions.ts',
+        'engine-sync-occurrence-transition.ts',
+        'engine-sync-polling-transition.ts',
+        'engine-sync-reconciliation-transition.ts',
+        'engine-sync-schedule-transition.ts',
+      ];
+      for (const transitionModule of transitionModules) {
+        const transitionSource = readFileSync(path.join(
+          packageRoot,
+          'src/persistence',
+          transitionModule,
+        ), 'utf8');
+        expect(
+          transitionSource,
+          `${transitionModule} must survive deletion of the lifecycle barrel`,
+        ).not.toContain("from './engine-sync-lifecycle.js'");
+      }
+    });
+
   it('keeps lifecycle policy in deep modules and storage in adapters', () => {
     const deepModules = [
       'src/persistence/engine-identity-state.ts',
       'src/persistence/engine-sync-lifecycle.ts',
       'src/persistence/engine-sync-lifecycle-transitions.ts',
+      'src/persistence/engine-sync-history-transition.ts',
+      'src/persistence/engine-sync-bootstrap-review-transition.ts',
+      'src/persistence/engine-sync-bootstrap-activation-transition.ts',
       'src/persistence/engine-sync-occurrence-transition.ts',
+      'src/persistence/engine-sync-polling-transition.ts',
+      'src/persistence/engine-sync-reconciliation-transition.ts',
+      'src/persistence/engine-sync-schedule-transition.ts',
       'src/persistence/engine-retention.ts',
     ].map((relativePath) => path.join(packageRoot, relativePath));
     for (const deepModule of deepModules) {

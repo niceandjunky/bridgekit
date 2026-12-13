@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   ManualSyncRunRequest,
+  SyncPersistenceBootstrapInspection,
   RequestManualSyncRunInput,
 } from '../contracts/sync-persistence.js';
 
@@ -330,3 +331,27 @@ function acceptedManualRun(
   };
 }
 
+
+export function resolveEngineSyncBootstrapScheduleRestoration(input: {
+  readonly storedBootstrapIntent: boolean | null;
+  readonly scheduleWasEnabledBeforeBootstrap: boolean | undefined;
+  readonly currentEnabled: boolean;
+}): boolean {
+  return input.storedBootstrapIntent ??
+    input.scheduleWasEnabledBeforeBootstrap ??
+    input.currentEnabled;
+}
+
+export function engineSyncBootstrapRequired(input: {
+  readonly policy: 'none' | 'required-once' | undefined;
+  readonly latestStatus: SyncPersistenceBootstrapInspection['phase'] | undefined;
+  readonly hasActiveRun: boolean;
+  readonly hasSuccessfulRun: boolean;
+}): boolean {
+  if (input.latestStatus === 'AWAITING_START') {
+    return input.policy === 'required-once';
+  }
+  if (input.hasActiveRun) return true;
+  if (input.policy !== 'required-once') return false;
+  return !input.hasSuccessfulRun;
+}
