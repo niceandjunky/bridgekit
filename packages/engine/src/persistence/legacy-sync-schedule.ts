@@ -7,9 +7,6 @@ import type {
 import {
   syncScheduleDefinitionSchema,
   type SyncRunClaim,
-  type SyncClaimProcessResult,
-  type SyncScheduleAdvancementOptions,
-  type SyncScheduleAdvancementOutcome,
   type SyncScheduleDefinition,
   type SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
@@ -22,12 +19,8 @@ import {
   SyncPersistenceCommandError,
   updateSyncScheduleRecurrenceInputSchema,
 } from '../contracts/sync-persistence.js';
-import { errorCategory } from '../error-category.js';
 import {
-  advanceSyncSchedule,
   claimSyncSchedule,
-  resumeSyncScheduleClaim,
-  type SyncScheduleAdvancementAdapter,
   type SyncScheduleClaimAdapter,
 } from '../sync/schedule-advancement.js';
 import {
@@ -124,22 +117,6 @@ export class LegacySyncSchedulePersistence {
       );
     }
     return schedule;
-  }
-
-  public async advance(
-    definition: SyncScheduleDefinition,
-    options: SyncScheduleAdvancementOptions,
-    register: (
-      input: SyncScheduleDefinition,
-      now: Date,
-    ) => SyncScheduleRegistration = (input, now) =>
-      this.register(input, now),
-  ): Promise<SyncScheduleAdvancementOutcome> {
-    return await advanceSyncSchedule(
-      this.createAdvancementAdapter(register),
-      definition,
-      options,
-    );
   }
 
   public claimDue(
@@ -318,167 +295,6 @@ export class LegacySyncSchedulePersistence {
     })();
   }
 
-  private createAdvancementAdapter(
-    register: (
-      input: SyncScheduleDefinition,
-      now: Date,
-    ) => SyncScheduleRegistration,
-  ):
-    SyncScheduleAdvancementAdapter {
-    return {
-      register,
-      loadSchedule: (processName) =>
-        this.loadScheduleOrThrow(processName),
-      isBootstrapRequired: (processName) =>
-        this.requiresBootstrap(processName),
-      loadActiveRun: (runId, processName) => {
-        const run = this.loadRun(runId);
-        if (run === undefined) {
-          throw new Error(
-            `Schedule ${processName} references missing run ${runId}`,
-          );
-        }
-        return {
-          id: run.syncRunId,
-          phase: run.phase as SyncRunClaim['phase'],
-          scheduledOccurrenceAt: run.scheduledOccurrenceAt,
-          triggerId: run.triggerId,
-        };
-      },
-      resumeActiveRun: (
-        runId,
-        owner,
-        now,
-        leaseExpiresAt,
-        processName,
-      ) => this.database.transaction(() =>
-        this.resumeActiveRun(
-          runId,
-          owner,
-          now,
-          leaseExpiresAt,
-          processName,
-        )
-      )(),
-      claimDue: (processName, owner, now, leaseDurationMs) =>
-        this.claimDue(processName, {
-          owner,
-          now,
-          leaseDurationMs,
-        }),
-      advanceToPolling: (runId, owner, now) =>
-        this.advancePhase(runId, owner, 'POLLING', undefined, undefined, now),
-      renewLease: (runId, owner, now, leaseDurationMs) => {
-        this.renewLease(runId, owner, now, leaseDurationMs);
-      },
-      completeClaim: (runId, owner, processing, now) => {
-        this.completeClaim(runId, owner, processing, now);
-      },
-      releaseForRetry: (
-        runId,
-        owner,
-        error,
-        now,
-      ) => this.releaseForRetry(runId, owner, error, now),
-    };
-  }
-
-  private renewLease(
-    runId: string,
-    owner: string,
-    now = new Date(),
-    leaseDurationMs = 5 * 60_000,
-  ): SyncRunClaim {
-    if (owner.trim().length === 0) {
-      throw new Error('Schedule lease owner is required');
-    }
-    if (!Number.isFinite(leaseDurationMs) || leaseDurationMs <= 0) {
-      throw new Error('Schedule lease duration must be positive');
-    }
-    const leaseExpiresAt =
-      new Date(now.getTime() + leaseDurationMs).toISOString();
-    return this.database.sync.renewSyncRunLease({
-      syncRunId: runId,
-      leaseOwner: owner,
-      leaseExpiresAt,
-      now,
-    });
-  }
-
-  private advancePhase(
-    runId: string,
-    owner: string,
-    phase: 'POLLING' | 'RECONCILING' | 'ACTIONS_READY',
-    pollingRunId?: string,
-    reconciliationRunId?: string,
-    now?: Date,
-  ): SyncRunClaim {
-    this.database.sync.advanceSyncProcess({
-      syncRunId: runId,
-      leaseOwner: owner,
-      ...(now === undefined ? {} : { leaseFenceAt: now.toISOString() }),
-      phase,
-      ...(pollingRunId === undefined ? {} : { pollingRunId }),
-      ...(reconciliationRunId === undefined
-        ? {}
-        : { reconciliationRunId }),
-    });
-    return this.toClaim(this.loadRunOrThrow(runId));
-  }
-
-  private completeClaim(
-    runId: string,
-    owner: string,
-    processing: SyncClaimProcessResult,
-    now?: Date,
-  ): SyncRunClaim {
-    this.database.sync.completeSyncClaim({
-      syncRunId: runId,
-      leaseOwner: owner,
-      ...(now === undefined ? {} : { leaseFenceAt: now.toISOString() }),
-      pollingRunId: processing.pollingRunId,
-      reconciliationRunId: randomUUID(),
-      sourceSystemId: processing.reconciliation.sourceSystemId,
-      targetSystemId: processing.reconciliation.targetSystemId,
-      entityId: processing.reconciliation.entityId,
-      result: {
-        matchedCount: processing.reconciliation.matchedCount,
-        unmappedCount: processing.reconciliation.unmappedCount,
-        pendingManualReviewCount:
-          processing.reconciliation.pendingManualReviewCount,
-        status: processing.reconciliation.status,
-        policySatisfied: processing.reconciliation.policySatisfied,
-      },
-    });
-    return this.toClaim(this.loadRunOrThrow(runId));
-  }
-
-  private releaseForRetry(
-    runId: string,
-    owner: string,
-    error: unknown,
-    now?: Date,
-  ): boolean {
-    const message = errorCategory(error);
-    try {
-      this.database.sync.retrySyncRun({
-        syncRunId: runId,
-        leaseOwner: owner,
-        ...(now === undefined ? {} : { now }),
-        errorMessage: message,
-      });
-      return true;
-    } catch (retryError) {
-      if (
-        retryError instanceof SyncPersistenceCommandError &&
-        retryError.code === 'LEASE_LOST'
-      ) {
-        return false;
-      }
-      throw retryError;
-    }
-  }
-
   private assertTimeZone(timeZone: string): void {
     try {
       new Intl.DateTimeFormat('en-US', { timeZone }).format(new Date());
@@ -573,27 +389,6 @@ export class LegacySyncSchedulePersistence {
       throw new Error('Synchronous occurrence storage returned a Promise');
     }
     return loaded.kind === 'FOUND' ? loaded.value : undefined;
-  }
-
-  private resumeActiveRun(
-    runId: string,
-    owner: string,
-    now: Date,
-    leaseExpiresAt: string,
-    processName: string,
-  ): SyncRunClaim | undefined {
-    const resumed = resumeSyncScheduleClaim(
-      this.createClaimAdapter(),
-      runId,
-      owner,
-      now,
-      leaseExpiresAt,
-      processName,
-    );
-    if (resumed instanceof Promise) {
-      throw new Error('Synchronous schedule advancement returned a Promise');
-    }
-    return resumed;
   }
 
   private createClaimAdapter(): SyncScheduleClaimAdapter {
