@@ -70,17 +70,91 @@ describe.each(databaseCases)(
           expect(publicEngine).not.toHaveProperty(
             'getSelectedSyncStorageCapabilities',
           );
-
-          await persistence.transaction(async (transaction) => {
-            const transactionStorage =
-              getSelectedSyncStorageCapabilities(transaction);
-            expect(transactionStorage).toHaveProperty('schedule');
-            expect(getSelectedSyncStorageCapabilities(transaction)).toBe(
-              transactionStorage,
-            );
-          });
+          await expect(Promise.resolve(selected.schedule.load({
+            processName: 'missing-schedule',
+          }))).resolves.toEqual({ kind: 'MISSING' });
+          await expect(Promise.resolve(selected.syncOccurrence.load({
+            syncRunId: 'missing-run',
+          }))).resolves.toEqual({ kind: 'MISSING' });
+          await expect(Promise.resolve(
+            selected.pollingReconciliation.load({
+              pollingRunId: 'missing-polling-run',
+            }),
+          )).resolves.toEqual({ kind: 'MISSING' });
+          await expect(Promise.resolve(selected.bootstrap.load({
+            bootstrapRunId: 'missing-bootstrap-run',
+          }))).resolves.toEqual({ kind: 'MISSING' });
+          await expect(Promise.resolve(
+            selected.syncTarMaterialization.load({
+              transactionId: 'missing-trigger',
+            }),
+          )).resolves.toEqual({ kind: 'MISSING' });
         } finally {
           await closePersistenceForCase(persistence, testCase);
+        }
+      });
+
+    it('exposes normalized Schedule effects and revision conflicts',
+      async () => {
+        const persistence = await openTestAppPersistence(testCase);
+        const processName = `storage-schedule-${randomUUID()}`;
+        const definition = {
+          processName,
+          sourceSystem: 'storage-source',
+          eventType: 'storage.sync',
+          bootstrapPolicy: 'none' as const,
+          recurrence: { type: 'hourly' as const, minute: 10 },
+          timeZone: 'UTC',
+        };
+        try {
+          await new AsyncSyncScheduleService(persistence).register(
+            definition,
+            new Date('2030-01-01T00:00:00.000Z'),
+          );
+          const storage = getSelectedSyncStorageCapabilities(persistence);
+          const initial = await storage.schedule.load({ processName });
+          if (initial.kind !== 'FOUND') {
+            throw new Error('Expected registered Sync Schedule storage');
+          }
+
+          const effect = {
+            processName,
+            recurrence: { type: 'hourly', minute: 20 } as const,
+            timeZone: 'Europe/Berlin',
+            nextDueAt: '2030-01-01T01:20:00.000Z',
+            expectedRevision: initial.value.revision,
+          };
+          await expect(Promise.resolve(
+            storage.schedule.updateRecurrence(effect),
+          )).resolves.toEqual({
+            kind: 'APPLIED',
+            affectedRows: 1,
+          });
+          await expect(Promise.resolve(
+            storage.schedule.updateRecurrence(effect),
+          )).resolves.toEqual({
+            kind: 'CONFLICT',
+            affectedRows: 0,
+          });
+          await expect(Promise.resolve(storage.schedule.load({
+            processName,
+          }))).resolves.toMatchObject({
+            kind: 'FOUND',
+            value: {
+              recurrence: { type: 'hourly', minute: 20 },
+              timeZone: 'Europe/Berlin',
+              revision: initial.value.revision + 1,
+            },
+          });
+        } finally {
+          try {
+            await persistence.execute(
+              'DELETE FROM sync_schedules WHERE process_name = ?',
+              [processName],
+            );
+          } finally {
+            await closePersistenceForCase(persistence, testCase);
+          }
         }
       });
 
@@ -130,21 +204,29 @@ describe.each(databaseCases)(
           );
           const storageSchedule =
             await getSelectedSyncStorageCapabilities(persistence)
-              .schedule.inspect({
+              .schedule.load({
                 processName,
-                now: new Date('2026-02-03T04:05:06.000Z'),
               });
-          expect(storageSchedule).toMatchObject({
-            processName,
-            enabled: false,
-            recurrence: {
-              type: 'hourly',
-              minute: 0,
+          expect(storageSchedule).toEqual({
+            kind: 'FOUND',
+            value: {
+              processName,
+              enabled: false,
+              recurrence: {
+                type: 'hourly',
+                minute: 0,
+              },
+              timeZone: 'UTC',
+              nextDueAt: expect.any(String),
+              activeRunId: null,
+              revision: expect.any(Number),
             },
-            timeZone: 'UTC',
           });
-          expect(typeof storageSchedule.enabled).toBe('boolean');
-          expect(typeof storageSchedule.nextDueAt).toBe('string');
+          if (storageSchedule.kind !== 'FOUND') {
+            throw new Error('Expected selected Sync Schedule storage');
+          }
+          expect(typeof storageSchedule.value.enabled).toBe('boolean');
+          expect(typeof storageSchedule.value.nextDueAt).toBe('string');
           const waiting = await lifecycle.inspectBootstrap({
             processName,
           });

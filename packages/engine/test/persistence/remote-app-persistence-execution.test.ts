@@ -176,7 +176,7 @@ describe('Remote APP persistence statement adaptation', () => {
         execute: async () => {
           throw { code };
         },
-      })).resolves.toEqual({ kind: 'CONFLICT' });
+      })).resolves.toEqual({ kind: 'CONFLICT', affectedRows: 0 });
     },
   );
 
@@ -424,6 +424,80 @@ describe.each([
           expect(storage).toHaveProperty('syncTarMaterialization');
           expect(persistence.sync).not.toHaveProperty(
             'storageCapabilities',
+          );
+        } finally {
+          await persistence.close();
+        }
+      });
+
+    it('normalizes remote Sync snapshots and claims at the storage seam',
+      async () => {
+        const execute = vi.fn<
+          AsyncEntityPersistenceDatabase['execute']
+        >(async (sql) => {
+          const statement = String(sql);
+          if (statement.includes('FROM sync_schedules')) {
+            return {
+              rows: [{
+                process_name: 'process-1',
+                recurrence: '{"type":"hourly","minute":15}',
+                time_zone: 'UTC',
+                enabled: dialect === 'postgres' ? true : 1,
+                next_due_at: dialect === 'postgres'
+                  ? new Date('2030-01-01T02:00:00.000Z')
+                  : '2030-01-01 02:00:00.000000',
+                active_run_id: null,
+                revision: dialect === 'postgres' ? 7 : '7',
+              }],
+              affectedRows: 1,
+            };
+          }
+          return { rows: [], affectedRows: 1 };
+        });
+        const session: AsyncAppPersistenceSession = {
+          dialect,
+          execute,
+          transaction: (operation) => operation({ execute }),
+          health: async () => ({ dialect, healthy: true }),
+          close: async () => undefined,
+        };
+        const persistence = new RemoteAppPersistence(
+          session,
+          undefined,
+          {},
+          selectRemoteAppPersistenceExecution(dialect),
+        );
+
+        try {
+          const storage = getSelectedSyncStorageCapabilities(persistence);
+          await expect(storage.schedule.load({
+            processName: 'process-1',
+          })).resolves.toEqual({
+            kind: 'FOUND',
+            value: {
+              processName: 'process-1',
+              recurrence: { type: 'hourly', minute: 15 },
+              timeZone: 'UTC',
+              enabled: true,
+              nextDueAt: '2030-01-01T02:00:00.000Z',
+              activeRunId: null,
+              revision: 7,
+            },
+          });
+          await expect(storage.syncOccurrence.claimPhase({
+            syncRunId: 'run-1',
+            leaseOwner: 'worker-1',
+            leaseFenceAt: null,
+            phase: 'POLLING',
+          })).resolves.toEqual({
+            kind: 'CLAIMED',
+            affectedRows: 1,
+          });
+          const claimSql = String(execute.mock.calls.find(([sql]) =>
+            String(sql).includes('UPDATE sync_runs')
+          )?.[0]);
+          expect(claimSql.includes('::timestamptz')).toBe(
+            dialect === 'postgres',
           );
         } finally {
           await persistence.close();

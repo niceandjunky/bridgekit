@@ -208,6 +208,14 @@ import {
 } from './engine-sync-polling-transition.js';
 import {
   registerSelectedSyncStorageCapabilities,
+  normalizeSyncStorageBoolean,
+  normalizeSyncStorageNumber,
+  normalizeSyncStorageTimestamp,
+  parseSyncStorageJsonObject,
+  runSyncStorageOperation,
+  syncStorageMutationOutcome,
+  syncStorageSnapshot,
+  type SyncStorageCapabilities,
 } from './sync-storage-capabilities.js';
 import {
   engineSyncReconciliationPollingEvidenceRevision,
@@ -3308,11 +3316,12 @@ implements AsyncAppPersistenceTransaction {
           this.persistence.engineRetentionPersistenceEffects(),
         ),
     });
-    registerSelectedSyncStorageCapabilities(
-      this,
-      'sqlite',
-      this.sync,
-    );
+    if (this.transactionDatabase === undefined) {
+      registerSelectedSyncStorageCapabilities(
+        this,
+        createSqliteSyncStorageCapabilities(this.persistence),
+      );
+    }
     this.engineTar = registerAsyncEngineTar(this, {
       transaction: (operation) => this.runEngineTarTransaction((storage) =>
         operation(storage)),
@@ -4003,6 +4012,354 @@ function claimSqliteWebhookDeduplication(
   throw new Error('SQLite persistence does not support atomic webhook acceptance');
 }
 
+function createSqliteSyncStorageCapabilities(
+  persistence: AppPersistence,
+): SyncStorageCapabilities {
+  if (!isDatabaseConnection(persistence)) {
+    throw new Error(
+      'SQLite Sync storage capabilities require a database connection',
+    );
+  }
+  const operation = {
+    dialect: 'sqlite' as const,
+  };
+  return {
+    schedule: {
+      load: ({ processName }) => runSyncStorageOperation({
+        ...operation,
+        capability: 'schedule',
+        name: 'load',
+        execute: () => {
+          const row = persistence.prepare(`
+            SELECT process_name, recurrence, time_zone, enabled, next_due_at,
+              active_run_id, revision
+            FROM sync_schedules
+            WHERE process_name = ?
+          `).get<{
+            process_name: string;
+            recurrence: string;
+            time_zone: string;
+            enabled: number;
+            next_due_at: string;
+            active_run_id: string | null;
+            revision: number;
+          }>(processName);
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            processName: row.process_name,
+            recurrence: parseSyncStorageJsonObject(
+              row.recurrence,
+              'Sync Schedule recurrence',
+            ),
+            timeZone: row.time_zone,
+            enabled: normalizeSyncStorageBoolean(row.enabled),
+            nextDueAt: requireSqliteSyncTimestamp(row.next_due_at),
+            activeRunId: row.active_run_id,
+            revision: normalizeSyncStorageNumber(row.revision),
+          });
+        },
+      }),
+      updateRecurrence: (effect) => runSyncStorageOperation({
+        ...operation,
+        capability: 'schedule',
+        name: 'updateRecurrence',
+        execute: () => syncStorageMutationOutcome({
+          dialect: 'sqlite',
+          operation: {
+            capability: 'schedule',
+            name: 'updateRecurrence',
+          },
+          affectedRows: persistence.prepare(`
+            UPDATE sync_schedules
+            SET recurrence = ?, time_zone = ?, next_due_at = ?,
+              revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+            WHERE process_name = ? AND revision = ?
+          `).run(
+            JSON.stringify(effect.recurrence),
+            effect.timeZone,
+            effect.nextDueAt,
+            effect.processName,
+            effect.expectedRevision,
+          ).changes,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+    },
+    syncOccurrence: {
+      load: ({ syncRunId }) => runSyncStorageOperation({
+        ...operation,
+        capability: 'syncOccurrence',
+        name: 'load',
+        execute: () => {
+          const row = persistence.prepare(`
+            SELECT id, phase, lease_owner, lease_expires_at, completed_at
+            FROM sync_runs
+            WHERE id = ?
+          `).get<{
+            id: string;
+            phase: string;
+            lease_owner: string | null;
+            lease_expires_at: string | null;
+            completed_at: string | null;
+          }>(syncRunId);
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            syncRunId: row.id,
+            phase: row.phase,
+            leaseOwner: row.lease_owner,
+            leaseExpiresAt: normalizeSyncStorageTimestamp(
+              row.lease_expires_at,
+            ),
+            completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+          });
+        },
+      }),
+      claimPhase: (effect) => runSyncStorageOperation({
+        ...operation,
+        capability: 'syncOccurrence',
+        name: 'claimPhase',
+        execute: () => syncStorageMutationOutcome({
+          dialect: 'sqlite',
+          operation: {
+            capability: 'syncOccurrence',
+            name: 'claimPhase',
+          },
+          affectedRows: persistence.prepare(`
+            UPDATE sync_runs
+            SET phase = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND lease_owner = ? AND completed_at IS NULL
+              AND (? IS NULL OR lease_expires_at > ?)
+          `).run(
+            effect.phase,
+            effect.syncRunId,
+            effect.leaseOwner,
+            effect.leaseFenceAt,
+            effect.leaseFenceAt,
+          ).changes,
+          expectedRows: 1,
+          success: 'CLAIMED',
+          zero: 'CONFLICT',
+        }),
+      }),
+    },
+    pollingReconciliation: {
+      load: ({ pollingRunId }) => runSyncStorageOperation({
+        ...operation,
+        capability: 'pollingReconciliation',
+        name: 'load',
+        execute: () => {
+          const row = persistence.prepare(`
+            SELECT id, status, completed_at, record_count, error_message
+            FROM polling_runs
+            WHERE id = ?
+          `).get<{
+            id: string;
+            status: string;
+            completed_at: string | null;
+            record_count: number;
+            error_message: string | null;
+          }>(pollingRunId);
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            pollingRunId: row.id,
+            status: row.status,
+            recordCount: normalizeSyncStorageNumber(row.record_count),
+            completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+            errorMessage: row.error_message,
+          });
+        },
+      }),
+      fail: (effect) => runSyncStorageOperation({
+        ...operation,
+        capability: 'pollingReconciliation',
+        name: 'fail',
+        execute: () => syncStorageMutationOutcome({
+          dialect: 'sqlite',
+          operation: {
+            capability: 'pollingReconciliation',
+            name: 'fail',
+          },
+          affectedRows: persistence.prepare(`
+            UPDATE polling_runs
+            SET status = 'FAILED', error_message = ?,
+              completed_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `).run(effect.errorMessage, effect.pollingRunId).changes,
+          expectedRows: 1,
+        }),
+      }),
+    },
+    bootstrap: {
+      load: ({ bootstrapRunId }) => runSyncStorageOperation({
+        ...operation,
+        capability: 'bootstrap',
+        name: 'load',
+        execute: () => {
+          const row = persistence.prepare(`
+            SELECT id, process_name, status, started_at, completed_at,
+              error_message
+            FROM sync_bootstrap_runs
+            WHERE id = ?
+          `).get<{
+            id: string;
+            process_name: string;
+            status: string;
+            started_at: string;
+            completed_at: string | null;
+            error_message: string | null;
+          }>(bootstrapRunId);
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            bootstrapRunId: row.id,
+            processName: row.process_name,
+            status: row.status,
+            startedAt: requireSqliteSyncTimestamp(row.started_at),
+            completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+            errorMessage: row.error_message,
+          });
+        },
+      }),
+      fail: (effect) => runSyncStorageOperation({
+        ...operation,
+        capability: 'bootstrap',
+        name: 'fail',
+        execute: () => syncStorageMutationOutcome({
+          dialect: 'sqlite',
+          operation: {
+            capability: 'bootstrap',
+            name: 'fail',
+          },
+          affectedRows: persistence.prepare(`
+            UPDATE sync_bootstrap_runs
+            SET status = 'FAILED', error_message = ?,
+              completed_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status IN (
+              'BOOTSTRAPPING', 'AWAITING_REVIEW', 'AWAITING_ACTIVATION'
+            )
+          `).run(effect.errorMessage, effect.bootstrapRunId).changes,
+          expectedRows: 1,
+          zero: 'CONFLICT',
+        }),
+      }),
+    },
+    identityDesiredState: {
+      load: (input) => runSyncStorageOperation({
+        ...operation,
+        capability: 'identityDesiredState',
+        name: 'load',
+        execute: () => {
+          const row = persistence.prepare(`
+            SELECT entity_id, internal_id, target_system_id,
+              delivered_projection, delivered_at
+            FROM desired_projections
+            WHERE entity_id = ? AND internal_id = ?
+              AND source_system_id = ? AND source_external_id = ?
+              AND target_system_id = ?
+          `).get<{
+            entity_id: string;
+            internal_id: string;
+            target_system_id: string;
+            delivered_projection: string | null;
+            delivered_at: string | null;
+          }>(
+            input.entityId,
+            input.internalId,
+            input.sourceSystemId,
+            input.sourceExternalId,
+            input.targetSystemId,
+          );
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            entityId: row.entity_id,
+            internalId: row.internal_id,
+            targetSystemId: row.target_system_id,
+            deliveredProjection: row.delivered_projection === null
+              ? null
+              : parseSyncStorageJsonObject(
+                  row.delivered_projection,
+                  'Desired Projection delivered projection',
+                ),
+            deliveredAt: normalizeSyncStorageTimestamp(row.delivered_at),
+          });
+        },
+      }),
+      clearDeliveredProjection: (effect) => runSyncStorageOperation({
+        ...operation,
+        capability: 'identityDesiredState',
+        name: 'clearDeliveredProjection',
+        execute: () => syncStorageMutationOutcome({
+          dialect: 'sqlite',
+          operation: {
+            capability: 'identityDesiredState',
+            name: 'clearDeliveredProjection',
+          },
+          affectedRows: persistence.prepare(`
+            UPDATE desired_projections
+            SET delivered_projection = NULL, delivered_at = CURRENT_TIMESTAMP,
+              updated_at = CURRENT_TIMESTAMP
+            WHERE entity_id = ? AND internal_id = ?
+              AND source_system_id = ? AND source_external_id = ?
+              AND target_system_id = ? AND source_present = 0
+          `).run(
+            effect.entityId,
+            effect.internalId,
+            effect.sourceSystemId,
+            effect.sourceExternalId,
+            effect.targetSystemId,
+          ).changes,
+          expectedRows: 1,
+        }),
+      }),
+    },
+    syncTarMaterialization: {
+      load: ({ transactionId }) => runSyncStorageOperation({
+        ...operation,
+        capability: 'syncTarMaterialization',
+        name: 'load',
+        execute: () => {
+          const row = persistence.prepare(`
+            SELECT id, status, raw_payload
+            FROM triggers
+            WHERE id = ?
+          `).get<{
+            id: string;
+            status: string;
+            raw_payload: string;
+          }>(transactionId);
+          return syncStorageSnapshot(row === undefined ? undefined : {
+            transactionId: row.id,
+            status: row.status,
+            rawPayload: parseSyncStorageJsonObject(
+              row.raw_payload,
+              'Sync TAR raw payload',
+            ),
+          });
+        },
+      }),
+      complete: ({ transactionId }) => runSyncStorageOperation({
+        ...operation,
+        capability: 'syncTarMaterialization',
+        name: 'complete',
+        execute: () => syncStorageMutationOutcome({
+          dialect: 'sqlite',
+          operation: {
+            capability: 'syncTarMaterialization',
+            name: 'complete',
+          },
+          affectedRows: persistence.prepare(`
+            UPDATE triggers
+            SET status = 'processed'
+            WHERE id = ?
+          `).run(transactionId).changes,
+          expectedRows: 1,
+        }),
+      }),
+    },
+  };
+}
+
+function requireSqliteSyncTimestamp(value: unknown): string {
+  const timestamp = normalizeSyncStorageTimestamp(value);
+  if (timestamp === null) throw new Error('Expected a timestamp');
+  return timestamp;
+}
+
 function asAsyncPersistenceModule<Module extends object>(
   module: Module,
 ): AsyncPersistenceModule<Module> {
@@ -4204,8 +4561,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     );
     registerSelectedSyncStorageCapabilities(
       this,
-      'sqlite',
-      this.sync,
+      createSqliteSyncStorageCapabilities(this),
     );
     registerSyncEngineSyncLifecycle(this, {
       effects: createSyncEngineSyncLifecyclePersistenceEffects(this.sync),

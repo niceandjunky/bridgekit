@@ -44,6 +44,7 @@ import {
 } from './engine-retention.js';
 import {
   createRemoteAppPersistenceIdentityEffects,
+  createRemoteSyncStorageCapabilities,
   createRemoteSyncPersistenceDatabase,
   selectRemoteAppPersistenceExecution,
 } from './remote-app-persistence-execution.js';
@@ -322,8 +323,10 @@ implements AsyncAppPersistence {
     );
     registerSelectedSyncStorageCapabilities(
       this,
-      this.dialect,
-      this.sync,
+      createRemoteSyncStorageCapabilities(
+        this.execution,
+        this.executionHost,
+      ),
     );
   }
 
@@ -469,8 +472,10 @@ implements AsyncAppPersistenceTransaction {
     );
     registerSelectedSyncStorageCapabilities(
       this,
-      this.dialect,
-      this.sync,
+      createRemoteSyncStorageCapabilities(
+        this.execution,
+        this.executionHost,
+      ),
     );
   }
 
