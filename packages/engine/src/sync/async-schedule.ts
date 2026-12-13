@@ -8,9 +8,6 @@ import type {
   AsyncAppPersistenceTransaction,
 } from '../persistence/app-persistence-contract.js';
 import {
-  SyncPersistenceCommandError,
-} from '../contracts/sync-persistence.js';
-import {
   syncScheduleDefinitionSchema,
   type SyncClaimProcessResult,
   type SyncRecurrence,
@@ -24,6 +21,10 @@ import { errorCategory } from '../error-category.js';
 import {
   ensureAsyncOccurrenceTrigger,
 } from './occurrence-trigger.js';
+import {
+  advanceSyncSchedule,
+  type SyncScheduleAdvancementAdapter,
+} from './schedule-advancement.js';
 import { nextOccurrence, latestOccurrenceAtOrBefore } from './schedule.js';
 import { normalizeRemoteTimestamp } from '../persistence/remote-values.js';
 import {
@@ -189,187 +190,68 @@ export class AsyncSyncScheduleService {
     definition: SyncScheduleDefinition,
     options: SyncScheduleAdvancementOptions,
   ): Promise<SyncScheduleAdvancementOutcome> {
-    const clock = options.clock ?? (() => options.now ?? new Date());
-    const now = clock();
-    if (options.owner.trim().length === 0) {
-      throw new Error('Schedule lease owner is required');
-    }
-    const leaseDurationMs = options.leaseDurationMs ?? 5 * 60_000;
-    if (!Number.isFinite(leaseDurationMs) || leaseDurationMs <= 0) {
-      throw new Error('Schedule lease duration must be positive');
-    }
-    await this.register(definition, now);
-    const schedule = await this.loadScheduleOrThrow(
-      this.database,
-      definition.processName,
+    return await advanceSyncSchedule(
+      this.createAdvancementAdapter(),
+      definition,
+      options,
     );
-    let claim: SyncRunClaim | undefined;
-    if (await this.requiresBootstrap(definition.processName)) {
-      return {
-        status: 'BOOTSTRAP_GATED',
-        processName: definition.processName,
-      };
-    }
-    if (schedule.activeRunId !== undefined) {
-      const activeRun = await this.loadRunOrThrow(
-        this.database,
-        schedule.activeRunId,
-      );
-      if (activeRun.phase === 'ACTIONS_READY') {
+  }
+
+  private createAdvancementAdapter(): SyncScheduleAdvancementAdapter {
+    return {
+      register: (definition, now) => this.register(definition, now),
+      loadSchedule: (processName) =>
+        this.loadScheduleOrThrow(this.database, processName),
+      isBootstrapRequired: (processName) =>
+        this.requiresBootstrap(processName),
+      loadActiveRun: async (runId, processName) => {
+        const run = await this.loadRun(this.database, runId);
+        if (run === undefined) {
+          throw new Error(
+            `Schedule ${processName} references missing run ${runId}`,
+          );
+        }
         return {
-          status: 'DOWNSTREAM_ACTIVE',
-          processName: schedule.processName,
-          runId: activeRun.id,
-          scheduledOccurrenceAt: activeRun.scheduled_occurrence_at,
-          triggerId: activeRun.trigger_id,
+          id: run.id,
+          phase: run.phase,
+          scheduledOccurrenceAt: normalizeRemoteTimestamp(
+            run.scheduled_occurrence_at,
+          ),
+          triggerId: run.trigger_id,
         };
-      }
-      claim = await this.database.transaction((transaction) =>
+      },
+      resumeActiveRun: (
+        runId,
+        owner,
+        now,
+        leaseExpiresAt,
+        processName,
+      ) => this.database.transaction((transaction) =>
         this.resumeActiveRun(
           transaction,
-          activeRun.id,
-          options.owner,
+          runId,
+          owner,
           now,
-          new Date(now.getTime() + leaseDurationMs).toISOString(),
-          schedule.processName,
-        ));
-    } else {
-      claim = await this.claimDue(definition.processName, {
-        owner: options.owner,
-        now,
-        leaseDurationMs,
-      });
-    }
-    if (claim === undefined) {
-      return {
-        status: 'IDLE',
-        processName: definition.processName,
-      };
-    }
-
-    let pollingClaim: SyncRunClaim;
-    try {
-      pollingClaim = await this.advancePhase(
-        claim.id,
-        options.owner,
-        'POLLING',
-        clock(),
-      );
-    } catch (error) {
-      if (this.isLeaseLost(error)) {
-        return {
-          status: 'LEASE_LOST',
-          processName: definition.processName,
-          runId: claim.id,
-        };
-      }
-      throw error;
-    }
-
-    const controller = new AbortController();
-    const heartbeat = setInterval(() => {
-      void this.renewLease(
-        pollingClaim.id,
-        options.owner,
-        clock(),
-        leaseDurationMs,
-      ).catch((error: unknown) => {
-        controller.abort(error);
-      });
-    }, Math.max(1, Math.floor(leaseDurationMs / 3)));
-    heartbeat.unref();
-
-    let callbackFailed = false;
-    try {
-      let processing: SyncClaimProcessResult | undefined;
-      try {
-        processing = await options.processClaim(
-          pollingClaim,
-          controller.signal,
-        );
-      } catch (error) {
-        callbackFailed = true;
-        throw error;
-      }
-      if (controller.signal.aborted) {
-        return {
-          status: 'LEASE_LOST',
-          processName: definition.processName,
-          runId: claim.id,
-        };
-      }
-      if (processing === undefined) {
-        callbackFailed = true;
-        throw new Error(
-          `Sync Run ${claim.id} did not publish processing evidence`,
-        );
-      }
-      try {
-        await this.completeClaim(
-          claim.id,
-          options.owner,
-          processing,
-          clock(),
-        );
-      } catch (error) {
-        if (this.isLeaseLost(error)) {
-          return {
-            status: 'LEASE_LOST',
-            processName: definition.processName,
-            runId: claim.id,
-          };
-        }
-        throw error;
-      }
-      return {
-        status: 'ACTIONS_READY',
-        processName: definition.processName,
-        runId: claim.id,
-        scheduledOccurrenceAt: claim.scheduledOccurrenceAt,
-        triggerId: claim.triggerId,
-        attempts: claim.attempts,
-      };
-    } catch (error) {
-      if (controller.signal.aborted) {
-        return {
-          status: 'LEASE_LOST',
-          processName: definition.processName,
-          runId: claim.id,
-        };
-      }
-      if (
-        !callbackFailed &&
-        !(error instanceof SyncPersistenceCommandError)
-      ) {
-        throw error;
-      }
-      const safeCategory = errorCategory(error);
-      const released = await this.releaseForRetry(
-        claim.id,
-        options.owner,
-        error,
-        clock(),
-      );
-      if (!released) {
-        return {
-          status: 'LEASE_LOST',
-          processName: definition.processName,
-          runId: claim.id,
-        };
-      }
-      return {
-        status: 'RETRY_RELEASED',
-        processName: definition.processName,
-        runId: claim.id,
-        scheduledOccurrenceAt: claim.scheduledOccurrenceAt,
-        triggerId: claim.triggerId,
-        attempts: claim.attempts,
-        errorCategory: safeCategory,
-      };
-    } finally {
-      clearInterval(heartbeat);
-    }
+          leaseExpiresAt,
+          processName,
+        )),
+      claimDue: (processName, owner, now, leaseDurationMs) =>
+        this.claimDue(processName, {
+          owner,
+          now,
+          leaseDurationMs,
+        }),
+      advanceToPolling: (runId, owner, now) =>
+        this.advancePhase(runId, owner, 'POLLING', now),
+      renewLease: (runId, owner, now, leaseDurationMs) =>
+        this.renewLease(runId, owner, now, leaseDurationMs),
+      completeClaim: (runId, owner, processing, now) =>
+        this.completeClaim(runId, owner, processing, now),
+      releaseForRetry: (runId, owner, error, now) =>
+        this.releaseForRetry(runId, owner, error, now),
+    };
   }
+
   private async claimDue(
     processName: string,
     options: ScheduleClaimOptions,
@@ -823,11 +705,6 @@ export class AsyncSyncScheduleService {
     if (this.database.driver !== 'postgres') return sql;
     let index = 0;
     return sql.replaceAll('?', () => `$${index += 1}`);
-  }
-
-  private isLeaseLost(error: unknown): boolean {
-    return error instanceof SyncPersistenceCommandError &&
-      error.code === 'LEASE_LOST';
   }
 
   private toRegistration(row: ScheduleRow): SyncScheduleRegistration {
