@@ -567,6 +567,30 @@ function copyProposal(
   return structuredClone(proposal);
 }
 
+export interface BootstrapPairingCandidate {
+  reviewCaseSystemId: string;
+  reviewCaseSystemRecordId: string;
+  candidateSystemRecordId: string;
+  sourceSystemId: string;
+}
+
+export function resolveBootstrapPairing({
+  reviewCaseSystemId,
+  reviewCaseSystemRecordId,
+  candidateSystemRecordId,
+  sourceSystemId,
+}: BootstrapPairingCandidate): SyncBootstrapPairing {
+  return reviewCaseSystemId === sourceSystemId
+    ? {
+        sourceSystemRecordId: reviewCaseSystemRecordId,
+        targetSystemRecordId: candidateSystemRecordId,
+      }
+    : {
+        sourceSystemRecordId: candidateSystemRecordId,
+        targetSystemRecordId: reviewCaseSystemRecordId,
+      };
+}
+
 function pairingForRecord(
   record: BootstrapProposalRecord | BootstrapProposalReviewEvidence,
   candidateId: string,
