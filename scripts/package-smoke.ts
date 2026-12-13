@@ -138,7 +138,8 @@ function verifyInitializerArchive(archive: string): void {
       'package.json',
       ...reviewedDistFiles,
     ].includes(packedPath)
-    && !/^templates\/(?:blank|example)\//u.test(packedPath),
+    && !/^templates\/(?:blank|example)\//u.test(packedPath)
+    && !/^dist\/client-docs\//u.test(packedPath),
   );
   if (unexpected.length > 0) {
     throw new Error(
