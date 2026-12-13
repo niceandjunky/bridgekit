@@ -91,6 +91,14 @@ export class SyncStorageOperationError extends Error {
   }
 }
 
+export class SyncStorageCorruptStateError
+  extends SyncPersistenceCommandError {
+  public constructor(message: string, options?: ErrorOptions) {
+    super('CORRUPT_STATE', message, options);
+    this.name = 'SyncStorageCorruptStateError';
+  }
+}
+
 export type SyncStorageMaybePromise<Result> = Result | Promise<Result>;
 
 export interface SyncScheduleStorageSnapshot {
@@ -590,6 +598,16 @@ export interface PersistSyncBootstrapRefreshEffect {
   readonly reviewCases: readonly PersistSyncBootstrapRefreshReviewCaseEffect[];
 }
 
+export interface CompleteSyncBootstrapActivationStorageEffect {
+  readonly bootstrapRunId: string;
+  readonly reviewer: string;
+  readonly reason: string;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly maximumSnapshotAgeMs: number;
+  readonly activatedAt: string;
+}
+
 export interface SyncDesiredProjectionStorageSnapshot {
   readonly entityId: string;
   readonly internalId: string;
@@ -968,6 +986,15 @@ export interface SyncStorageBootstrapCapabilities {
   }): SyncStorageMaybePromise<
     SyncStorageSnapshot<SyncBootstrapActivationEvidenceStorageSnapshot>
   >;
+  completeActivation(
+    effect: CompleteSyncBootstrapActivationStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  updateDeliveryStatus(effect: {
+    readonly bootstrapRunId: string;
+    readonly status: 'PENDING' | 'SUCCESS' | 'FAILED';
+    readonly clearError?: boolean;
+    readonly deliveryError?: string | null;
+  }): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
   persistRefresh(
     effect: PersistSyncBootstrapRefreshEffect,
   ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
@@ -1274,8 +1301,7 @@ export function normalizeSyncBootstrapInspectionReview(input: {
       updatedAt: normalizeSyncStorageTimestamp(input.updatedAt),
     };
   } catch (error) {
-    throw new SyncPersistenceCommandError(
-      'CORRUPT_STATE',
+    throw new SyncStorageCorruptStateError(
       `Sync Bootstrap Review case ${input.id} contains malformed data`,
       { cause: error },
     );
@@ -1311,8 +1337,7 @@ export function normalizeSyncBootstrapProposalOutcome(input: {
       ),
     };
   } catch (error) {
-    throw new SyncPersistenceCommandError(
-      'CORRUPT_STATE',
+    throw new SyncStorageCorruptStateError(
       `Bootstrap outcome ${description} contains malformed data`,
       { cause: error },
     );
@@ -1368,8 +1393,7 @@ export function normalizeSyncBootstrapProposalReview(input: {
           },
     };
   } catch (error) {
-    throw new SyncPersistenceCommandError(
-      'CORRUPT_STATE',
+    throw new SyncStorageCorruptStateError(
       `Bootstrap review case ${input.reviewCaseId} contains malformed data`,
       { cause: error },
     );
@@ -1396,6 +1420,7 @@ function storageFailure(
   error: unknown,
   conflictOnKnownDuplicate: boolean,
 ): never | SyncStorageMutationOutcome {
+  if (error instanceof SyncStorageCorruptStateError) throw error;
   if (conflictOnKnownDuplicate && isKnownDuplicateError(error)) {
     return { kind: 'CONFLICT', affectedRows: 0 };
   }

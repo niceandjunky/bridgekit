@@ -4163,6 +4163,7 @@ function createSqliteSyncStorageCapabilities(
             effect.processName,
           ).changes,
           expectedRows: 1,
+          zero: 'NO_CHANGE',
         }),
       }),
       applyIntent: (effect) => runSyncStorageOperation({
@@ -5797,6 +5798,72 @@ function createSqliteSyncStorageCapabilities(
             });
           },
         }),
+      completeActivation: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'bootstrap',
+          name: 'completeActivation',
+        },
+        execute: (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: persistence.prepare(`
+            UPDATE sync_bootstrap_runs
+            SET status = 'SUCCESS',
+                activated_by = ?,
+                activation_reason = ?,
+                activated_source_polling_run_id = source_polling_run_id,
+                activated_target_polling_run_id = target_polling_run_id,
+                maximum_snapshot_age_ms = ?,
+                activated_at = ?,
+                completed_at = ?
+            WHERE id = ?
+              AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
+          `).run(
+            effect.reviewer,
+            effect.reason,
+            effect.maximumSnapshotAgeMs,
+            effect.activatedAt,
+            effect.activatedAt,
+            effect.bootstrapRunId,
+          ).changes,
+          expectedRows: 1,
+          zero: 'NO_CHANGE',
+        }),
+      }),
+      updateDeliveryStatus: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'bootstrap',
+          name: 'updateDeliveryStatus',
+        },
+        execute: (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (
+            effect.clearError
+              ? persistence.prepare(`
+                  UPDATE sync_bootstrap_runs
+                  SET delivery_status = ?, delivery_error = NULL
+                  WHERE id = ?
+                `).run(effect.status, effect.bootstrapRunId)
+              : effect.deliveryError !== undefined
+                ? persistence.prepare(`
+                    UPDATE sync_bootstrap_runs
+                    SET delivery_status = ?, delivery_error = ?
+                    WHERE id = ?
+                  `).run(
+                    effect.status,
+                    effect.deliveryError,
+                    effect.bootstrapRunId,
+                  )
+                : persistence.prepare(`
+                    UPDATE sync_bootstrap_runs
+                    SET delivery_status = ?
+                    WHERE id = ?
+                  `).run(effect.status, effect.bootstrapRunId)
+          ).changes,
+          expectedRows: 1,
+        }),
+      }),
       persistRefresh: (effect) => runSyncStorageOperation({
         operation: {
           dialect: 'sqlite',
@@ -8203,27 +8270,15 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   ): ActivatedBootstrapReview {
     return this.database.transaction(() => {
       const activation = this.prepareSyncBootstrapActivation(input);
-      const updated = this.database.prepare(`
-        UPDATE sync_bootstrap_runs
-        SET status = 'SUCCESS',
-            activated_by = ?,
-            activation_reason = ?,
-            activated_source_polling_run_id = source_polling_run_id,
-            activated_target_polling_run_id = target_polling_run_id,
-            maximum_snapshot_age_ms = ?,
-            activated_at = ?,
-            completed_at = ?
-        WHERE id = ?
-          AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
-      `).run(
-        activation.reviewer,
-        activation.reason,
-        activation.maximumSnapshotAgeMs,
-        activation.activatedAt.toISOString(),
-        activation.activatedAt.toISOString(),
-        activation.bootstrapRunId,
-      );
-      if (updated.changes !== 1) {
+      const completed = getSelectedSyncStorageCapabilities(this)
+        .bootstrap.completeActivation({
+          ...activation,
+          activatedAt: activation.activatedAt.toISOString(),
+        });
+      if (completed instanceof Promise) {
+        throw new Error('Synchronous Bootstrap storage returned a Promise');
+      }
+      if (completed.kind === 'NO_CHANGE') {
         throw new Error('Sync Bootstrap run is not awaiting activation');
       }
       return {
@@ -8238,34 +8293,33 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public prepareSyncBootstrapActivation(
     input: ActivateBootstrapReviewInput,
   ): EngineSyncBootstrapActivationCompletion {
-    const run = this.database.prepare(`
-      SELECT process_name, source_polling_run_id, target_polling_run_id
-      FROM sync_bootstrap_runs
-      WHERE id = ?
-        AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
-    `).get(input.bootstrapRunId) as
-      | {
-          process_name: string;
-          source_polling_run_id: string | null;
-          target_polling_run_id: string | null;
-        }
-      | undefined;
+    const loaded = getSelectedSyncStorageCapabilities(this)
+      .bootstrap.loadForUpdate({ bootstrapRunId: input.bootstrapRunId });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous Bootstrap storage returned a Promise');
+    }
+    const run = loaded.kind === 'FOUND' &&
+        ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'].includes(
+          loaded.value.status,
+        )
+      ? loaded.value
+      : undefined;
     if (
       run === undefined ||
-      run.source_polling_run_id !== input.expectedSourcePollingRunId ||
-      run.target_polling_run_id !== input.expectedTargetPollingRunId
+      run.sourcePollingRunId !== input.expectedSourcePollingRunId ||
+      run.targetPollingRunId !== input.expectedTargetPollingRunId
     ) {
       throw new Error('Bootstrap activation snapshot versions do not match');
     }
-    const latest = this.getLatestSyncBootstrapRun(run.process_name);
+    const latest = this.getLatestSyncBootstrapRun(run.processName);
     const pollingRuns = this.database.prepare(`
       SELECT id, completed_at
       FROM polling_runs
       WHERE id IN (?, ?)
         AND status = 'SUCCESS'
     `).all(
-      run.source_polling_run_id,
-      run.target_polling_run_id,
+      run.sourcePollingRunId,
+      run.targetPollingRunId,
     ) as Array<{ id: string; completed_at: string }>;
     const { reviewer, reason, now } =
       evaluateEngineSyncBootstrapActivationFreshness({
@@ -8280,8 +8334,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       });
     return {
       bootstrapRunId: input.bootstrapRunId,
-      sourcePollingRunId: run.source_polling_run_id,
-      targetPollingRunId: run.target_polling_run_id,
+      sourcePollingRunId: run.sourcePollingRunId,
+      targetPollingRunId: run.targetPollingRunId,
       reviewer,
       reason,
       maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
@@ -8403,12 +8457,15 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       },
     );
     const deliveryStatus = input.actions.length === 0 ? 'SUCCESS' : 'PENDING';
-    this.database.prepare(`
-      UPDATE sync_bootstrap_runs
-      SET delivery_status = ?,
-          delivery_error = NULL
-      WHERE id = ?
-    `).run(deliveryStatus, input.transactionId);
+    const updated = getSelectedSyncStorageCapabilities(this)
+      .bootstrap.updateDeliveryStatus({
+        bootstrapRunId: input.transactionId,
+        status: deliveryStatus,
+        clearError: true,
+      });
+    if (updated instanceof Promise) {
+      throw new Error('Synchronous Bootstrap storage returned a Promise');
+    }
     return {
       triggerId: input.transactionId,
       actionCount: input.actions.length,
@@ -8523,12 +8580,15 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       | { status: 'PENDING' | 'SUCCESS' | 'FAILED'; delivery_error: string | null }
       | undefined;
     if (result === undefined) return;
-    this.database.prepare(`
-      UPDATE sync_bootstrap_runs
-      SET delivery_status = ?,
-          delivery_error = ?
-      WHERE id = ?
-    `).run(result.status, result.delivery_error, transactionId);
+    const updated = getSelectedSyncStorageCapabilities(this)
+      .bootstrap.updateDeliveryStatus({
+        bootstrapRunId: transactionId,
+        status: result.status,
+        deliveryError: result.delivery_error,
+      });
+    if (updated instanceof Promise) {
+      throw new Error('Synchronous Bootstrap storage returned a Promise');
+    }
   }
 
   private advanceSyncBootstrapIfReady(bootstrapRunId: string): void {

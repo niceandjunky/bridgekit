@@ -864,7 +864,11 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
           : anyFailed
             ? 'FAILED'
             : 'PENDING';
-        await execute(database, remoteSyncStatements.updateBootstrapDeliveryStatus, [status, transactionId]);
+        await getSelectedSyncStorageCapabilities(database)
+          .bootstrap.updateDeliveryStatus({
+            bootstrapRunId: transactionId,
+            status,
+          });
       }
       const trigger = await selectOne<{
         trigger_status: string;
@@ -1756,21 +1760,12 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         });
       },
       completeLifecycle: async (completion) => {
-        const completed = await execute(
-          database,
-          remoteSyncStatements.activateBootstrapRun,
-          [
-            completion.reviewer,
-            completion.reason,
-            completion.sourcePollingRunId,
-            completion.targetPollingRunId,
-            completion.maximumSnapshotAgeMs,
-            completion.activatedAt.toISOString(),
-            completion.activatedAt.toISOString(),
-            completion.bootstrapRunId,
-          ],
-        );
-        if (completed.affectedRows !== 1) {
+        const completed = await getSelectedSyncStorageCapabilities(database)
+          .bootstrap.completeActivation({
+            ...completion,
+            activatedAt: completion.activatedAt.toISOString(),
+          });
+        if (completed.kind === 'NO_CHANGE') {
           throw new Error('Sync Bootstrap run is not awaiting activation');
         }
       },

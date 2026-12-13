@@ -585,6 +585,7 @@ export function createRemoteSyncStorageCapabilities(
             ],
           )).affectedRows,
           expectedRows: 1,
+          zero: 'NO_CHANGE',
         }),
       }),
       preserveOccurrence: (effect) => runSyncStorageOperation({
@@ -1958,6 +1959,51 @@ export function createRemoteSyncStorageCapabilities(
             });
           },
         }),
+      completeActivation: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'completeActivation',
+        },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'activateBootstrapRun',
+            [
+              effect.reviewer,
+              effect.reason,
+              effect.sourcePollingRunId,
+              effect.targetPollingRunId,
+              effect.maximumSnapshotAgeMs,
+              effect.activatedAt,
+              effect.activatedAt,
+              effect.bootstrapRunId,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+          zero: 'NO_CHANGE',
+        }),
+      }),
+      updateDeliveryStatus: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'bootstrap',
+          name: 'updateDeliveryStatus',
+        },
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            effect.clearError
+              ? 'resetBootstrapDeliveryError'
+              : 'updateBootstrapDeliveryStatus',
+            [
+              effect.status,
+              effect.bootstrapRunId,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
       persistRefresh: (effect) => runSyncStorageOperation({
         operation: {
           dialect,
