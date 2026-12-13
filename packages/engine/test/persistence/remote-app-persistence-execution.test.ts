@@ -95,7 +95,7 @@ function createMysqlFamilyRetentionEffects(dialect: MysqlFamilyDialect) {
     .retentionEffects(host);
 }
 
-describe('MySQL APP persistence statement adaptation', () => {
+describe('Remote APP persistence statement adaptation', () => {
   it('resolves every Sync operation to native MySQL SQL', () => {
     const parameters = Array.from(
       { length: 20 },
