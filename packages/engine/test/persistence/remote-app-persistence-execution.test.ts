@@ -543,6 +543,42 @@ describe.each([
           expect(claimSql.includes('::timestamptz')).toBe(
             dialect === 'postgres',
           );
+          await expect(storage.syncOccurrence.release({
+            syncRunId: 'run-1',
+            leaseOwner: 'worker-1',
+            now: '2030-01-01T02:00:00.000Z',
+            errorMessage: 'SOURCE_UNAVAILABLE',
+          })).resolves.toEqual({
+            kind: 'APPLIED',
+            affectedRows: 1,
+          });
+          const releaseSql = String(execute.mock.calls.find(([sql]) =>
+            String(sql).includes("SET phase = 'PENDING_POLL'")
+          )?.[0]);
+          expect(releaseSql.match(/::timestamptz/gu)?.length ?? 0).toBe(
+            dialect === 'postgres' ? 2 : 0,
+          );
+          await expect(storage.schedule.register({
+            processName: 'process-1',
+            sourceSystem: 'source-1',
+            eventType: 'sync',
+            bootstrapPolicy: 'none',
+            recurrence: { type: 'hourly', minute: 15 },
+            timeZone: 'UTC',
+            enabled: true,
+            nextDueAt: '2030-01-01T02:00:00.000Z',
+          })).resolves.toEqual({
+            kind: 'APPLIED',
+            affectedRows: 1,
+          });
+          const registerSql = String(execute.mock.calls.find(([sql]) =>
+            String(sql).includes('INSERT')
+            && String(sql).includes('INTO sync_schedules')
+          )?.[0]);
+          expect(registerSql).not.toContain('INSERT IGNORE');
+          expect(registerSql.includes('ON DUPLICATE KEY UPDATE')).toBe(
+            dialect !== 'postgres',
+          );
           await expect(storage.identityDesiredState.load({
             entityId: 'entity-1',
             internalId: 'internal-1',

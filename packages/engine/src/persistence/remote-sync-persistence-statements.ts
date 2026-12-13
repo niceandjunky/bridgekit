@@ -1213,7 +1213,8 @@ const remoteSyncSql: Record<RemoteSyncPersistenceStatement, string> = {
           WHERE id = ?
             AND completed_at IS NULL
             AND lease_owner = ?
-            AND (? IS NULL OR lease_expires_at > ?)
+            AND (?::timestamptz IS NULL
+              OR lease_expires_at > ?::timestamptz)
         `,
         finalizeSyncOccurrenceStorage: `
           UPDATE sync_runs
