@@ -24,13 +24,9 @@ import {
 } from '../contracts/sync-schedule.js';
 import {
   openAsyncAppPersistence,
-} from '../persistence/app-persistence.js';
-import {
   type AsyncAppPersistence,
-} from '../persistence/app-persistence-contract.js';
-import type {
-  AsyncSyncPersistenceConnection,
-} from '../contracts/sync-persistence.js';
+  type AsyncSyncPersistenceConnection,
+} from '../persistence/index.js';
 import { AsyncSyncScheduleService } from '../sync/async-schedule.js';
 import { errorCategory } from '../error-category.js';
 import { createContractRegistry } from '../contracts/contract-registry.js';

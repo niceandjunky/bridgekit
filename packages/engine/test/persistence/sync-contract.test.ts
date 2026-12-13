@@ -25,6 +25,7 @@ import {
   getSelectedSyncStorageCapabilities,
 } from '../../src/persistence/sync-storage-capabilities.js';
 import * as publicEngine from '../../src/index.js';
+import * as persistenceFacade from '../../src/persistence/index.js';
 import {
   SyncPersistenceOperationError,
 } from '../../src/contracts/sync-persistence.js';
@@ -47,6 +48,21 @@ if (liveAppDatabaseCases().length === 0) {
     it.skip('UNCONFIGURED: requires a configured server database', () => {});
   });
 }
+
+describe('Sync persistence facade', () => {
+  it('exposes only the runtime persistence capabilities Sync composes', () => {
+    expect(Object.keys(persistenceFacade).sort()).toEqual([
+      'SyncBootstrapInspectionError',
+      'SyncPersistenceCommandError',
+      'SyncPersistenceOperationError',
+      'composeSyncPersistenceContributionFactories',
+      'defineSyncPersistenceContribution',
+      'openAsyncAppPersistence',
+      'openReadOnlySyncBootstrapInspection',
+      'openSyncPersistence',
+    ]);
+  });
+});
 
 describe.each(databaseCases)(
   '$driver Sync contract',

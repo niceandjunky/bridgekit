@@ -108,7 +108,7 @@ export {
   SyncBootstrapInspectionError,
   SyncPersistenceCommandError,
   SyncPersistenceOperationError,
-} from './contracts/sync-persistence.js';
+} from './persistence/index.js';
 export type {
   PollingRecord,
   ReconciliationState,
@@ -154,12 +154,12 @@ export type {
   FailSyncRunInput,
   SyncRunInspection,
   SyncPersistenceOperation,
-} from './contracts/sync-persistence.js';
+} from './persistence/index.js';
 
 export {
   openReadOnlySyncBootstrapInspection,
   openSyncPersistence,
-} from './persistence/app-persistence.js';
+} from './persistence/index.js';
 export type {
   AppPersistenceOptions,
   AsyncAppPersistence,
@@ -171,7 +171,7 @@ export type {
   OpenSyncPersistenceOptions,
   SyncObservability,
   SyncPersistenceContributionsProvider,
-} from './persistence/app-persistence-contract.js';
+} from './persistence/index.js';
 
 export {
   createLocalSyncBootstrapOperatorPersistenceGateway,

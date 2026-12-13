@@ -649,17 +649,26 @@ describe('architecture boundaries', () => {
     expect(facadeViolations).toEqual([]);
 
     for (const relativePath of [
-      'index.ts',
       'engine-bootstrap.ts',
       'workers/action-delivery-worker.ts',
       'workers/cleanup-worker.ts',
       'workers/processing-worker.ts',
-      'workers/sync-schedule-worker.ts',
     ]) {
       expect(
         modulesByPath.get(relativePath)?.imports.some((specifier) =>
           specifier.endsWith('/persistence/app-persistence.js')
           || specifier === './persistence/app-persistence.js'),
+        relativePath,
+      ).toBe(true);
+    }
+    for (const relativePath of [
+      'index.ts',
+      'workers/sync-schedule-worker.ts',
+    ]) {
+      expect(
+        modulesByPath.get(relativePath)?.imports.some((specifier) =>
+          specifier.endsWith('/persistence/index.js')
+          || specifier === './persistence/index.js'),
         relativePath,
       ).toBe(true);
     }

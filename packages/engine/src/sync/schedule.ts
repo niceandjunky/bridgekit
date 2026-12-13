@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
-import type {
-  ManualSyncRunRequest,
-  SyncPersistenceModule,
-  SyncScheduleInspection,
-  UpdateSyncScheduleRecurrenceInput,
-} from '../contracts/sync-persistence.js';
 import {
   SyncPersistenceCommandError,
-} from '../contracts/sync-persistence.js';
+  type ManualSyncRunRequest,
+  type SyncPersistenceModule,
+  type SyncScheduleInspection,
+  type UpdateSyncScheduleRecurrenceInput,
+} from '../persistence/index.js';
 import type {
   SyncClaimProcessResult,
   SyncRunClaim,

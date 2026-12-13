@@ -1,27 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from 'node:crypto';
-import type {
-  AcceptSyncBootstrapProposalsInput,
-  ActivateBootstrapReviewInput,
-  ApproveBootstrapMappingInput,
-  BootstrapMappingDecisionResult,
-  ClassifyBootstrapTargetOnlyInput,
-  SyncBootstrapActivationResult,
-  SyncBootstrapInspectionReviewCase,
-  SyncBootstrapOperatorPersistence,
-  SyncBootstrapPairing,
-  SyncBootstrapProposalAcceptanceCounts,
-  SyncBootstrapProposalAcceptanceResult,
-  SyncPersistenceBootstrapInspection,
-} from '../contracts/sync-persistence.js';
 import {
   SyncBootstrapInspectionError,
   SyncPersistenceCommandError,
-} from '../contracts/sync-persistence.js';
+  type AcceptSyncBootstrapProposalsInput,
+  type ActivateBootstrapReviewInput,
+  type ApproveBootstrapMappingInput,
+  type BootstrapMappingDecisionResult,
+  type ClassifyBootstrapTargetOnlyInput,
+  type SyncBootstrapActivationResult,
+  type SyncBootstrapInspectionReviewCase,
+  type SyncBootstrapOperatorPersistence,
+  type SyncBootstrapPairing,
+  type SyncBootstrapProposalAcceptanceCounts,
+  type SyncBootstrapProposalAcceptanceResult,
+  type SyncPersistenceBootstrapInspection,
+} from '../persistence/index.js';
 import { z } from 'zod';
 import { resolveBootstrapPairing } from './bootstrap-pairing.js';
 
-export { SyncBootstrapInspectionError } from '../contracts/sync-persistence.js';
+export { SyncBootstrapInspectionError } from '../persistence/index.js';
 
 interface SyncBootstrapInspectionOptions {
   bootstrapRunId?: string;
