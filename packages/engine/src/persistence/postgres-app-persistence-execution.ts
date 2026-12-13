@@ -644,7 +644,7 @@ function createPostgresEngineRetentionPersistenceEffects(
                 AND sync_bootstrap_runs.status = 'SUCCESS'
             ) AS hasSuccessfulBootstrap
           FROM triggers AS candidate
-          WHERE candidate.created_at <= $1::timestamptz
+          WHERE candidate.created_at < $1::timestamptz
         `, [selection.cutoffAt])).rows;
             return candidateRows.map(normalizeTarRetentionCandidate);
           },
@@ -692,7 +692,7 @@ function createPostgresEngineRetentionPersistenceEffects(
     },
     sync: createRemoteSyncRetentionPersistenceEffects(
       host,
-      'candidate.completed_at <= ?::timestamptz',
+      'candidate.completed_at < ?::timestamptz',
       'candidate.completed_at < ?::timestamptz',
       `SELECT EXISTS (
         SELECT 1

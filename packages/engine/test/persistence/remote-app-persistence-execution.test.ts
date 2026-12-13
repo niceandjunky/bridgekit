@@ -95,7 +95,7 @@ function createMysqlFamilyRetentionEffects(dialect: MysqlFamilyDialect) {
     .retentionEffects(host);
 }
 
-describe('MySQL APP persistence statement adaptation', () => {
+describe('Remote APP persistence statement adaptation', () => {
   it('resolves every Sync operation to native MySQL SQL', () => {
     const parameters = Array.from(
       { length: 20 },
@@ -175,6 +175,60 @@ describe('MySQL APP persistence statement adaptation', () => {
     }
     },
   );
+
+  it('uses exclusive PostgreSQL cleanup cutoff boundaries', async () => {
+    const execute = vi.fn<
+      AsyncEntityPersistenceDatabase['execute']
+    >(async (sql) => ({
+      rows: String(sql).includes('information_schema.tables')
+        ? [{ table_exists: 0 }]
+        : [],
+      affectedRows: 0,
+    }));
+    const database: AsyncEntityPersistenceDatabase = {
+      dialect: 'postgres',
+      execute,
+      transaction: (operation) => operation(database),
+    };
+    const host: RemoteAppPersistenceExecutionHost = {
+      database,
+      transaction: (operation) => operation(database),
+    };
+    const execution = selectRemoteAppPersistenceExecution('postgres');
+
+    await createAsyncEngineRetention({
+      effects: execution.retentionEffects(host),
+    }).cleanup({
+      tarRetentionDays: 30,
+      syncRetentionDays: 30,
+      referenceTime: '2026-01-31T02:03:04.005Z',
+    });
+
+    const candidateQueries = execute.mock.calls
+      .map(([sql]) => String(sql))
+      .filter((sql) => sql.includes('AS expired')
+        || sql.includes('FROM triggers AS candidate'));
+    expect(candidateQueries).toHaveLength(3);
+    const tarQuery = candidateQueries.find((sql) =>
+      sql.includes('FROM triggers AS candidate')
+    );
+    expect(tarQuery).toContain(
+      'candidate.created_at < $1::timestamptz',
+    );
+    expect(tarQuery).not.toContain(
+      'candidate.created_at <=',
+    );
+    for (const sql of candidateQueries.filter((query) =>
+      !query.includes('FROM triggers AS candidate')
+    )) {
+      expect(sql).toContain(
+        'candidate.completed_at <',
+      );
+      expect(sql).not.toContain(
+        'candidate.completed_at <=',
+      );
+    }
+  });
 
   it.each<MysqlFamilyDialect>(['mysql', 'mariadb'])(
     'normalizes complete %s TAR retention facts before Engine policy',
