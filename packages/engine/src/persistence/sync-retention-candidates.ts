@@ -5,6 +5,9 @@ import type {
   EngineSyncRunRetentionCandidate,
   EngineSyncSnapshotRetentionCandidate,
 } from './engine-retention.js';
+import {
+  classifyEngineSyncHistory,
+} from './engine-sync-lifecycle.js';
 
 type RetentionCandidateRow =
   & { readonly id: string }
@@ -14,12 +17,12 @@ const tarRetentionCandidateSchema = retentionCandidateSchema({
   id: z.string(),
   expired: z.unknown().optional(),
   hasPendingDelivery: z.unknown().optional(),
-  hasActiveRun: z.unknown().optional(),
-  hasSnapshot: z.unknown().optional(),
-  hasBootstrapEvidence: z.unknown().optional(),
-  hasFailedBootstrap: z.unknown().optional(),
-  hasActiveBootstrapReview: z.unknown().optional(),
-  hasSuccessfulBootstrap: z.unknown().optional(),
+  syncHistory: z.unknown().optional(),
+  isCurrent: z.unknown().optional(),
+  isFailedRecoverable: z.unknown().optional(),
+  isActiveReview: z.unknown().optional(),
+  isActivating: z.unknown().optional(),
+  isSuccessful: z.unknown().optional(),
 });
 
 const syncSnapshotRetentionCandidateSchema = retentionCandidateSchema({
@@ -66,7 +69,52 @@ const retentionFlagSchema = z.union([
 export function normalizeTarRetentionCandidate(
   candidate: RetentionCandidateRow,
 ): EngineTarRetentionCandidate {
-  return tarRetentionCandidateSchema.parse(candidate);
+  const normalized = tarRetentionCandidateSchema.parse(candidate);
+  const syncHistoryFacts = [
+    'isCurrent',
+    'isFailedRecoverable',
+    'isActiveReview',
+    'isActivating',
+    'isSuccessful',
+  ] as const;
+  const syncHistoryInput = Object.hasOwn(normalized, 'syncHistory')
+    ? normalized.syncHistory
+    : undefined;
+  if (syncHistoryInput !== undefined) {
+    return {
+      id: normalized.id,
+      expired: normalized.expired,
+      hasPendingDelivery: normalized.hasPendingDelivery,
+      syncHistory: syncHistoryInput as EngineTarRetentionCandidate['syncHistory'],
+    };
+  }
+  if (syncHistoryFacts.some((fact) =>
+    !Object.hasOwn(normalized, fact)
+  )) return {
+    id: normalized.id,
+    expired: normalized.expired,
+    hasPendingDelivery: normalized.hasPendingDelivery,
+  };
+  const allFactsNormalized = syncHistoryFacts.every((fact) =>
+    typeof normalized[fact] === 'boolean'
+  );
+  if (!allFactsNormalized) return {
+    id: normalized.id,
+    expired: normalized.expired,
+    hasPendingDelivery: normalized.hasPendingDelivery,
+  };
+  return {
+    id: normalized.id,
+    expired: normalized.expired,
+    hasPendingDelivery: normalized.hasPendingDelivery,
+    syncHistory: classifyEngineSyncHistory({
+      current: normalized.isCurrent as boolean,
+      failedRecoverable: normalized.isFailedRecoverable as boolean,
+      activeReview: normalized.isActiveReview as boolean,
+      activating: normalized.isActivating as boolean,
+      successful: normalized.isSuccessful as boolean,
+    }),
+  };
 }
 
 export function normalizeSyncSnapshotRetentionCandidate(
