@@ -13,6 +13,8 @@ import {
   type SyncScheduleAdvancementOptions,
   type SyncScheduleAdvancementOutcome,
   type SyncScheduleAdvancementResult,
+  flatMapSyncScheduleResult,
+  isSyncSchedulePromise,
 } from '../domain/sync-transitions.js';
 
 export type {
@@ -43,11 +45,11 @@ export function advanceSyncSchedule(
     throw new Error('Schedule lease duration must be positive');
   }
 
-  return flatMapResult(
+  return flatMapSyncScheduleResult(
     adapter.register(definition, now),
-    () => flatMapResult(
+    () => flatMapSyncScheduleResult(
       adapter.loadSchedule(definition.processName),
-      (schedule) => flatMapResult(
+      (schedule) => flatMapSyncScheduleResult(
         adapter.isBootstrapRequired(definition.processName),
         (bootstrapRequired) => {
           if (bootstrapRequired) {
@@ -57,7 +59,7 @@ export function advanceSyncSchedule(
             };
           }
           if (schedule.activeRunId !== undefined) {
-            return flatMapResult(
+            return flatMapSyncScheduleResult(
               adapter.loadActiveRun(
                 schedule.activeRunId,
                 schedule.processName,
@@ -72,7 +74,7 @@ export function advanceSyncSchedule(
                     triggerId: activeRun.triggerId,
                   };
                 }
-                return flatMapResult(
+                return flatMapSyncScheduleResult(
                   adapter.resumeActiveRun(
                     activeRun.id,
                     options.owner,
@@ -92,7 +94,7 @@ export function advanceSyncSchedule(
               },
             );
           }
-          return flatMapResult(
+          return flatMapSyncScheduleResult(
             adapter.claimDue(
               definition.processName,
               options.owner,
@@ -140,7 +142,7 @@ function advanceClaim(
   } catch (error) {
     return pollingFailure(definition, claim, error);
   }
-  if (isPromiseLike(pollingClaim)) {
+  if (isSyncSchedulePromise(pollingClaim)) {
     return pollingClaim.then(
       (resolvedClaim) => processClaim(
         adapter,
@@ -302,19 +304,4 @@ async function processClaim(
 function isLeaseLost(error: unknown): boolean {
   return error instanceof SyncPersistenceCommandError
     && error.code === 'LEASE_LOST';
-}
-
-function flatMapResult<Result, Next>(
-  result: SyncScheduleAdvancementResult<Result>,
-  next: (value: Result) => SyncScheduleAdvancementResult<Next>,
-): SyncScheduleAdvancementResult<Next> {
-  return isPromiseLike(result) ? result.then(next) : next(result);
-}
-
-function isPromiseLike<Result>(
-  value: SyncScheduleAdvancementResult<Result>,
-): value is Promise<Result> {
-  return value !== null
-    && (typeof value === 'object' || typeof value === 'function')
-    && typeof (value as Promise<Result>).then === 'function';
 }

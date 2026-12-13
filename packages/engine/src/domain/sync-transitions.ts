@@ -309,12 +309,12 @@ export function executeEngineSyncOccurrenceRecoveryTransition<Result>(
   }
   if (plan.kind === 'PRESERVE') {
     const preserved = effects.preserve(plan.schedule);
-    return isPromiseLike(preserved)
+    return isSyncSchedulePromise(preserved)
       ? preserved.then(() => undefined)
       : undefined;
   }
   const attached = effects.attach(plan.attachment);
-  return isPromiseLike(attached)
+  return isSyncSchedulePromise(attached)
     ? attached.then(() => effects.resume(plan.lease))
     : effects.resume(plan.lease);
 }
@@ -326,13 +326,13 @@ export function claimSyncSchedule(
   const leaseExpiresAt = new Date(
     options.now.getTime() + options.leaseDurationMs,
   ).toISOString();
-  return flatMapTransition(
+  return flatMapSyncScheduleResult(
     adapter.loadSchedule(options.processName),
     (schedule) => {
       if (schedule === undefined) {
         return undefined;
       }
-      return flatMapTransition(
+      return flatMapSyncScheduleResult(
         adapter.isBootstrapRequired(options.processName),
         (bootstrapRequired) =>
           executeEngineSyncScheduleAdmissionTransition({
@@ -366,7 +366,7 @@ export function claimSyncSchedule(
                 schedule.timeZone,
                 occurrenceAt,
               ).toISOString();
-              return flatMapTransition(
+              return flatMapSyncScheduleResult(
                 adapter.loadRunForOccurrence(
                   schedule.processName,
                   occurrenceAt.toISOString(),
@@ -423,7 +423,9 @@ export function resumeSyncScheduleClaim(
   leaseExpiresAt: string,
   processName: string,
 ): SyncScheduleAdvancementResult<SyncRunClaim | undefined> {
-  return flatMapTransition(adapter.loadRun(runId, processName), (run) => {
+  return flatMapSyncScheduleResult(
+    adapter.loadRun(runId, processName),
+    (run) => {
     if (run.phase === 'ACTIONS_READY') {
       return undefined;
     }
@@ -435,7 +437,7 @@ export function resumeSyncScheduleClaim(
         ? adapter.loadClaim(runId)
         : undefined;
     }
-    return flatMapTransition(
+    return flatMapSyncScheduleResult(
       adapter.claimExpiredRun(
         runId,
         owner,
@@ -445,7 +447,8 @@ export function resumeSyncScheduleClaim(
       ),
       (claimed) => claimed ? adapter.loadClaim(runId) : undefined,
     );
-  });
+    },
+  );
 }
 
 export type {
@@ -1307,14 +1310,14 @@ function addWallClockHours(
   };
 }
 
-function flatMapTransition<Result, Next>(
+export function flatMapSyncScheduleResult<Result, Next>(
   result: SyncScheduleAdvancementResult<Result>,
   next: (value: Result) => SyncScheduleAdvancementResult<Next>,
 ): SyncScheduleAdvancementResult<Next> {
-  return isPromiseLike(result) ? result.then(next) : next(result);
+  return isSyncSchedulePromise(result) ? result.then(next) : next(result);
 }
 
-function isPromiseLike<Result>(
+export function isSyncSchedulePromise<Result>(
   value: SyncScheduleAdvancementResult<Result>,
 ): value is Promise<Result> {
   return value !== null
