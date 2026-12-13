@@ -278,6 +278,46 @@ function assertEngineSyncBootstrapReviewTransition(
   });
 }
 
+function engineSyncBootstrapReviewContext(
+  input: EngineSyncBootstrapReviewTransitionInput & {
+    readonly command: {
+      readonly expectedSourcePollingRunId: string;
+      readonly expectedTargetPollingRunId: string;
+      readonly expectedRevision: string;
+      readonly reviewer: string;
+      readonly reason: string;
+    };
+  },
+): {
+  readonly proposals: readonly BootstrapProposalRecord[];
+  readonly reviewCases: readonly BootstrapProposalReviewEvidence[];
+  readonly sourceSystemId: string;
+  readonly targetSystemId: string;
+  readonly sourcePollingRunId: string;
+  readonly targetPollingRunId: string;
+  readonly reviewer: string;
+  readonly reason: string;
+} {
+  assertEngineSyncBootstrapReviewTransition(input);
+  if (input.inspection.targetSystemId === undefined) {
+    throw new SyncPersistenceError(
+      'CORRUPT_STATE',
+      `Sync Bootstrap run ${input.inspection.bootstrapRunId} ` +
+        'has no target system',
+    );
+  }
+  return {
+    proposals: input.proposals,
+    reviewCases: input.reviewCases,
+    sourceSystemId: input.inspection.sourceSystemId,
+    targetSystemId: input.inspection.targetSystemId,
+    sourcePollingRunId: input.command.expectedSourcePollingRunId,
+    targetPollingRunId: input.command.expectedTargetPollingRunId,
+    reviewer: input.command.reviewer,
+    reason: input.command.reason,
+  };
+}
+
 export interface EngineSyncBootstrapPairingReviewTransitionEffects<Result> {
   apply(
     plan: EngineSyncBootstrapPairingReviewPlan,
@@ -298,28 +338,14 @@ export function executeEngineSyncBootstrapPairingReviewTransition<Result>(
   },
   effects: EngineSyncBootstrapPairingReviewTransitionEffects<Result>,
 ): Result | Promise<Result> {
-  assertEngineSyncBootstrapReviewTransition(input);
-  if (input.inspection.targetSystemId === undefined) {
-    throw new SyncPersistenceError(
-      'CORRUPT_STATE',
-      `Sync Bootstrap run ${input.inspection.bootstrapRunId} ` +
-        'has no target system',
-    );
-  }
+  const context = engineSyncBootstrapReviewContext(input);
   return effects.apply(planEngineSyncBootstrapPairingReview({
-    proposals: input.proposals,
-    reviewCases: input.reviewCases,
-    sourceSystemId: input.inspection.sourceSystemId,
-    targetSystemId: input.inspection.targetSystemId,
-    sourcePollingRunId: input.command.expectedSourcePollingRunId,
-    targetPollingRunId: input.command.expectedTargetPollingRunId,
+    ...context,
     sourceSystemRecordId: input.command.sourceSystemRecordId,
     targetSystemRecordId: input.command.targetSystemRecordId,
     decision: input.command.kind === 'APPROVE_BOOTSTRAP_PAIRING'
       ? 'APPROVE_MAPPING'
       : 'REJECT_PAIRING',
-    reviewer: input.command.reviewer,
-    reason: input.command.reason,
   }));
 }
 
@@ -351,25 +377,11 @@ export function executeEngineSyncBootstrapTargetClassificationTransition<
   },
   effects: EngineSyncBootstrapTargetClassificationTransitionEffects<Result>,
 ): Result | Promise<Result> {
-  assertEngineSyncBootstrapReviewTransition(input);
-  if (input.inspection.targetSystemId === undefined) {
-    throw new SyncPersistenceError(
-      'CORRUPT_STATE',
-      `Sync Bootstrap run ${input.inspection.bootstrapRunId} ` +
-        'has no target system',
-    );
-  }
+  const context = engineSyncBootstrapReviewContext(input);
   return effects.apply(planEngineSyncBootstrapTargetClassification({
-    proposals: input.proposals,
-    reviewCases: input.reviewCases,
-    sourceSystemId: input.inspection.sourceSystemId,
-    targetSystemId: input.inspection.targetSystemId,
-    sourcePollingRunId: input.command.expectedSourcePollingRunId,
-    targetPollingRunId: input.command.expectedTargetPollingRunId,
+    ...context,
     targetSystemRecordId: input.command.targetSystemRecordId,
     classification: input.command.classification,
-    reviewer: input.command.reviewer,
-    reason: input.command.reason,
   }));
 }
 
@@ -401,23 +413,9 @@ export function executeEngineSyncBootstrapProposalAcceptanceTransition<Result>(
   },
   effects: EngineSyncBootstrapProposalAcceptanceTransitionEffects<Result>,
 ): Result | Promise<Result> {
-  assertEngineSyncBootstrapReviewTransition(input);
-  if (input.inspection.targetSystemId === undefined) {
-    throw new SyncPersistenceError(
-      'CORRUPT_STATE',
-      `Sync Bootstrap run ${input.inspection.bootstrapRunId} ` +
-        'has no target system',
-    );
-  }
+  const context = engineSyncBootstrapReviewContext(input);
   return effects.apply(planEngineSyncBootstrapProposalAcceptance({
-    proposals: input.proposals,
-    reviewCases: input.reviewCases,
-    sourceSystemId: input.inspection.sourceSystemId,
-    targetSystemId: input.inspection.targetSystemId,
-    sourcePollingRunId: input.command.expectedSourcePollingRunId,
-    targetPollingRunId: input.command.expectedTargetPollingRunId,
-    reviewer: input.command.reviewer,
-    reason: input.command.reason,
+    ...context,
     now: input.command.now,
   }));
 }

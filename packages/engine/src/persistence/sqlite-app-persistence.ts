@@ -65,10 +65,7 @@ import type {
   ActivateBootstrapReviewInput,
   ActivatedBootstrapReview,
   BeginSyncBootstrapCommand,
-  ApproveBootstrapMappingInput,
   BeginSyncBootstrapInput,
-  BootstrapMappingDecisionResult,
-  ClassifyBootstrapTargetOnlyInput,
   FailSyncBootstrapCommand,
   SyncBootstrapReport,
   PollingEntityRegistration,
@@ -86,7 +83,6 @@ import type {
   SyncBootstrapInspectionRun,
   SyncBootstrapActivationRecordResult,
   SyncBootstrapActivationPlan,
-  SyncBootstrapPairing,
   InspectSyncBootstrapInput,
   SyncPersistenceBootstrapInspection,
   SyncPersistenceBootstrapRefreshInspection,
@@ -130,7 +126,6 @@ import {
   SyncPersistenceCommandError,
   SyncBootstrapInspectionError,
 } from '../contracts/sync-persistence.js';
-import { resolveBootstrapPairing } from '../sync/bootstrap-pairing.js';
 import type { ContractRegistry } from '../contracts/host-contribution.js';
 import {
   emptyAsyncEntityPersistenceContribution,
@@ -206,7 +201,6 @@ import {
   assertEngineSyncRunLease,
   assertEngineSyncProcessContributionEvidence,
   engineSyncReconciliationPollingEvidenceRevision,
-  engineSyncBootstrapCurrentPairingDecisions,
   engineSyncBootstrapRequired,
   evaluateEngineSyncBootstrapActivationFreshness,
   planEngineSyncBootstrapActivation,
@@ -214,9 +208,7 @@ import {
   executeEngineSyncReconciliationHandoff,
   planEngineSyncReconciliationHandoff,
   planEngineSyncReconciliationHandoffFailure,
-  planEngineSyncBootstrapPairingReview,
   planEngineSyncBootstrapReviewHandoff,
-  planEngineSyncBootstrapTargetClassification,
   resolveEngineSyncBootstrapScheduleRestoration,
   createAsyncEngineSyncLifecyclePersistenceEffects,
   createSyncEngineSyncLifecyclePersistenceEffects,
@@ -286,34 +278,6 @@ interface BootstrapEvidenceLog {
   identity_projection: string;
   transfer_projection: string;
   polling_run_id: string;
-}
-
-interface BootstrapPairingReviewCase {
-  id: string;
-  system_id: string;
-  external_id: string;
-  candidate_ids: string;
-  proposal: string;
-}
-
-interface ReviewableBootstrapRun {
-  source_system_id: string;
-  target_system_id: string;
-  source_polling_run_id: string;
-  target_polling_run_id: string;
-}
-
-function pairingForCandidate(
-  reviewCase: BootstrapPairingReviewCase,
-  candidateRecordId: string,
-  run: ReviewableBootstrapRun,
-): SyncBootstrapPairing {
-  return resolveBootstrapPairing({
-    reviewCaseSystemId: reviewCase.system_id,
-    reviewCaseSystemRecordId: reviewCase.external_id,
-    candidateSystemRecordId: candidateRecordId,
-    sourceSystemId: run.source_system_id,
-  });
 }
 
 function parseSqlTimestamp(value: string): Date {
@@ -761,13 +725,6 @@ interface SyncPersistenceStorage {
     bootstrapRunId: string,
   ): PersistedSyncBootstrapSnapshots | undefined;
   isSyncBootstrapRequired(processName: string): boolean;
-  resolveSyncBootstrapPairing(
-    input: ApproveBootstrapMappingInput,
-    decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
-  ): BootstrapMappingDecisionResult;
-  classifySyncBootstrapTargetOnly(
-    input: ClassifyBootstrapTargetOnlyInput,
-  ): void;
   activateSyncBootstrapReview(
     input: ActivateBootstrapReviewInput,
   ): ActivatedBootstrapReview;
@@ -5723,248 +5680,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     });
   }
 
-  public resolveSyncBootstrapPairing(
-    input: ApproveBootstrapMappingInput,
-    decision: 'APPROVE_MAPPING' | 'REJECT_PAIRING',
-  ): BootstrapMappingDecisionResult {
-    return this.database.transaction(() => {
-      const run = this.getReviewableBootstrapRun(input);
-      const outcomeRows = this.database.prepare(`
-        SELECT system_id, external_id, outcome, reason,
-               candidate_ids, evidence, proposal
-        FROM sync_bootstrap_outcomes
-        WHERE bootstrap_run_id = ?
-      `).all(input.bootstrapRunId) as BootstrapProposalOutcomeRow[];
-      const caseRows = this.database.prepare(`
-        SELECT id, system_id, external_id, outcome, reason,
-               candidate_ids, evidence, proposal, state, decision,
-               decision_reason, reviewer, decided_at,
-               approved_source_polling_run_id,
-               approved_target_polling_run_id, approval_valid
-        FROM sync_bootstrap_review_cases
-        WHERE bootstrap_run_id = ?
-          AND required_for_activation = 1
-          AND snapshot_status = 'CURRENT'
-      `).all(input.bootstrapRunId) as BootstrapProposalReviewCaseRow[];
-      const evidence = decodeBootstrapProposalAcceptanceEvidence({
-        outcomes: outcomeRows,
-        reviewCases: caseRows,
-      });
-      const plan = planEngineSyncBootstrapPairingReview({
-        ...evidence,
-        sourceSystemId: run.source_system_id,
-        targetSystemId: run.target_system_id,
-        sourcePollingRunId: run.source_polling_run_id,
-        targetPollingRunId: run.target_polling_run_id,
-        sourceSystemRecordId: input.sourceSystemRecordId,
-        targetSystemRecordId: input.targetSystemRecordId,
-        decision,
-        reviewer: input.reviewer,
-        reason: input.reason,
-      });
-      const caseIds = new Map(
-        caseRows.map((reviewCase) => [
-          bootstrapProposalRecordKey({
-            systemId: reviewCase.system_id,
-            externalId: reviewCase.external_id,
-          }),
-          reviewCase.id,
-        ]),
-      );
-      for (const effect of plan.reviewCases) {
-        const caseId = caseIds.get(
-          bootstrapProposalRecordKey(effect.identity),
-        );
-        if (caseId === undefined) {
-          throw new SyncPersistenceCommandError(
-            'CORRUPT_STATE',
-            'Bootstrap review plan is missing its persisted review case',
-          );
-        }
-        this.database.prepare(`
-          UPDATE sync_bootstrap_review_cases
-          SET state = ?,
-              decision = ?,
-              decision_reason = ?,
-              reviewer = ?,
-              decided_at = ?,
-              approved_source_polling_run_id = ?,
-              approved_target_polling_run_id = ?,
-              approval_valid = ?,
-              proposal = ?,
-              updated_at = ?
-          WHERE id = ?
-        `).run(
-          effect.state,
-          effect.decision,
-          effect.reason,
-          effect.reviewer,
-          effect.reviewedAt,
-          effect.sourcePollingRunId,
-          effect.targetPollingRunId,
-          effect.approvalValid ? 1 : 0,
-          JSON.stringify(effect.proposal),
-          effect.reviewedAt,
-          caseId,
-        );
-      }
-      for (const effect of plan.outcomes) {
-        this.database.prepare(`
-          UPDATE sync_bootstrap_outcomes
-          SET proposal = ?
-          WHERE bootstrap_run_id = ?
-            AND system_id = ?
-            AND external_id = ?
-        `).run(
-          JSON.stringify(effect.proposal),
-          input.bootstrapRunId,
-          effect.identity.systemId,
-          effect.identity.externalId,
-        );
-      }
-      this.advanceSyncBootstrapIfReady(input.bootstrapRunId);
-      const updatedCases = this.database.prepare(`
-        SELECT system_id, external_id, candidate_ids, proposal
-        FROM sync_bootstrap_review_cases
-        WHERE bootstrap_run_id = ?
-          AND required_for_activation = 1
-          AND snapshot_status = 'CURRENT'
-          AND state = 'OPEN'
-      `).all(
-        input.bootstrapRunId,
-      ) as BootstrapPairingReviewCase[];
-      const remainingPairings = new Map<string, {
-        sourceSystemRecordId: string;
-        targetSystemRecordId: string;
-      }>();
-      for (const reviewCase of updatedCases) {
-        const proposal = JSON.parse(
-          reviewCase.proposal,
-        ) as Record<string, unknown>;
-        const decisions = engineSyncBootstrapCurrentPairingDecisions(
-          proposal,
-          run.source_polling_run_id,
-          run.target_polling_run_id,
-        );
-        for (const candidateId of
-          JSON.parse(reviewCase.candidate_ids) as string[]) {
-          const pairing = pairingForCandidate(reviewCase, candidateId, run);
-          const decided = decisions.some((entry) =>
-            entry.sourceSystemRecordId === pairing.sourceSystemRecordId &&
-            entry.targetSystemRecordId === pairing.targetSystemRecordId
-          );
-          if (!decided) {
-            remainingPairings.set(
-              `${pairing.sourceSystemRecordId}\0${pairing.targetSystemRecordId}`,
-              pairing,
-            );
-          }
-        }
-      }
-      return {
-        resolvedCaseCount: plan.reviewCases.filter(
-          (effect) => effect.state === 'RESOLVED',
-        ).length,
-        sourceSystemRecordId: input.sourceSystemRecordId,
-        targetSystemRecordId: input.targetSystemRecordId,
-        remainingPairings: [...remainingPairings.values()],
-      };
-    })();
-  }
-
-  public classifySyncBootstrapTargetOnly(
-    input: ClassifyBootstrapTargetOnlyInput,
-  ): void {
-    if (input.classification !== 'UNMANAGED') {
-      throw new Error(
-        'Bootstrap target-only classification requires UNMANAGED',
-      );
-    }
-
-    this.database.transaction(() => {
-      const run = this.getReviewableBootstrapRun(input);
-      const outcomeRows = this.database.prepare(`
-        SELECT system_id, external_id, outcome, reason,
-               candidate_ids, evidence, proposal
-        FROM sync_bootstrap_outcomes
-        WHERE bootstrap_run_id = ?
-      `).all(input.bootstrapRunId) as BootstrapProposalOutcomeRow[];
-      const caseRows = this.database.prepare(`
-        SELECT id, system_id, external_id, outcome, reason,
-               candidate_ids, evidence, proposal, state, decision,
-               decision_reason, reviewer, decided_at,
-               approved_source_polling_run_id,
-               approved_target_polling_run_id, approval_valid
-        FROM sync_bootstrap_review_cases
-        WHERE bootstrap_run_id = ?
-          AND required_for_activation = 1
-          AND snapshot_status = 'CURRENT'
-      `).all(input.bootstrapRunId) as BootstrapProposalReviewCaseRow[];
-      const evidence = decodeBootstrapProposalAcceptanceEvidence({
-        outcomes: outcomeRows,
-        reviewCases: caseRows,
-      });
-      const plan = planEngineSyncBootstrapTargetClassification({
-        ...evidence,
-        sourceSystemId: run.source_system_id,
-        targetSystemId: run.target_system_id,
-        sourcePollingRunId: run.source_polling_run_id,
-        targetPollingRunId: run.target_polling_run_id,
-        targetSystemRecordId: input.targetSystemRecordId,
-        classification: input.classification,
-        reviewer: input.reviewer,
-        reason: input.reason,
-      });
-      if (plan.reviewCase === undefined || plan.outcome === undefined) return;
-      const caseId = caseRows.find((reviewCase) =>
-        reviewCase.system_id === plan.reviewCase.identity.systemId &&
-        reviewCase.external_id === plan.reviewCase.identity.externalId
-      )?.id;
-      if (caseId === undefined) {
-        throw new SyncPersistenceCommandError(
-          'CORRUPT_STATE',
-          'Bootstrap classification plan is missing its review case',
-        );
-      }
-      this.database.prepare(`
-        UPDATE sync_bootstrap_review_cases
-        SET state = 'RESOLVED',
-            decision = 'CLASSIFY_TARGET_ONLY',
-            decision_reason = ?,
-            reviewer = ?,
-            decided_at = ?,
-            approved_source_polling_run_id = ?,
-            approved_target_polling_run_id = ?,
-            approval_valid = 1,
-            proposal = ?,
-            updated_at = ?
-        WHERE id = ?
-      `).run(
-        plan.reviewCase.reason,
-        plan.reviewCase.reviewer,
-        plan.reviewCase.reviewedAt,
-        plan.reviewCase.sourcePollingRunId,
-        plan.reviewCase.targetPollingRunId,
-        JSON.stringify(plan.reviewCase.proposal),
-        plan.reviewCase.reviewedAt,
-        caseId,
-      );
-      this.database.prepare(`
-        UPDATE sync_bootstrap_outcomes
-        SET proposal = ?
-        WHERE bootstrap_run_id = ?
-          AND system_id = ?
-          AND external_id = ?
-      `).run(
-        JSON.stringify(plan.outcome.proposal),
-        input.bootstrapRunId,
-        plan.outcome.identity.systemId,
-        plan.outcome.identity.externalId,
-      );
-      this.advanceSyncBootstrapIfReady(input.bootstrapRunId);
-    })();
-  }
-
   public activateSyncBootstrapReview(
     input: ActivateBootstrapReviewInput,
   ): ActivatedBootstrapReview {
@@ -6385,57 +6100,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           delivery_error = ?
       WHERE id = ?
     `).run(result.status, result.delivery_error, transactionId);
-  }
-
-  private getReviewableBootstrapRun(
-    input: Pick<
-      ApproveBootstrapMappingInput,
-      | 'bootstrapRunId'
-      | 'expectedSourcePollingRunId'
-      | 'expectedTargetPollingRunId'
-    >,
-  ): ReviewableBootstrapRun {
-    const run = this.database.prepare(`
-      SELECT process_name, source_system_id, target_system_id,
-             source_polling_run_id, target_polling_run_id
-      FROM sync_bootstrap_runs
-      WHERE id = ?
-        AND status IN ('AWAITING_REVIEW', 'AWAITING_ACTIVATION')
-    `).get(input.bootstrapRunId) as
-      | {
-          process_name: string;
-          source_system_id: string;
-          target_system_id: string;
-          source_polling_run_id: string | null;
-          target_polling_run_id: string | null;
-        }
-      | undefined;
-    if (
-      run === undefined ||
-      run.source_polling_run_id === null ||
-      run.target_polling_run_id === null
-    ) {
-      throw new Error(
-        `Sync Bootstrap run ${input.bootstrapRunId} is not reviewable`,
-      );
-    }
-    const latest = this.getLatestSyncBootstrapRun(run.process_name);
-    if (latest?.id !== input.bootstrapRunId) {
-      throw new Error(
-        `Sync Bootstrap run ${input.bootstrapRunId} is not the current run`,
-      );
-    }
-    if (
-      run.source_polling_run_id !== input.expectedSourcePollingRunId ||
-      run.target_polling_run_id !== input.expectedTargetPollingRunId
-    ) {
-      throw new Error('Bootstrap review snapshot versions do not match');
-    }
-    return {
-      ...run,
-      source_polling_run_id: run.source_polling_run_id,
-      target_polling_run_id: run.target_polling_run_id,
-    };
   }
 
   private syncBootstrapNeedsReview(
