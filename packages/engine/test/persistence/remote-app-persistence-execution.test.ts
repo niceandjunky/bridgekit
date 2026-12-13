@@ -590,6 +590,52 @@ describe.each([
         }
       });
 
+    it('treats matched idempotent Schedule effects as no change',
+      async () => {
+        const execute = vi.fn<
+          AsyncEntityPersistenceDatabase['execute']
+        >(async () => ({ rows: [], affectedRows: 0 }));
+        const session: AsyncAppPersistenceSession = {
+          dialect,
+          execute,
+          transaction: (operation) => operation({ execute }),
+          health: async () => ({ dialect, healthy: true }),
+          close: async () => undefined,
+        };
+        const persistence = new RemoteAppPersistence(
+          session,
+          undefined,
+          {},
+          selectRemoteAppPersistenceExecution(dialect),
+        );
+        try {
+          const schedule =
+            getSelectedSyncStorageCapabilities(persistence).schedule;
+          await expect(schedule.register({
+            processName: 'process-1',
+            sourceSystem: 'source-1',
+            eventType: 'sync',
+            bootstrapPolicy: 'none',
+            recurrence: { type: 'hourly', minute: 15 },
+            timeZone: 'UTC',
+            enabled: true,
+            nextDueAt: '2030-01-01T02:00:00.000Z',
+          })).resolves.toEqual({ kind: 'NO_CHANGE', affectedRows: 0 });
+          await expect(schedule.applyBootstrapGate({
+            processName: 'process-1',
+            required: false,
+          })).resolves.toEqual({ kind: 'NO_CHANGE', affectedRows: 0 });
+          await expect(schedule.applyIntent({
+            processName: 'process-1',
+            bootstrapWasEnabled: null,
+            enabled: true,
+            revisionIncrement: 0,
+          })).resolves.toEqual({ kind: 'NO_CHANGE', affectedRows: 0 });
+        } finally {
+          await persistence.close();
+        }
+      });
+
     it('loads normalized TAR facts and orders concrete delete effects',
       async () => {
         const execute = vi.fn<

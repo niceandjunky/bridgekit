@@ -141,6 +141,7 @@ export function createRemoteSyncStorageCapabilities(
               ],
             )).affectedRows,
             expectedRows: 1,
+            zero: 'NO_CHANGE',
           });
         },
       }),
@@ -216,6 +217,7 @@ export function createRemoteSyncStorageCapabilities(
             ],
           )).affectedRows,
           expectedRows: 1,
+          zero: 'NO_CHANGE',
         }),
       }),
       applyIntent: (effect) => runSyncStorageOperation({
@@ -246,6 +248,7 @@ export function createRemoteSyncStorageCapabilities(
             operation,
             affectedRows: updated.affectedRows,
             expectedRows: 1,
+            zero: 'NO_CHANGE',
           });
         },
       }),

@@ -4,7 +4,6 @@ import { z } from 'zod';
 import {
   EntityPersistenceRegistry,
   emptyAsyncEntityPersistenceContribution,
-  type AsyncEntityPersistenceDatabase,
   type AsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import {
@@ -98,6 +97,7 @@ import {
   type EngineSyncReconciliationHandoffSnapshot,
 } from './engine-sync-reconciliation-transition.js';
 import {
+  engineSyncScheduleRegistrationFromStorage,
   engineSyncBootstrapRequired,
   executeAsyncEngineSyncManualRunAdmissionTransition,
   executeAsyncEngineSyncScheduleIntentTransition,
@@ -123,14 +123,9 @@ import {
 } from './engine-sync-bootstrap-review-transition.js';
 import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
 import {
-  hasSelectedSyncStorageCapabilities,
   getSelectedSyncStorageCapabilities,
-  registerSelectedSyncStorageCapabilities,
   type SyncScheduleStorageSnapshot,
 } from './sync-storage-capabilities.js';
-import {
-  createRemoteSyncStorageCapabilities,
-} from './remote-app-persistence-execution.js';
 import type {
   AsyncPersistenceModule,
   CompleteSyncClaimCommand,
@@ -222,30 +217,6 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     contributions?: SyncPersistenceContributionsProvider,
   ) {
     this.#database = database;
-    if (!hasSelectedSyncStorageCapabilities(database)) {
-      const host = {
-        database,
-        transaction: <Result>(
-          operation: (
-            transactionDatabase: AsyncEntityPersistenceDatabase,
-          ) => Promise<Result>,
-        ): Promise<Result> => database.transaction(
-          (transaction) => operation(transaction),
-        ),
-      };
-      registerSelectedSyncStorageCapabilities(
-        database,
-        createRemoteSyncStorageCapabilities({
-          dialect: 'postgres',
-          syncStatements: {
-            read: (_host, operation, parameters = []) =>
-              database.execute(operation, parameters),
-            write: (_host, operation, parameters = []) =>
-              database.execute(operation, parameters),
-          },
-        }, host),
-      );
-    }
     const isEntityPersistence =
       'asynchronous' in entityPersistenceOrOptions &&
       entityPersistenceOrOptions.asynchronous === true;
@@ -341,7 +312,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
                 }
               : {}),
           });
-          return scheduleRegistration(
+          return engineSyncScheduleRegistrationFromStorage(
             await this.requireScheduleIn(database, processName),
           );
         },
@@ -3507,26 +3478,6 @@ async function advancePostgresSyncProcess(
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-function scheduleRegistration(
-  row: SyncScheduleStorageSnapshot,
-): SyncScheduleRegistration {
-  return {
-    processName: row.processName,
-    sourceSystem: row.sourceSystem,
-    eventType: row.eventType,
-    bootstrapPolicy: row.bootstrapPolicy,
-    revision: String(row.revision),
-    recurrence: row.recurrence as SyncScheduleRegistration['recurrence'],
-    timeZone: row.timeZone,
-    enabled: row.enabled,
-    nextDueAt: row.nextDueAt,
-    lastOccurrenceAt: row.lastOccurrenceAt === null
-      ? undefined
-      : row.lastOccurrenceAt,
-    activeRunId: row.activeRunId ?? undefined,
-  };
 }
 
 async function requireScheduleStorage(

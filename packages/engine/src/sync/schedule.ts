@@ -37,6 +37,7 @@ import {
   executeSyncEngineSyncManualRunAdmissionTransition,
   executeSyncEngineSyncScheduleBootstrapTransition,
   executeSyncEngineSyncScheduleIntentTransition,
+  engineSyncScheduleRegistrationFromStorage,
   planEngineSyncOccurrenceIdentity,
   type EngineSyncOccurrenceIdentity,
 } from '../persistence/engine-sync-schedule-transition.js';
@@ -495,7 +496,9 @@ export class SyncScheduleService {
 
   private loadSchedule(processName: string): SyncScheduleRegistration | undefined {
     const row = this.loadScheduleStorage(processName);
-    return row === undefined ? undefined : this.toRegistration(row);
+    return row === undefined
+      ? undefined
+      : engineSyncScheduleRegistrationFromStorage(row);
   }
 
   private loadScheduleStorage(
@@ -541,26 +544,6 @@ export class SyncScheduleService {
         return this.loadScheduleOrThrow(processName);
       },
     });
-  }
-
-  private toRegistration(
-    row: SyncScheduleStorageSnapshot,
-  ): SyncScheduleRegistration {
-    return {
-      processName: row.processName,
-      sourceSystem: row.sourceSystem,
-      eventType: row.eventType,
-      bootstrapPolicy: row.bootstrapPolicy,
-      revision: String(row.revision),
-      recurrence: row.recurrence as SyncScheduleRegistration['recurrence'],
-      timeZone: row.timeZone,
-      enabled: row.enabled,
-      nextDueAt: row.nextDueAt,
-      ...(row.lastOccurrenceAt === null
-        ? {}
-        : { lastOccurrenceAt: row.lastOccurrenceAt }),
-      ...(row.activeRunId === null ? {} : { activeRunId: row.activeRunId }),
-    };
   }
 
   private loadRunOrThrow(runId: string): SyncOccurrenceStorageSnapshot {

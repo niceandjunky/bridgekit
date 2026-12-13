@@ -4,6 +4,10 @@ import type {
   SyncPersistenceBootstrapInspection,
   RequestManualSyncRunInput,
 } from '../contracts/sync-persistence.js';
+import type { SyncScheduleRegistration } from '../contracts/sync-schedule.js';
+import type {
+  SyncScheduleStorageSnapshot,
+} from './sync-storage-capabilities.js';
 
 type EngineSyncScheduleTransitionMethod<Result> = Result | Promise<Result>;
 type ManualRunRejectionReason =
@@ -29,6 +33,28 @@ export interface EngineSyncOccurrenceIdentity {
     readonly processName: string;
     readonly scheduledOccurrenceAt: string;
     readonly manual?: true;
+  };
+}
+
+export function engineSyncScheduleRegistrationFromStorage(
+  row: SyncScheduleStorageSnapshot,
+): SyncScheduleRegistration {
+  return {
+    processName: row.processName,
+    sourceSystem: row.sourceSystem,
+    eventType: row.eventType,
+    bootstrapPolicy: row.bootstrapPolicy,
+    revision: String(row.revision),
+    recurrence: row.recurrence as SyncScheduleRegistration['recurrence'],
+    timeZone: row.timeZone,
+    enabled: row.enabled,
+    nextDueAt: row.nextDueAt,
+    ...(row.lastOccurrenceAt === null
+      ? {}
+      : { lastOccurrenceAt: row.lastOccurrenceAt }),
+    ...(row.activeRunId === null
+      ? {}
+      : { activeRunId: row.activeRunId }),
   };
 }
 

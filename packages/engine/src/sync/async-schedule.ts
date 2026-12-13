@@ -27,6 +27,7 @@ import {
 import { nextOccurrence } from './schedule-recurrence.js';
 import {
   executeAsyncEngineSyncScheduleBootstrapTransition,
+  engineSyncScheduleRegistrationFromStorage,
   planEngineSyncOccurrenceIdentity,
 } from '../persistence/engine-sync-schedule-transition.js';
 import {
@@ -472,7 +473,9 @@ export class AsyncSyncScheduleService {
     processName: string,
   ): Promise<SyncScheduleRegistration | undefined> {
     const row = await this.loadScheduleStorage(database, processName);
-    return row === undefined ? undefined : this.toRegistration(row);
+    return row === undefined
+      ? undefined
+      : engineSyncScheduleRegistrationFromStorage(row);
   }
 
   private async loadScheduleStorage(
@@ -543,28 +546,6 @@ export class AsyncSyncScheduleService {
     if (this.database.driver !== 'postgres') return sql;
     let index = 0;
     return sql.replaceAll('?', () => `$${index += 1}`);
-  }
-
-  private toRegistration(
-    row: SyncScheduleStorageSnapshot,
-  ): SyncScheduleRegistration {
-    return {
-      processName: row.processName,
-      sourceSystem: row.sourceSystem,
-      eventType: row.eventType,
-      bootstrapPolicy: row.bootstrapPolicy,
-      revision: String(row.revision),
-      recurrence: row.recurrence as SyncScheduleRegistration['recurrence'],
-      timeZone: row.timeZone,
-      enabled: row.enabled,
-      nextDueAt: row.nextDueAt,
-      ...(row.lastOccurrenceAt === null
-        ? {}
-        : { lastOccurrenceAt: row.lastOccurrenceAt }),
-      ...(row.activeRunId === null
-        ? {}
-        : { activeRunId: row.activeRunId }),
-    };
   }
 
   private toClaim(row: SyncOccurrenceStorageSnapshot): SyncRunClaim {
