@@ -97,13 +97,13 @@ function mappingKey(
 }
 
 export class AppDatabaseClient implements AppClient {
-  private readonly persistence: AppPersistenceFacade;
+  private readonly facade: AppPersistenceFacade;
 
   public constructor(
     database: AppPersistence | AsyncAppPersistence,
     contribution?: AsyncEntityPersistenceContribution,
   ) {
-    this.persistence = createAppPersistenceFacade(database, contribution);
+    this.facade = createAppPersistenceFacade(database, contribution);
   }
 
   public async resolveCanonicalIdentity(
@@ -112,7 +112,7 @@ export class AppDatabaseClient implements AppClient {
     external_id: AppIdentifier,
   ): Promise<AppIdentifier | null> {
     try {
-      return await this.persistence.resolveCanonicalIdentity({
+      return await this.facade.resolveCanonicalIdentity({
         entityId: String(entity_id),
         system: system_id,
         externalId: String(external_id),
@@ -128,7 +128,7 @@ export class AppDatabaseClient implements AppClient {
     target_system: string,
   ): Promise<AppIdentifier | null> {
     try {
-      return await this.persistence.resolveTargetMapping({
+      return await this.facade.resolveTargetMapping({
         entityId: String(entity_id),
         internalId: String(internal_id),
         targetSystem: target_system,
@@ -145,7 +145,7 @@ export class AppDatabaseClient implements AppClient {
     external_id: AppIdentifier,
   ): Promise<void> {
     try {
-      await this.persistence.replaceMapping({
+      await this.facade.replaceMapping({
         entityId: String(entity_id),
         internalId: String(internal_id),
         system: target_system,
@@ -162,7 +162,7 @@ export class AppDatabaseClient implements AppClient {
     target_system: string,
   ): Promise<void> {
     try {
-      await this.persistence.archiveMapping({
+      await this.facade.archiveMapping({
         entityId: String(entity_id),
         internalId: String(internal_id),
         system: target_system,
@@ -179,7 +179,7 @@ export class AppDatabaseClient implements AppClient {
     projection: Readonly<Record<string, unknown>>,
   ): Promise<void> {
     try {
-      await this.persistence.recordDeliveredProjection({
+      await this.facade.recordDeliveredProjection({
         entityId: String(entity_id),
         internalId: String(internal_id),
         targetSystem: target_system,
@@ -203,7 +203,7 @@ export class AppDatabaseClient implements AppClient {
     projection: Readonly<Record<string, unknown>> | undefined,
   ): Promise<void> {
     try {
-      await this.persistence.persistDeliveryState({
+      await this.facade.persistDeliveryState({
         operation,
         entityId: String(intent.entityId),
         internalId: String(intent.internalId),
@@ -228,7 +228,7 @@ export class AppDatabaseClient implements AppClient {
     external_id: AppIdentifier,
   ): Promise<void> {
     try {
-      await this.persistence.archiveMappingByExternalId({
+      await this.facade.archiveMappingByExternalId({
         entityId: String(entity_id),
         system: target_system,
         externalId: String(external_id),
