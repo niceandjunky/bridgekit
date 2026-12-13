@@ -12,9 +12,6 @@ import type {
   DatabaseConnection,
 } from '../../src/persistence/database.js';
 import { SyncScheduleService } from '../../src/sync/schedule.js';
-import {
-  LegacySyncSchedulePersistence,
-} from '../../src/persistence/legacy-sync-schedule.js';
 import { AsyncSyncScheduleService } from '../../src/sync/async-schedule.js';
 import {
   createRemoteSyncPersistence,
@@ -551,6 +548,7 @@ describe('SyncScheduleService', () => {
   it('registers through the canonical Sync Persistence operation', () => {
     const database = initializeDatabase(':memory:');
     databases.push(database);
+    expect('lockSyncSchedule' in database.sync).toBe(false);
     const register = vi.spyOn(database.sync, 'registerSyncSchedule');
     const definition = createAdvancementDefinition(
       'canonical-registration-delegation',
@@ -572,10 +570,6 @@ describe('SyncScheduleService', () => {
       const register = vi.spyOn(
         database.sync,
         'registerSyncSchedule',
-      );
-      const lockSchedule = vi.spyOn(
-        database.sync,
-        'lockSyncSchedule',
       );
       const claimSchedule = vi.spyOn(
         database.sync,
@@ -602,7 +596,6 @@ describe('SyncScheduleService', () => {
         ...definition,
         now,
       });
-      expect(lockSchedule).toHaveBeenCalledWith(definition.processName);
       expect(claimSchedule).toHaveBeenCalledWith({
         processName: definition.processName,
         leaseOwner: 'worker-a',
@@ -625,7 +618,6 @@ describe('SyncScheduleService', () => {
     async () => {
       const database = initializeDatabase(':memory:');
       databases.push(database);
-      const lockSchedule = vi.spyOn(database.sync, 'lockSyncSchedule');
       const claimSchedule = vi.spyOn(database.sync, 'claimSyncSchedule');
       const retryRun = vi.spyOn(database.sync, 'retrySyncRun');
       const definition = createAdvancementDefinition(
@@ -643,7 +635,6 @@ describe('SyncScheduleService', () => {
         },
       });
 
-      expect(lockSchedule).toHaveBeenCalledWith(definition.processName);
       expect(claimSchedule).toHaveBeenCalledWith({
         processName: definition.processName,
         leaseOwner: 'worker-a',
@@ -676,7 +667,7 @@ describe('SyncScheduleService', () => {
       const now = new Date('2026-01-10T10:30:00.000Z');
 
       await expect(
-        new LegacySyncSchedulePersistence(database).advance(
+        new SyncScheduleService(database).advance(
           definition,
           {
             owner: 'worker-a',

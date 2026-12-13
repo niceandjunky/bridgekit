@@ -1090,6 +1090,70 @@ describe('architecture boundaries', () => {
     );
   });
 
+  it('keeps Sync worker callbacks on the focused persistence seam', () => {
+    const workerPath = path.join(
+      enginePackageSourceRoot,
+      'workers/sync-schedule-worker.ts',
+    );
+    const workerSource = readFileSync(workerPath, 'utf8');
+
+    expect(workerSource).not.toMatch(
+      /LegacySync(?:Claim|Bootstrap)Processor|adaptSync(?:Claim|Bootstrap)Processor/,
+    );
+    expect(workerSource).not.toContain(
+      '/** @deprecated Temporary compatibility for broad callback registrations. */',
+    );
+  });
+
+  it('keeps SQLite Sync Persistence on its canonical module', () => {
+    const obsoletePaths = enginePackageModules
+      .filter(({ relativePath, contents }) =>
+        relativePath === 'persistence/legacy-sync-schedule.ts'
+        || contents.includes('LegacySyncSchedulePersistence'))
+      .map(({ relativePath }) => relativePath);
+
+    expect(obsoletePaths).toEqual([]);
+  });
+
+  it('keeps Schedule Runtime on Sync Persistence operations', () => {
+    const scheduleModules = enginePackageModules.filter(({ relativePath }) =>
+      relativePath === 'sync/schedule.ts'
+      || relativePath === 'sync/async-schedule.ts');
+    const violations = scheduleModules.flatMap(
+      ({ relativePath, contents }) => [
+        ...(
+          /\b(?:prepare|execute|transaction)\s*\(|getSelectedSyncStorageCapabilities|InternalSyncSchedulePersistence/.test(
+            contents,
+          )
+            ? [relativePath]
+            : []),
+      ],
+    );
+
+    expect(scheduleModules.map(({ relativePath }) => relativePath).sort())
+      .toEqual(['sync/async-schedule.ts', 'sync/schedule.ts']);
+    expect(violations).toEqual([]);
+  });
+
+  it('contracts the APP Sync facade to Sync Persistence', () => {
+    const contractPath = path.join(
+      enginePackageSourceRoot,
+      'persistence/app-persistence-contract.ts',
+    );
+    const contractSource = readFileSync(contractPath, 'utf8');
+
+    expect(contractSource).not.toContain('InternalSyncSchedulePersistence');
+    expect(contractSource).not.toMatch(
+      /\blockSyncSchedule\s*\(/,
+    );
+    expect(contractSource).toMatch(
+      /readonly sync: SyncPersistenceModule;/,
+    );
+    expect(contractSource).toMatch(
+      /readonly sync: AsyncPersistenceModule<SyncPersistenceModule>;/,
+    );
+  });
+
   it('keeps Cornerstone Drivers on the Baseline transport seam', () => {
     const expectedBaselineConsumers = [
       'drivers/cornerstone/learning-client.ts',

@@ -1320,7 +1320,6 @@ export interface SynchronousSyncPersistenceOperations {
   registerSyncSchedule(
     input: RegisterSyncScheduleInput,
   ): SyncScheduleRegistration;
-  lockSyncSchedule(processName: string): void;
   loadSyncSchedule(
     processName: string,
   ): SyncScheduleRegistration | undefined;
@@ -1347,7 +1346,6 @@ export interface AsyncSyncPersistenceOperations {
   registerSyncSchedule(
     input: RegisterSyncScheduleInput,
   ): Promise<SyncScheduleRegistration>;
-  lockSyncSchedule(processName: string): Promise<void>;
   loadSyncSchedule(
     processName: string,
   ): Promise<SyncScheduleRegistration | undefined>;
@@ -1378,7 +1376,6 @@ export interface SyncPersistenceModule {
   registerSyncSchedule(
     input: RegisterSyncScheduleInput,
   ): SyncScheduleRegistration;
-  lockSyncSchedule(processName: string): void;
   loadSyncSchedule(
     processName: string,
   ): SyncScheduleRegistration | undefined;
@@ -1534,9 +1531,7 @@ export type AsyncSyncPersistenceModule = {
 
 /**
  * Focused persistence capability for asynchronous Client Project Sync
- * callbacks. The Worker temporarily accepts callbacks typed with the former
- * full APP Persistence shape and adapts them at this boundary; that bridge
- * will be retired after Client Projects migrate.
+ * callbacks.
  */
 export interface AsyncSyncPersistenceConnection {
   readonly sync: AsyncSyncPersistenceModule;

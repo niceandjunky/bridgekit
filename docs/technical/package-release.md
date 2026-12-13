@@ -61,11 +61,9 @@ Asynchronous `processSyncClaim` and `processSyncBootstrap` callbacks should
 declare `AsyncSyncPersistenceConnection` from
 `@niceandjunky/bridgekit-engine`. That capability exposes only `sync`; it
 deliberately excludes APP-wide close, transaction, TAR, and SQL methods. The
-Worker temporarily adapts registrations typed with the former full
-`AsyncAppPersistence` shape through the focused callback boundary, so existing
-callbacks that consume supported `sync` operations continue to work. New
-templates use the narrow type. The broad callback compatibility form is
-temporary and will be removed in the later persistence-contract contraction.
+Sync Worker publishes only this focused connection to process and Bootstrap
+modules; registrations typed with the former full `AsyncAppPersistence` shape
+must migrate to `AsyncSyncPersistenceConnection`.
 
 Repositories should execute portable, parameterized SQL through the supplied
 session rather than retain a vendor client or a synchronous SQLite callback.
