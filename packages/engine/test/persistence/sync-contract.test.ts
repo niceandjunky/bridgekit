@@ -50,12 +50,13 @@ if (liveAppDatabaseCases().length === 0) {
 }
 
 describe('Sync persistence facade', () => {
-  it('exposes only the runtime persistence capabilities Sync composes', () => {
+  it('exposes the supported runtime persistence capabilities', () => {
     expect(Object.keys(persistenceFacade).sort()).toEqual([
       'SyncBootstrapInspectionError',
       'SyncPersistenceCommandError',
       'SyncPersistenceOperationError',
       'composeSyncPersistenceContributionFactories',
+      'createAppPersistenceFacade',
       'defineSyncPersistenceContribution',
       'openAsyncAppPersistence',
       'openReadOnlySyncBootstrapInspection',
