@@ -1040,19 +1040,23 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
     let inspection: SyncPersistenceBootstrapInspection |
       SyncPersistenceBootstrapRefreshInspection;
     if (persistenceCommand.kind === 'ACTIVATE_BOOTSTRAP') {
-      inspection = await executeEngineSyncBootstrapActivationCommand({
-        activate: () => this.executeBootstrap(persistenceCommand),
-        recordFailure: async (failureMessage) => {
-          await this.transaction(async (database) => {
+      const outcome = await this.transaction((database) =>
+        executeEngineSyncBootstrapActivationCommand({
+          checkpoint: (operation) => database.checkpoint(operation),
+          activate: () =>
+            this.executeBootstrapIn(database, persistenceCommand),
+          recordFailure: async (failureMessage) => {
             await this.failBootstrapIn(
               database,
               persistenceCommand,
               failureMessage,
               ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
             );
-          });
-        },
-      });
+          },
+        }),
+      );
+      if (outcome.kind === 'FAILED') throw outcome.error;
+      inspection = outcome.value;
     } else {
       inspection = persistenceCommand.kind === 'REFRESH_BOOTSTRAP'
         ? await this.refreshBootstrapIn(persistenceCommand)
@@ -1174,7 +1178,15 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
   private async executeBootstrap(
     command: ImmediateSyncBootstrapCommand,
   ): Promise<SyncPersistenceBootstrapInspection> {
-    return this.transaction(async (database) => {
+    return this.transaction((database) =>
+      this.executeBootstrapIn(database, command)
+    );
+  }
+
+  private async executeBootstrapIn(
+    database: SyncDatabase,
+    command: ImmediateSyncBootstrapCommand,
+  ): Promise<SyncPersistenceBootstrapInspection> {
       if (command.kind === 'BEGIN_BOOTSTRAP') {
         const bootstrapStorage = getSelectedSyncStorageCapabilities(database)
           .bootstrap;
@@ -1338,7 +1350,6 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         await this.activateBootstrapIn(database, command, inspection);
       }
       return this.inspectBootstrapIn(database, command);
-    });
   }
 
   private async acceptBootstrapProposalsIn(

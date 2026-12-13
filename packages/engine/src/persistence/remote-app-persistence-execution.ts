@@ -197,12 +197,55 @@ export function createRemoteSyncPersistenceDatabase(
         transaction: (nested) => nested(database),
       })),
     ),
+    checkpoint: (operation) =>
+      runRemoteSyncTransactionCheckpoint(execution, host, operation),
   };
   registerSelectedSyncStorageCapabilities(
     database,
     createRemoteSyncStorageCapabilities(execution, host),
   );
   return database;
+}
+
+async function runRemoteSyncTransactionCheckpoint<Result>(
+  execution: RemoteAppPersistenceExecution,
+  host: RemoteAppPersistenceExecutionHost,
+  operation: () => Promise<Result>,
+): Promise<
+  | { readonly kind: 'COMPLETED'; readonly value: Result }
+  | { readonly kind: 'ROLLED_BACK'; readonly error: unknown }
+> {
+  const savepoint = 'bridgekit_sync_bootstrap_activation';
+  await execution.execute(
+    host.database,
+    `SAVEPOINT ${savepoint}`,
+  );
+  try {
+    const value = await operation();
+    await execution.execute(
+      host.database,
+      `RELEASE SAVEPOINT ${savepoint}`,
+    );
+    return { kind: 'COMPLETED', value };
+  } catch (error) {
+    try {
+      await execution.execute(
+        host.database,
+        `ROLLBACK TO SAVEPOINT ${savepoint}`,
+      );
+      await execution.execute(
+        host.database,
+        `RELEASE SAVEPOINT ${savepoint}`,
+      );
+    } catch (recoveryError) {
+      throw new AggregateError(
+        [error, recoveryError],
+        'Bootstrap activation checkpoint recovery failed',
+        { cause: recoveryError },
+      );
+    }
+    return { kind: 'ROLLED_BACK', error };
+  }
 }
 
 export function createRemoteSyncStorageCapabilities(

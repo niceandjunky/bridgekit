@@ -105,23 +105,33 @@ export async function executeEngineSyncBootstrapActivationTransition<Result>(
 }
 
 export interface EngineSyncBootstrapActivationCommandEffects<Result> {
+  checkpoint(
+    operation: () => Promise<Result>,
+  ): Promise<
+    | { readonly kind: 'COMPLETED'; readonly value: Result }
+    | { readonly kind: 'ROLLED_BACK'; readonly error: unknown }
+  >;
   activate(): Promise<Result>;
   recordFailure(message: string): Promise<void>;
 }
 
+export type EngineSyncBootstrapActivationCommandOutcome<Result> =
+  | { readonly kind: 'COMPLETED'; readonly value: Result }
+  | { readonly kind: 'FAILED'; readonly error: unknown };
+
 export async function executeEngineSyncBootstrapActivationCommand<Result>(
   effects: EngineSyncBootstrapActivationCommandEffects<Result>,
-): Promise<Result> {
-  try {
-    return await effects.activate();
-  } catch (error) {
-    const failureMessage =
-      engineSyncBootstrapActivationFailureMessage(error);
-    if (failureMessage !== undefined) {
-      await effects.recordFailure(failureMessage);
-    }
-    throw error;
+): Promise<EngineSyncBootstrapActivationCommandOutcome<Result>> {
+  const checkpoint = await effects.checkpoint(effects.activate);
+  if (checkpoint.kind === 'COMPLETED') {
+    return { kind: 'COMPLETED', value: checkpoint.value };
   }
+  const failureMessage =
+    engineSyncBootstrapActivationFailureMessage(checkpoint.error);
+  if (failureMessage !== undefined) {
+    await effects.recordFailure(failureMessage);
+  }
+  return { kind: 'FAILED', error: checkpoint.error };
 }
 
 export function evaluateEngineSyncBootstrapActivation(input:

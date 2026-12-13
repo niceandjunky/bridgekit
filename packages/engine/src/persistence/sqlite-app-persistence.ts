@@ -727,11 +727,6 @@ interface SyncPersistenceStorage {
   beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
   awaitSyncBootstrap(input: BeginSyncBootstrapInput): void;
   completeSyncBootstrap(report: SyncBootstrapReport): void;
-  failSyncBootstrap(
-    processName: string,
-    bootstrapRunId: string,
-    message: string,
-  ): void;
   getLatestSyncBootstrapRun(
     processName: string,
   ): PersistedSyncBootstrapRun | undefined;
@@ -739,6 +734,12 @@ interface SyncPersistenceStorage {
     bootstrapRunId: string,
   ): PersistedSyncBootstrapSnapshots | undefined;
   isSyncBootstrapRequired(processName: string): boolean;
+  checkpointSyncBootstrapActivation<Result>(
+    operation: () => Result | Promise<Result>,
+  ): Promise<
+    | { readonly kind: 'COMPLETED'; readonly value: Result }
+    | { readonly kind: 'ROLLED_BACK'; readonly error: unknown }
+  >;
   recordSyncProcess(input: RecordSyncProcessInput): void;
   completeSyncProcess(input: CompleteSyncProcessInput): void;
   updateSyncProcessDeliveryStatus(transactionId: string): void;
@@ -1616,22 +1617,27 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (persistenceCommand.kind === 'ACTIVATE_BOOTSTRAP') {
-      return executeEngineSyncBootstrapActivationCommand({
-        activate: () => this.entitySession.transaction(async () =>
-          await this.#execute(persistenceCommand),
-        ),
-        recordFailure: (failureMessage) =>
-          this.entitySession.transaction(() => {
-            this.#persistence.failSyncBootstrap(
+      return this.entitySession.transaction(async () =>
+        executeEngineSyncBootstrapActivationCommand({
+          checkpoint: (operation) =>
+            this.#persistence.checkpointSyncBootstrapActivation(operation),
+          activate: async () => await this.#execute(persistenceCommand),
+          recordFailure: async (failureMessage) => {
+            this.#failBootstrapIn(
               command.processName,
               command.bootstrapRunId,
               failureMessage,
+              ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
             );
-          }),
-      }).then((inspection) => ({
-        kind: command.kind,
-        inspection,
-      }) as SyncBootstrapOperatorPersistenceResult);
+          },
+        }),
+      ).then((outcome) => {
+        if (outcome.kind === 'FAILED') throw outcome.error;
+        return {
+          kind: command.kind,
+          inspection: outcome.value,
+        } as SyncBootstrapOperatorPersistenceResult;
+      });
     }
     return {
       kind: command.kind,
@@ -1643,6 +1649,63 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     input: Omit<CompleteSyncBootstrapCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection {
     return this.#execute({ kind: 'COMPLETE_BOOTSTRAP', ...input });
+  }
+
+  #failBootstrapIn(
+    processName: string,
+    bootstrapRunId: string,
+    message: string,
+    allowedStatuses: readonly PersistedSyncBootstrapRun['status'][],
+  ): void {
+    const storage = getSelectedSyncStorageCapabilities(this.#persistence);
+    const loaded = storage.bootstrap.loadForUpdate({ bootstrapRunId });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous Bootstrap storage returned a Promise');
+    }
+    const run = loaded.kind === 'FOUND' ? loaded.value : undefined;
+    if (
+      run === undefined ||
+      run.processName !== processName ||
+      !allowedStatuses.includes(run.status)
+    ) return;
+    const failed = storage.bootstrap.fail({
+      bootstrapRunId,
+      errorMessage: message,
+    });
+    if (failed instanceof Promise) {
+      throw new Error('Synchronous Bootstrap storage returned a Promise');
+    }
+    if (failed.kind === 'CONFLICT') return;
+    this.#restoreBootstrapSchedule(
+      run.processName,
+      run.scheduleWasEnabled,
+    );
+  }
+
+  #restoreBootstrapSchedule(
+    processName: string,
+    scheduleWasEnabled: boolean | null,
+  ): void {
+    const storage = getSelectedSyncStorageCapabilities(this.#persistence);
+    const schedule = storage.schedule.load({ processName });
+    if (schedule instanceof Promise) {
+      throw new Error('Synchronous schedule storage returned a Promise');
+    }
+    if (schedule.kind === 'MISSING') return;
+    const restoredEnabled = resolveEngineSyncBootstrapScheduleRestoration({
+      storedBootstrapIntent: schedule.value.bootstrapWasEnabled,
+      scheduleWasEnabledBeforeBootstrap: scheduleWasEnabled ?? undefined,
+      currentEnabled: schedule.value.enabled,
+    });
+    const restored = storage.schedule.applyIntent({
+      processName,
+      bootstrapWasEnabled: null,
+      enabled: restoredEnabled,
+      revisionIncrement: 0,
+    });
+    if (restored instanceof Promise) {
+      throw new Error('Synchronous schedule storage returned a Promise');
+    }
   }
 
   public failBootstrap(
@@ -2039,10 +2102,11 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           ['BOOTSTRAPPING'],
           'fail',
         );
-        this.#persistence.failSyncBootstrap(
+        this.#failBootstrapIn(
           command.processName,
           command.bootstrapRunId,
           command.message,
+          ['BOOTSTRAPPING'],
         );
         return this.inspectBootstrap({
           processName: command.processName,
@@ -2493,36 +2557,10 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             }
           },
           restoreSchedule: () => {
-            const storage = getSelectedSyncStorageCapabilities(
-              this.#persistence,
+            this.#restoreBootstrapSchedule(
+              command.processName,
+              inspection.schedule.wasEnabledBeforeBootstrap ?? null,
             );
-            const schedule = storage.schedule.load({
-              processName: command.processName,
-            });
-            if (schedule instanceof Promise) {
-              throw new Error(
-                'Synchronous schedule storage returned a Promise',
-              );
-            }
-            if (schedule.kind === 'MISSING') return;
-            const restoredEnabled =
-              resolveEngineSyncBootstrapScheduleRestoration({
-                storedBootstrapIntent: schedule.value.bootstrapWasEnabled,
-                scheduleWasEnabledBeforeBootstrap:
-                  inspection.schedule.wasEnabledBeforeBootstrap,
-                currentEnabled: schedule.value.enabled,
-              });
-            const restored = storage.schedule.applyIntent({
-              processName: command.processName,
-              bootstrapWasEnabled: null,
-              enabled: restoredEnabled,
-              revisionIncrement: 0,
-            });
-            if (restored instanceof Promise) {
-              throw new Error(
-                'Synchronous schedule storage returned a Promise',
-              );
-            }
           },
           result: () => this.inspectBootstrap({
             processName: command.processName,
@@ -8229,70 +8267,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     })();
   }
 
-  public failSyncBootstrap(
-    processName: string,
-    bootstrapRunId: string,
-    message: string,
-  ): void {
-    const storage = getSelectedSyncStorageCapabilities(this);
-    const loaded = storage.bootstrap.loadForUpdate({ bootstrapRunId });
-    if (loaded instanceof Promise) {
-      throw new Error('Synchronous Bootstrap storage returned a Promise');
-    }
-    const run = loaded.kind === 'FOUND' ? loaded.value : undefined;
-    if (
-      run === undefined ||
-      run.processName !== processName ||
-      !['BOOTSTRAPPING', 'AWAITING_REVIEW', 'AWAITING_ACTIVATION']
-        .includes(run.status)
-    ) return;
-    const failed = storage.bootstrap.fail({
-      bootstrapRunId,
-      errorMessage: message,
-    });
-    if (failed instanceof Promise) {
-      throw new Error('Synchronous Bootstrap storage returned a Promise');
-    }
-    if (failed.kind === 'CONFLICT') return;
-    this.restoreSyncBootstrapScheduleIntent(
-      run.processName,
-      run.scheduleWasEnabled === null
-        ? null
-        : Number(run.scheduleWasEnabled),
-    );
-  }
-
-  private restoreSyncBootstrapScheduleIntent(
-    processName: string,
-    scheduleWasEnabled: number | null,
-  ): void {
-    const loaded = getSelectedSyncStorageCapabilities(this)
-      .schedule.load({ processName });
-    if (loaded instanceof Promise) {
-      throw new Error('Synchronous schedule storage returned a Promise');
-    }
-    if (loaded.kind === 'MISSING') return;
-    const schedule = loaded.value;
-    const restoredEnabled = resolveEngineSyncBootstrapScheduleRestoration({
-      storedBootstrapIntent: schedule.bootstrapWasEnabled,
-      scheduleWasEnabledBeforeBootstrap:
-        scheduleWasEnabled === null
-          ? undefined
-          : scheduleWasEnabled === 1,
-      currentEnabled: schedule.enabled,
-    });
-    const restored = getSelectedSyncStorageCapabilities(this)
-      .schedule.applyIntent({
-        processName,
-        bootstrapWasEnabled: null,
-        enabled: restoredEnabled,
-        revisionIncrement: 0,
-      });
-    if (restored instanceof Promise) {
-      throw new Error('Synchronous schedule storage returned a Promise');
-    }
-  }
-
   public getLatestSyncBootstrapRun(
     processName: string,
   ): PersistedSyncBootstrapRun | undefined {
@@ -8335,6 +8309,33 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
           .includes(loaded.latestStatus),
       hasSuccessfulRun: loaded.hasSuccessfulRun,
     });
+  }
+
+  public async checkpointSyncBootstrapActivation<Result>(
+    operation: () => Result | Promise<Result>,
+  ): Promise<
+    | { readonly kind: 'COMPLETED'; readonly value: Result }
+    | { readonly kind: 'ROLLED_BACK'; readonly error: unknown }
+  > {
+    const savepoint = 'bridgekit_sync_bootstrap_activation';
+    this.database.exec(`SAVEPOINT ${savepoint}`);
+    try {
+      const value = await operation();
+      this.database.exec(`RELEASE SAVEPOINT ${savepoint}`);
+      return { kind: 'COMPLETED', value };
+    } catch (error) {
+      try {
+        this.database.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        this.database.exec(`RELEASE SAVEPOINT ${savepoint}`);
+      } catch (recoveryError) {
+        throw new AggregateError(
+          [error, recoveryError],
+          'Bootstrap activation checkpoint recovery failed',
+          { cause: recoveryError },
+        );
+      }
+      return { kind: 'ROLLED_BACK', error };
+    }
   }
 
   public recordSyncProcess(

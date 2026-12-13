@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   executeEngineSyncBootstrapActivation,
+  executeEngineSyncBootstrapActivationCommand,
 } from '../../src/persistence/engine-sync-bootstrap-activation-transition.js';
 import {
   materializeSyncBootstrapActivationTar,
@@ -112,6 +113,39 @@ describe('Engine TAR ownership', () => {
       ]);
     });
 
+  it('records activation failure after rolling back to the same checkpoint',
+    async () => {
+      const operations: string[] = [];
+      const failure = new Error('materialization failed');
+
+      const outcome = await executeEngineSyncBootstrapActivationCommand({
+        checkpoint: async (operation) => {
+          operations.push('checkpoint');
+          try {
+            return { kind: 'COMPLETED', value: await operation() };
+          } catch (error) {
+            operations.push('rollback');
+            return { kind: 'ROLLED_BACK', error };
+          }
+        },
+        activate: async () => {
+          operations.push('activate');
+          throw failure;
+        },
+        recordFailure: async (message) => {
+          operations.push(`failure:${message}`);
+        },
+      });
+
+      expect(outcome).toEqual({ kind: 'FAILED', error: failure });
+      expect(operations).toEqual([
+        'checkpoint',
+        'activate',
+        'rollback',
+        'failure:materialization failed',
+      ]);
+    });
+
   it('keeps activation orchestration free of adapter rows and lifecycle APIs',
     () => {
       const remote = readFileSync(join(
@@ -126,6 +160,11 @@ describe('Engine TAR ownership', () => {
         remote,
         'private async activateBootstrapIn',
         'private async refreshBootstrapIn',
+      );
+      const remoteActivationCommand = activationRegion(
+        remote,
+        'public async executeBootstrapOperatorCommand',
+        'public async completeBootstrap',
       );
       const sqliteActivation = activationRegion(
         sqlite,
@@ -142,6 +181,8 @@ describe('Engine TAR ownership', () => {
       expect(sqlite).not.toContain('getSyncBootstrapActivationPlan');
       expect(sqlite).not.toContain('recordSyncBootstrapActivation');
       expect(sqlite).not.toContain('restoreSyncBootstrapSchedule(');
+      expect(sqlite).not.toContain('failSyncBootstrap(');
+      expect(remoteActivationCommand).toContain('database.checkpoint');
     });
 });
 

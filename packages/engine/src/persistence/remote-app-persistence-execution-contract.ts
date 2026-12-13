@@ -55,6 +55,10 @@ export interface RemoteAppPersistenceExecutionHost {
   ): Promise<Result>;
 }
 
+export type RemoteSyncTransactionCheckpoint<Result> =
+  | { readonly kind: 'COMPLETED'; readonly value: Result }
+  | { readonly kind: 'ROLLED_BACK'; readonly error: unknown };
+
 export interface RemoteSyncPersistenceDatabase
   extends AsyncEntityPersistenceDatabase {
   readonly identity: AsyncEngineIdentityState;
@@ -72,6 +76,9 @@ export interface RemoteSyncPersistenceDatabase
       database: RemoteSyncPersistenceDatabase,
     ) => Promise<Result>,
   ): Promise<Result>;
+  checkpoint<Result>(
+    operation: () => Promise<Result>,
+  ): Promise<RemoteSyncTransactionCheckpoint<Result>>;
 }
 
 export type RemoteAppPersistenceLogActionContext =
