@@ -95,6 +95,91 @@ describe.each(databaseCases)(
       }
     });
 
+    it('releases an async Schedule claim through the canonical module',
+      async () => {
+        const persistence = await openTestAppPersistence(testCase);
+        const processName =
+          `canonical-async-retry-${randomUUID()}`;
+        let syncRunId: string | undefined;
+        let triggerId: string | undefined;
+        try {
+          const service = new AsyncSyncScheduleService(persistence);
+          const definition = {
+            processName,
+            sourceSystem: 'canonical-source',
+            eventType: 'canonical.sync',
+            bootstrapPolicy: 'none' as const,
+            recurrence: { type: 'hourly' as const, minute: 10 },
+            timeZone: 'UTC',
+          };
+          await service.register(
+            definition,
+            new Date('2030-01-01T00:00:00.000Z'),
+          );
+
+          const outcome = await service.advance(definition, {
+            owner: 'worker-a',
+            now: new Date('2030-01-01T00:11:00.000Z'),
+            processClaim: async () => {
+              throw new Error('SOURCE_UNAVAILABLE');
+            },
+          });
+
+          expect(outcome).toMatchObject({
+            status: 'RETRY_RELEASED',
+            processName,
+            scheduledOccurrenceAt: '2030-01-01T00:10:00.000Z',
+            attempts: 1,
+            errorCategory: 'UNEXPECTED_ERROR',
+          });
+          if (outcome.status !== 'RETRY_RELEASED') {
+            throw new Error(`Expected retry release, received ${outcome.status}`);
+          }
+          syncRunId = outcome.runId;
+          triggerId = outcome.triggerId;
+          await expect(
+            persistence.sync.inspectSyncRun(outcome.runId),
+          ).resolves.toEqual({
+            id: outcome.runId,
+            processName,
+            scheduledOccurrenceAt: '2030-01-01T00:10:00.000Z',
+            triggerId: outcome.triggerId,
+            phase: 'PENDING_POLL',
+            attempts: 1,
+            leaseOwner: null,
+            leaseExpiresAt: null,
+            completedAt: null,
+            errorMessage: 'UNEXPECTED_ERROR',
+          });
+          await expect(persistence.sync.inspectSyncSchedule({
+            processName,
+            now: new Date('2030-01-01T00:11:00.000Z'),
+          })).resolves.toMatchObject({
+            processName,
+            enabled: true,
+            activeRunId: outcome.runId,
+          });
+        } finally {
+          if (syncRunId !== undefined) {
+            await persistence.execute(
+              'DELETE FROM sync_runs WHERE id = ?',
+              [syncRunId],
+            );
+          }
+          if (triggerId !== undefined) {
+            await persistence.execute(
+              'DELETE FROM triggers WHERE id = ?',
+              [triggerId],
+            );
+          }
+          await persistence.execute(
+            'DELETE FROM sync_schedules WHERE process_name = ?',
+            [processName],
+          );
+          await closePersistenceForCase(persistence, testCase);
+        }
+      });
+
     it('preserves infrastructure causes with semantic operation context',
       async () => {
         const persistence = await openTestAppPersistence(testCase);
