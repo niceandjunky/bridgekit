@@ -1,22 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-import type {
-  AppPersistence,
-  AsyncAppPersistence,
-  AsyncAppPersistenceTransaction,
-} from '../persistence/app-persistence-contract.js';
 import {
-  emptyAsyncEntityPersistenceContribution,
-  EntityPersistenceRegistry,
-  type AsyncEntityPersistenceContribution,
-} from '../contracts/entity-persistence.js';
+  createAppPersistenceFacade,
+  type AppPersistence,
+  type AppPersistenceFacade,
+  type AsyncAppPersistence,
+} from '../persistence/index.js';
+import type { AsyncEntityPersistenceContribution } from
+  '../contracts/entity-persistence.js';
 import {
   AppClientError,
   type AppClientErrorReason,
   type AppIdentifier,
 } from '../contracts/app-client.js';
-import {
-  getEngineIdentityState,
-} from '../persistence/engine-identity-state.js';
 
 export {
   AppClientError,
@@ -102,14 +97,13 @@ function mappingKey(
 }
 
 export class AppDatabaseClient implements AppClient {
-  private readonly entityPersistence: EntityPersistenceRegistry;
+  private readonly persistence: AppPersistenceFacade;
 
   public constructor(
-    private readonly database: AppPersistence | AsyncAppPersistence,
-    contribution: AsyncEntityPersistenceContribution =
-      emptyAsyncEntityPersistenceContribution,
+    database: AppPersistence | AsyncAppPersistence,
+    contribution?: AsyncEntityPersistenceContribution,
   ) {
-    this.entityPersistence = new EntityPersistenceRegistry(contribution);
+    this.persistence = createAppPersistenceFacade(database, contribution);
   }
 
   public async resolveCanonicalIdentity(
@@ -118,9 +112,9 @@ export class AppDatabaseClient implements AppClient {
     external_id: AppIdentifier,
   ): Promise<AppIdentifier | null> {
     try {
-      return await identityState(this.database).resolveCanonicalIdentity({
+      return await this.persistence.resolveCanonicalIdentity({
         entityId: String(entity_id),
-        systemId: this.entityPersistence.mappingSystemId(system_id),
+        system: system_id,
         externalId: String(external_id),
       }) ?? null;
     } catch (error) {
@@ -134,12 +128,10 @@ export class AppDatabaseClient implements AppClient {
     target_system: string,
   ): Promise<AppIdentifier | null> {
     try {
-      return await identityState(this.database).resolveTargetMapping({
+      return await this.persistence.resolveTargetMapping({
         entityId: String(entity_id),
         internalId: String(internal_id),
-        targetSystemId: this.entityPersistence.mappingSystemId(
-          target_system,
-        ),
+        targetSystem: target_system,
       }) ?? null;
     } catch (error) {
       throw toAppClientError('resolveMapping', error);
@@ -153,10 +145,10 @@ export class AppDatabaseClient implements AppClient {
     external_id: AppIdentifier,
   ): Promise<void> {
     try {
-      await identityState(this.database).replaceMapping({
+      await this.persistence.replaceMapping({
         entityId: String(entity_id),
         internalId: String(internal_id),
-        systemId: this.entityPersistence.mappingSystemId(target_system),
+        system: target_system,
         externalId: String(external_id),
       });
     } catch (error) {
@@ -170,10 +162,10 @@ export class AppDatabaseClient implements AppClient {
     target_system: string,
   ): Promise<void> {
     try {
-      await identityState(this.database).archiveMapping({
+      await this.persistence.archiveMapping({
         entityId: String(entity_id),
         internalId: String(internal_id),
-        systemId: this.entityPersistence.mappingSystemId(target_system),
+        system: target_system,
       });
     } catch (error) {
       throw toAppClientError('archiveMapping', error);
@@ -187,10 +179,10 @@ export class AppDatabaseClient implements AppClient {
     projection: Readonly<Record<string, unknown>>,
   ): Promise<void> {
     try {
-      await identityState(this.database).recordDeliveredProjection({
+      await this.persistence.recordDeliveredProjection({
         entityId: String(entity_id),
         internalId: String(internal_id),
-        targetSystemId: this.entityPersistence.mappingSystemId(target_system),
+        targetSystem: target_system,
         projection,
       });
     } catch (error) {
@@ -211,95 +203,20 @@ export class AppDatabaseClient implements AppClient {
     projection: Readonly<Record<string, unknown>> | undefined,
   ): Promise<void> {
     try {
-      if (await this.entityPersistence.persistDeliveryState(this.database, {
+      await this.persistence.persistDeliveryState({
         operation,
         entityId: String(intent.entityId),
         internalId: String(intent.internalId),
-        targetSystem: this.entityPersistence.mappingSystemId(
-          intent.targetSystem,
-        ),
+        targetSystem: intent.targetSystem,
         externalId: String(externalId),
         ...(intent.sourceSystem === undefined
           ? {}
-          : {
-              sourceSystem: this.entityPersistence.mappingSystemId(
-                intent.sourceSystem,
-              ),
-            }),
+          : { sourceSystem: intent.sourceSystem }),
         ...(intent.sourceExternalId === undefined
           ? {}
           : { sourceExternalId: String(intent.sourceExternalId) }),
         ...(projection === undefined ? {} : { projection }),
-      })) {
-        return;
-      }
-      const transaction = this.database.transaction as (
-        operation: (
-          transaction?: AsyncAppPersistenceTransaction,
-        ) => void | Promise<void>,
-      ) => (() => void) | Promise<void>;
-      const sourceSystem = intent.sourceSystem;
-      const sourceExternalId = intent.sourceExternalId;
-      const persistenceOperations = (
-        persistence: AppPersistence | AsyncAppPersistenceTransaction,
-      ): Array<() => void | Promise<void>> => [
-        () => identityState(persistence).replaceMapping({
-          entityId: String(intent.entityId),
-          internalId: String(intent.internalId),
-          systemId: this.entityPersistence.mappingSystemId(
-            intent.targetSystem,
-          ),
-          externalId: String(externalId),
-        }),
-        ...(sourceSystem === undefined ||
-          sourceExternalId === undefined
-          ? []
-          : [
-              () => identityState(persistence).replaceMapping({
-                entityId: String(intent.entityId),
-                internalId: String(intent.internalId),
-                systemId: this.entityPersistence.mappingSystemId(
-                  sourceSystem,
-                ),
-                externalId: String(sourceExternalId),
-              }),
-            ]),
-        ...(projection === undefined
-          ? []
-          : [
-              () => identityState(persistence).recordDeliveredProjection({
-                entityId: String(intent.entityId),
-                internalId: String(intent.internalId),
-                targetSystemId: this.entityPersistence.mappingSystemId(
-                  intent.targetSystem,
-                ),
-                projection,
-              }),
-            ]),
-      ];
-      const pending = transaction.call(
-        this.database,
-        (transactionPersistence) => {
-          if (transactionPersistence === undefined) {
-            for (const operation of persistenceOperations(this.database)) {
-              operation();
-            }
-            return;
-          }
-          return (async () => {
-            for (const operation of persistenceOperations(
-              transactionPersistence,
-            )) {
-              await operation();
-            }
-          })();
-        },
-      );
-      if (typeof pending === 'function') {
-        await pending();
-      } else {
-        await pending;
-      }
+      });
     } catch (error) {
       throw toAppClientError('persistDeliveryState', error);
     }
@@ -311,9 +228,9 @@ export class AppDatabaseClient implements AppClient {
     external_id: AppIdentifier,
   ): Promise<void> {
     try {
-      await identityState(this.database).archiveMappingByExternalId({
+      await this.persistence.archiveMappingByExternalId({
         entityId: String(entity_id),
-        systemId: this.entityPersistence.mappingSystemId(target_system),
+        system: target_system,
         externalId: String(external_id),
       });
     } catch (error) {
@@ -321,15 +238,6 @@ export class AppDatabaseClient implements AppClient {
     }
   }
 
-}
-
-function identityState(
-  persistence:
-    | AppPersistence
-    | AsyncAppPersistence
-    | AsyncAppPersistenceTransaction,
-) {
-  return getEngineIdentityState(persistence);
 }
 
 export class MockAppClient implements AppClient {

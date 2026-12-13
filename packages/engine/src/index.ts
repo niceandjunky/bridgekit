@@ -157,11 +157,16 @@ export type {
 } from './persistence/index.js';
 
 export {
+  createAppPersistenceFacade,
   openReadOnlySyncBootstrapInspection,
   openSyncPersistence,
 } from './persistence/index.js';
 export type {
+  AppPersistence,
+  AppPersistenceFacade,
   AppPersistenceOptions,
+  ArchiveAppMappingByExternalIdCommand,
+  ArchiveAppMappingCommand,
   AsyncAppPersistence,
   AsyncAppPersistenceSession,
   AsyncAppPersistenceSessionFactory,
@@ -169,6 +174,11 @@ export type {
   AsyncPersistenceModule,
   OpenedSyncPersistence,
   OpenSyncPersistenceOptions,
+  PersistDeliveryStateCommand,
+  RecordDeliveredProjectionCommand,
+  ReplaceAppMappingCommand,
+  ResolveCanonicalIdentityCommand,
+  ResolveTargetMappingCommand,
   SyncObservability,
   SyncPersistenceContributionsProvider,
 } from './persistence/index.js';

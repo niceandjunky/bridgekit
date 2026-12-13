@@ -1362,6 +1362,22 @@ describe('architecture boundaries', () => {
     expect(engineSyncToPersistenceViolations(enginePackageModules)).toEqual([]);
   });
 
+  it('keeps AppDatabaseClient on the APP persistence facade', () => {
+    const appClient = enginePackageModules.find(
+      ({ relativePath }) => relativePath === 'webhooks/app-client.ts',
+    );
+
+    expect(appClient).toBeDefined();
+    expect(appClient?.contents).toMatch(
+      /from ['"]\.\.\/persistence\/index\.js['"]/u,
+    );
+    expect(appClient?.contents).not.toMatch(
+      /from ['"]\.\.\/persistence\/(?!index\.js)[^'"]+['"]/u,
+    );
+    expect(appClient?.contents).not.toContain('getEngineIdentityState');
+    expect(appClient?.contents).not.toContain('EntityPersistenceRegistry');
+  });
+
   it('removes obsolete Engine Sync transition shims', () => {
     const obsoleteModules = [
       'sync/bootstrap-pairing.ts',
