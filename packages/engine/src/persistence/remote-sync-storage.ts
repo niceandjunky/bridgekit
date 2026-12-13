@@ -4,6 +4,9 @@ import type {
   RemoteAppPersistenceExecution,
   RemoteAppPersistenceExecutionHost,
 } from './remote-app-persistence-execution-contract.js';
+import type {
+  RemoteSyncStorageOperation,
+} from './remote-sync-storage-operation.js';
 import {
   createAsyncEngineIdentityState,
   selectEngineSupersededMappingIds,
@@ -134,7 +137,7 @@ export type RemoteSyncStorageOperationExecutor = <
   Row extends Record<string, unknown> = Record<string, unknown>,
 >(
   host: RemoteAppPersistenceExecutionHost,
-  operation: string,
+  operation: RemoteSyncStorageOperation,
   parameters?: readonly unknown[],
 ) => Promise<{ rows: Row[]; affectedRows: number }>;
 
@@ -242,11 +245,11 @@ export function createRemoteSyncStorageCapabilities(
     createRemoteAppPersistenceIdentityEffects(execution, host),
   );
   const read = <Row extends Record<string, unknown>>(
-    operation: string,
+    operation: RemoteSyncStorageOperation,
     parameters: readonly unknown[] = [],
   ) => executeStorageOperation<Row>(host, operation, parameters);
   const write = (
-    operation: string,
+    operation: RemoteSyncStorageOperation,
     parameters: readonly unknown[],
   ) => executeStorageOperation(host, operation, parameters);
   const recordDesireObservation = async (

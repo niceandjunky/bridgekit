@@ -35,6 +35,9 @@ import {
 import {
   mysqlSyncStorageSql,
 } from './mysql-sync-storage-queries.js';
+import type {
+  RemoteSyncStorageOperation,
+} from './remote-sync-storage-operation.js';
 import {
   migrateMysqlAppSchemaInTransaction,
 } from './migrations/mysql-schema.js';
@@ -814,7 +817,7 @@ function executeMysqlSyncStorageOperation<
   Row extends Record<string, unknown>,
 >(
   host: RemoteAppPersistenceExecutionHost,
-  operation: string,
+  operation: RemoteSyncStorageOperation,
   parameters: readonly unknown[] = [],
 ): Promise<{ rows: Row[]; affectedRows: number }> {
   return mysqlExecute(
