@@ -272,7 +272,7 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
                 database,
                 definition.processName,
               );
-              await storage.bootstrap.create({
+              await storage.bootstrap.admitForStart({
                 bootstrapRunId: randomUUID(),
                 processName: definition.processName,
                 sourceSystemId: definition.sourceSystem,
