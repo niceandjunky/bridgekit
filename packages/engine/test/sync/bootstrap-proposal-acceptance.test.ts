@@ -10,7 +10,7 @@ import {
   planBootstrapProposalAcceptance,
   type BootstrapProposalRecord,
   type BootstrapProposalReviewEvidence,
-} from '../../src/sync/bootstrap-proposal-acceptance.js';
+} from '../../src/domain/sync-transitions.js';
 
 const sourceSystemId = 'orders';
 const targetSystemId = 'fulfillment';

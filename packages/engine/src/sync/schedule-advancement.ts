@@ -2,8 +2,6 @@
 import {
   type SyncClaimProcessResult,
   type SyncRunClaim,
-  type SyncScheduleAdvancementOptions,
-  type SyncScheduleAdvancementOutcome,
   type SyncScheduleDefinition,
   type SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
@@ -13,136 +11,29 @@ import {
 import { errorCategory } from '../error-category.js';
 import {
   executeEngineSyncScheduleAdmissionTransition,
-} from '../persistence/engine-sync-schedule-transition.js';
-import {
   executeEngineSyncOccurrenceRecoveryTransition,
-} from '../persistence/engine-sync-occurrence-transition.js';
+} from '../persistence/index.js';
 import {
   latestOccurrenceAtOrBefore,
   nextOccurrence,
-} from './schedule-recurrence.js';
+  type SyncScheduleAdvancementAdapter,
+  type SyncScheduleAdvancementOptions,
+  type SyncScheduleAdvancementOutcome,
+  type SyncScheduleAdvancementResult,
+  type SyncScheduleClaimAdapter,
+  type SyncScheduleClaimOptions,
+} from '../domain/sync-transitions.js';
 
-export interface SyncScheduleAdvancementRun {
-  id: string;
-  phase: SyncRunClaim['phase'];
-  scheduledOccurrenceAt: string;
-  triggerId: string;
-}
-
-type SyncScheduleAdvancementResult<Result> = Result | Promise<Result>;
-
-export interface SyncScheduleAdvancementAdapter {
-  register(
-    definition: SyncScheduleDefinition,
-    now: Date,
-  ): SyncScheduleAdvancementResult<unknown>;
-  loadSchedule(
-    processName: string,
-  ): SyncScheduleAdvancementResult<SyncScheduleRegistration>;
-  isBootstrapRequired(
-    processName: string,
-  ): SyncScheduleAdvancementResult<boolean>;
-  loadActiveRun(
-    runId: string,
-    processName: string,
-  ): SyncScheduleAdvancementResult<SyncScheduleAdvancementRun>;
-  resumeActiveRun(
-    runId: string,
-    owner: string,
-    now: Date,
-    leaseExpiresAt: string,
-    processName: string,
-  ): SyncScheduleAdvancementResult<SyncRunClaim | undefined>;
-  claimDue(
-    processName: string,
-    owner: string,
-    now: Date,
-    leaseDurationMs: number,
-  ): SyncScheduleAdvancementResult<SyncRunClaim | undefined>;
-  advanceToPolling(
-    runId: string,
-    owner: string,
-    now: Date,
-  ): SyncScheduleAdvancementResult<SyncRunClaim>;
-  renewLease(
-    runId: string,
-    owner: string,
-    now: Date,
-    leaseDurationMs: number,
-  ): SyncScheduleAdvancementResult<void>;
-  completeClaim(
-    runId: string,
-    owner: string,
-    processing: SyncClaimProcessResult,
-    now: Date,
-  ): SyncScheduleAdvancementResult<void>;
-  releaseForRetry(
-    runId: string,
-    owner: string,
-    error: unknown,
-    now: Date,
-  ): SyncScheduleAdvancementResult<boolean>;
-}
-
-export interface SyncScheduleClaimRun {
-  phase: SyncRunClaim['phase'];
-  leaseOwner: string | null;
-  leaseExpiresAt: string | null;
-}
-
-export interface SyncScheduleClaimAdapter {
-  loadSchedule(
-    processName: string,
-  ): SyncScheduleAdvancementResult<SyncScheduleRegistration | undefined>;
-  isBootstrapRequired(
-    processName: string,
-  ): SyncScheduleAdvancementResult<boolean>;
-  loadRun(
-    runId: string,
-    processName: string,
-  ): SyncScheduleAdvancementResult<SyncScheduleClaimRun>;
-  loadClaim(
-    runId: string,
-  ): SyncScheduleAdvancementResult<SyncRunClaim>;
-  claimExpiredRun(
-    runId: string,
-    owner: string,
-    now: Date,
-    leaseExpiresAt: string,
-    processName: string,
-  ): SyncScheduleAdvancementResult<boolean>;
-  loadRunForOccurrence(
-    processName: string,
-    scheduledOccurrenceAt: string,
-  ): SyncScheduleAdvancementResult<{
-    id: string;
-    completedAt: string | null;
-  } | undefined>;
-  createClaimedOccurrence(
-    schedule: SyncScheduleRegistration,
-    occurrence: {
-      occurrenceAt: string;
-      owner: string;
-      leaseExpiresAt: string;
-      nextDueAt: string;
-    },
-  ): SyncScheduleAdvancementResult<SyncRunClaim>;
-  preserveOccurrence(
-    processName: string,
-    nextDueAt: string,
-  ): SyncScheduleAdvancementResult<void>;
-  attachOccurrence(
-    processName: string,
-    runId: string,
-  ): SyncScheduleAdvancementResult<void>;
-}
-
-export interface SyncScheduleClaimOptions {
-  processName: string;
-  owner: string;
-  now: Date;
-  leaseDurationMs: number;
-}
+export type {
+  SyncScheduleAdvancementAdapter,
+  SyncScheduleAdvancementOptions,
+  SyncScheduleAdvancementOutcome,
+  SyncScheduleAdvancementResult,
+  SyncScheduleAdvancementRun,
+  SyncScheduleClaimAdapter,
+  SyncScheduleClaimOptions,
+  SyncScheduleClaimRun,
+} from '../domain/sync-transitions.js';
 
 export function advanceSyncSchedule(
   adapter: SyncScheduleAdvancementAdapter,
