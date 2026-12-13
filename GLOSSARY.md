@@ -326,6 +326,13 @@ schedule and scheduled instant. Once created, later schedule intent changes do
 not alter, cancel, or replace it. A retry advances the same occurrence with new
 processing evidence.
 
+### Sync Lifecycle Transition
+
+One complete Engine-owned semantic change in Sync lifecycle state. Its
+admission rules, evidence and revision checks, durable effects, failure outcome,
+and any terminal schedule consequence form one cohesive transition, rather
+than separate caller-composed lifecycle operations.
+
 ### Sync Persistence Module
 
 The single Engine-owned synchronization persistence seam. It accepts explicit
