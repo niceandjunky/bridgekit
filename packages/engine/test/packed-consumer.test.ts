@@ -199,6 +199,7 @@ beforeAll(() => {
       createContractRegistry,
       createAsyncEntityPersistenceContribution,
       createEngine,
+      Engine,
       type AsyncAppPersistenceSession,
       type AsyncEntityPersistenceDatabase,
       type EngineConfigurationInput,
@@ -446,6 +447,24 @@ beforeAll(() => {
       host: '127.0.0.1',
       port: 0,
     });
+    // @ts-expect-error Engine runtime-host composition is Engine-owned.
+    new Engine(configuration, {
+      initialize: async () => {},
+      startHttp: async () => {},
+      startWorkers: async () => {},
+      close: async () => {},
+    });
+    if (!(engine instanceof Engine)) {
+      throw new Error('createEngine did not preserve the public Engine identity');
+    }
+    // @ts-expect-error Engine identity is not a Client Project extension point.
+    class ConsumerEngine extends Engine {
+      readonly configuration = configuration;
+      start = async () => {};
+      stop = async () => {};
+      httpBaseUrl = () => 'http://127.0.0.1';
+    }
+    void ConsumerEngine;
     await engine.start();
     await engine.stop();
     console.log(configuration.integration.systems[0]?.name);
@@ -530,6 +549,23 @@ describe('packed Engine package', () => {
 
     expect(readme).toContain('@niceandjunky/bridgekit-engine');
     expect(readme).not.toMatch(/@niceandjunky\/bridgekit-engine\/.+/);
+  });
+
+  it('keeps runtime host composition out of public declarations', () => {
+    const declarations = readFileSync(
+      path.join(
+        temporaryRoot,
+        'node_modules',
+        '@niceandjunky',
+        'bridgekit-engine',
+        'dist',
+        'index.d.ts',
+      ),
+      'utf8',
+    );
+
+    expect(declarations).toContain('declare abstract class Engine');
+    expect(declarations).not.toContain('EngineRuntimeHost');
   });
 
   it('matches the documented runtime export allowlist', () => {

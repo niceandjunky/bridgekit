@@ -5,9 +5,9 @@ import {
   type EngineConfigurationInput,
 } from '../src/engine-configuration.js';
 import {
-  Engine,
+  createEngineWithRuntimeHost,
   type EngineRuntimeHost,
-} from '../src/engine-runtime.js';
+} from '../src/engine-runtime-test-support.js';
 
 function configuration(): EngineConfigurationInput {
   return {
@@ -84,7 +84,7 @@ describe('Engine lifecycle', () => {
       startWorkers: vi.fn(),
       close: vi.fn(),
     };
-    const engine = new Engine(
+    const engine = createEngineWithRuntimeHost(
       defineEngineConfiguration(configuration()),
       lifecycle,
     );
@@ -112,7 +112,7 @@ describe('Engine lifecycle', () => {
       };
       const input = configuration();
       input.policy.role = role;
-      const engine = new Engine(
+      const engine = createEngineWithRuntimeHost(
         defineEngineConfiguration(input),
         lifecycle,
       );
@@ -146,7 +146,7 @@ describe('Engine lifecycle', () => {
       };
       const input = configuration();
       input.policy.role = 'all';
-      const engine = new Engine(
+      const engine = createEngineWithRuntimeHost(
         defineEngineConfiguration(input),
         lifecycle,
       );
@@ -166,7 +166,7 @@ describe('Engine lifecycle', () => {
       startWorkers: vi.fn(),
       close: vi.fn(),
     };
-    const engine = new Engine(
+    const engine = createEngineWithRuntimeHost(
       defineEngineConfiguration(configuration()),
       lifecycle,
     );
@@ -192,7 +192,7 @@ describe('Engine lifecycle', () => {
       startWorkers: vi.fn(),
       close: vi.fn(),
     };
-    const engine = new Engine(
+    const engine = createEngineWithRuntimeHost(
       defineEngineConfiguration(configuration()),
       lifecycle,
     );
@@ -215,7 +215,7 @@ describe('Engine lifecycle', () => {
       startWorkers: vi.fn(),
       close: vi.fn(),
     };
-    const engine = new Engine(
+    const engine = createEngineWithRuntimeHost(
       defineEngineConfiguration(configuration()),
       lifecycle,
     );

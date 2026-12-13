@@ -45,15 +45,32 @@ export interface EngineRuntimeHost {
   close(): Promise<void>;
 }
 
-export class EngineLifecycle {
+const engineImplementation: unique symbol = Symbol('Engine implementation');
+
+export abstract class Engine {
+  abstract readonly [engineImplementation]: void;
+
+  abstract readonly configuration: EngineConfiguration;
+
+  abstract start(): Promise<void>;
+
+  abstract stop(): Promise<void>;
+
+  abstract httpBaseUrl(): string;
+}
+
+class RuntimeEngine extends Engine {
+  readonly [engineImplementation] = undefined;
   private startPromise?: Promise<void>;
   private stopPromise?: Promise<void>;
   private initialized = false;
 
   constructor(
-    private readonly role: EngineRuntimeRole,
-    private readonly host: EngineRuntimeHost,
-  ) {}
+    readonly configuration: EngineConfiguration,
+    private readonly runtimeHost: EngineRuntimeHost,
+  ) {
+    super();
+  }
 
   start(): Promise<void> {
     this.startPromise ??= this.startInternal();
@@ -70,7 +87,7 @@ export class EngineLifecycle {
         }
       }
       if (this.initialized) {
-        await this.host.close();
+        await this.runtimeHost.close();
       }
     })();
     return this.stopPromise;
@@ -78,20 +95,21 @@ export class EngineLifecycle {
 
   private async startInternal(): Promise<void> {
     try {
-      await this.host.initialize();
+      await this.runtimeHost.initialize();
       this.initialized = true;
 
       if (this.stopPromise !== undefined) return;
 
-      if (this.role === 'workers' || this.role === 'all') {
-        await this.host.startWorkers();
+      const role = this.configuration.policy.role;
+      if (role === 'workers' || role === 'all') {
+        await this.runtimeHost.startWorkers();
       }
-      if (this.role === 'http' || this.role === 'all') {
-        await this.host.startHttp();
+      if (role === 'http' || role === 'all') {
+        await this.runtimeHost.startHttp();
       }
     } catch (error) {
       try {
-        await this.host.close();
+        await this.runtimeHost.close();
         this.initialized = false;
       } catch (closeError) {
         throw new AggregateError(
@@ -103,15 +121,6 @@ export class EngineLifecycle {
       throw error;
     }
   }
-}
-
-export class Engine extends EngineLifecycle {
-  constructor(
-    readonly configuration: EngineConfiguration,
-    private readonly runtimeHost: EngineRuntimeHost,
-  ) {
-    super(configuration.policy.role, runtimeHost);
-  }
 
   httpBaseUrl(): string {
     if (this.runtimeHost.httpBaseUrl === undefined) {
@@ -119,6 +128,13 @@ export class Engine extends EngineLifecycle {
     }
     return this.runtimeHost.httpBaseUrl();
   }
+}
+
+export function createEngineWithRuntimeHost(
+  configuration: EngineConfiguration,
+  runtimeHost: EngineRuntimeHost,
+): Engine {
+  return new RuntimeEngine(configuration, runtimeHost);
 }
 
 interface HttpRuntime {
@@ -301,5 +317,5 @@ export function createEngine(
     ),
     options,
   );
-  return new Engine(configuration, runtimeHost);
+  return createEngineWithRuntimeHost(configuration, runtimeHost);
 }
