@@ -23,12 +23,10 @@ import {
   type SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
 import {
+  openAsyncAppPersistence,
   type AsyncAppPersistence,
   type AsyncSyncPersistenceConnection,
 } from '../persistence/index.js';
-import {
-  openAsyncAppPersistence,
-} from '../persistence/app-persistence.js';
 import { AsyncSyncScheduleService } from '../sync/async-schedule.js';
 import { errorCategory } from '../error-category.js';
 import { createContractRegistry } from '../contracts/contract-registry.js';

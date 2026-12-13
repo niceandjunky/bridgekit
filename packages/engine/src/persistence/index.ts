@@ -65,6 +65,11 @@ export type {
   SynchronousSyncPersistenceOperations,
   UpdateSyncScheduleRecurrenceInput,
 } from '../contracts/sync-persistence.js';
+export {
+  openAsyncAppPersistence,
+  openReadOnlySyncBootstrapInspection,
+  openSyncPersistence,
+} from './app-persistence.js';
 export type {
   AppPersistence,
   AppPersistenceOptions,

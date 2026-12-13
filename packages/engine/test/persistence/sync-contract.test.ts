@@ -57,6 +57,9 @@ describe('Sync persistence facade', () => {
       'SyncPersistenceOperationError',
       'composeSyncPersistenceContributionFactories',
       'defineSyncPersistenceContribution',
+      'openAsyncAppPersistence',
+      'openReadOnlySyncBootstrapInspection',
+      'openSyncPersistence',
     ]);
   });
 });

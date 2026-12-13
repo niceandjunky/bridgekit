@@ -159,7 +159,7 @@ export type {
 export {
   openReadOnlySyncBootstrapInspection,
   openSyncPersistence,
-} from './persistence/app-persistence.js';
+} from './persistence/index.js';
 export type {
   AppPersistenceOptions,
   AsyncAppPersistence,
