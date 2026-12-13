@@ -18,6 +18,9 @@ import {
   type EngineSyncBootstrapSnapshotEvidence,
 } from './engine-sync-bootstrap-review-transition.js';
 import { SyncStorageOperationError } from './sync-storage-capabilities.js';
+import type {
+  SyncBootstrapActivationEvidenceStorageSnapshot,
+} from './sync-storage-capabilities.js';
 
 type EngineSyncBootstrapActivationMethod<Result> = Result | Promise<Result>;
 
@@ -101,24 +104,31 @@ export async function executeEngineSyncBootstrapActivationTransition<Result>(
   }, effects);
 }
 
-export interface EngineSyncBootstrapActivationCommandEffects<Result> {
-  activate(): Promise<Result>;
+export type EngineSyncBootstrapActivationCommandCheckpoint<Result> =
+  | { readonly kind: 'COMPLETED'; readonly value: Result }
+  | { readonly kind: 'ROLLED_BACK'; readonly error: unknown };
+
+export interface EngineSyncBootstrapActivationCommandEffects {
   recordFailure(message: string): Promise<void>;
 }
 
+export type EngineSyncBootstrapActivationCommandOutcome<Result> =
+  | { readonly kind: 'COMPLETED'; readonly value: Result }
+  | { readonly kind: 'FAILED'; readonly error: unknown };
+
 export async function executeEngineSyncBootstrapActivationCommand<Result>(
-  effects: EngineSyncBootstrapActivationCommandEffects<Result>,
-): Promise<Result> {
-  try {
-    return await effects.activate();
-  } catch (error) {
-    const failureMessage =
-      engineSyncBootstrapActivationFailureMessage(error);
-    if (failureMessage !== undefined) {
-      await effects.recordFailure(failureMessage);
-    }
-    throw error;
+  checkpoint: EngineSyncBootstrapActivationCommandCheckpoint<Result>,
+  effects: EngineSyncBootstrapActivationCommandEffects,
+): Promise<EngineSyncBootstrapActivationCommandOutcome<Result>> {
+  if (checkpoint.kind === 'COMPLETED') {
+    return { kind: 'COMPLETED', value: checkpoint.value };
   }
+  const failureMessage =
+    engineSyncBootstrapActivationFailureMessage(checkpoint.error);
+  if (failureMessage !== undefined) {
+    await effects.recordFailure(failureMessage);
+  }
+  return { kind: 'FAILED', error: checkpoint.error };
 }
 
 export function evaluateEngineSyncBootstrapActivation(input:
@@ -291,6 +301,41 @@ export interface EngineSyncBootstrapActivationSnapshotRecord {
   readonly externalId: string;
   readonly payload?: Record<string, unknown>;
   readonly transferProjection: Record<string, unknown>;
+}
+
+export function planEngineSyncBootstrapActivationEvidence(
+  evidence: SyncBootstrapActivationEvidenceStorageSnapshot,
+): SyncBootstrapActivationPlan {
+  if (evidence.sourceRecordCount === null) {
+    throw new Error('Bootstrap activation source snapshot is incomplete');
+  }
+  if (evidence.targetRecordCount === null) {
+    throw new Error('Bootstrap activation target snapshot is incomplete');
+  }
+  return planEngineSyncBootstrapActivation({
+    sourceSystemId: evidence.sourceSystemId,
+    targetSystemId: evidence.targetSystemId,
+    entityId: evidence.entityId,
+    sourcePollingRunId: evidence.sourcePollingRunId,
+    targetPollingRunId: evidence.targetPollingRunId,
+    sourceRecordCount: evidence.sourceRecordCount,
+    targetRecordCount: evidence.targetRecordCount,
+    outcomes: evidence.outcomes.map((outcome) => ({
+      systemId: outcome.identity.systemId,
+      externalId: outcome.identity.externalId,
+      outcome: outcome.outcome,
+      proposal: outcome.proposal,
+    })),
+    sourceRecords: evidence.sourceRecords.map((record) => ({
+      ...record,
+      payload: { ...record.payload },
+      transferProjection: { ...record.transferProjection },
+    })),
+    targetRecords: evidence.targetRecords.map((record) => ({
+      ...record,
+      transferProjection: { ...record.transferProjection },
+    })),
+  });
 }
 
 export function planEngineSyncBootstrapActivation(input: {

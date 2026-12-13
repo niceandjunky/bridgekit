@@ -56,8 +56,6 @@ import {
   bootstrapProposalRecordKey,
 } from '../sync/bootstrap-proposal-acceptance.js';
 import type {
-  ActivateBootstrapReviewInput,
-  ActivatedBootstrapReview,
   BeginSyncBootstrapCommand,
   BeginSyncBootstrapInput,
   FailSyncBootstrapCommand,
@@ -73,11 +71,8 @@ import type {
   CompleteSyncProcessInput,
   CompleteSyncBootstrapCommand,
   RecordSyncProcessInput,
-  RecordSyncBootstrapActivationInput,
   SyncBootstrapOutcome,
   SyncBootstrapReviewDecision,
-  SyncBootstrapActivationRecordResult,
-  SyncBootstrapActivationPlan,
   InspectSyncBootstrapInput,
   SyncPersistenceBootstrapInspection,
   SyncPersistenceBootstrapRefreshInspection,
@@ -153,7 +148,7 @@ import type {
 import {
   completeProcessedTrigger,
   createEngineTarPersistenceEffects,
-  recordProcessedTriggerTar,
+  materializeSyncBootstrapActivationTar,
   registerAsyncEngineTar,
   registerSyncEngineTar,
 } from './engine-tar.js';
@@ -231,11 +226,9 @@ import {
   type EngineSyncReconciliationHandoffSnapshot,
 } from './engine-sync-reconciliation-transition.js';
 import {
-  evaluateEngineSyncBootstrapActivationFreshness,
   executeEngineSyncBootstrapActivationCommand,
   executeEngineSyncBootstrapActivationTransition,
-  planEngineSyncBootstrapActivation,
-  type EngineSyncBootstrapActivationCompletion,
+  planEngineSyncBootstrapActivationEvidence,
 } from './engine-sync-bootstrap-activation-transition.js';
 import {
   assertEngineSyncBootstrapPhase,
@@ -297,10 +290,6 @@ export { TriggerLogError } from './app-persistence-contract.js';
 export type SqliteDatabase = Database.Database;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-function parseSqlTimestamp(value: string): Date {
-  return new Date(`${value.replace(' ', 'T')}Z`);
-}
 
 function buildBootstrapEvidence(
   record: {
@@ -738,11 +727,6 @@ interface SyncPersistenceStorage {
   beginSyncBootstrap(input: BeginSyncBootstrapInput): void;
   awaitSyncBootstrap(input: BeginSyncBootstrapInput): void;
   completeSyncBootstrap(report: SyncBootstrapReport): void;
-  failSyncBootstrap(
-    processName: string,
-    bootstrapRunId: string,
-    message: string,
-  ): void;
   getLatestSyncBootstrapRun(
     processName: string,
   ): PersistedSyncBootstrapRun | undefined;
@@ -750,19 +734,12 @@ interface SyncPersistenceStorage {
     bootstrapRunId: string,
   ): PersistedSyncBootstrapSnapshots | undefined;
   isSyncBootstrapRequired(processName: string): boolean;
-  activateSyncBootstrapReview(
-    input: ActivateBootstrapReviewInput,
-  ): ActivatedBootstrapReview;
-  prepareSyncBootstrapActivation(
-    input: ActivateBootstrapReviewInput,
-  ): EngineSyncBootstrapActivationCompletion;
-  restoreSyncBootstrapSchedule(bootstrapRunId: string): void;
-  getSyncBootstrapActivationPlan(
-    bootstrapRunId: string,
-  ): SyncBootstrapActivationPlan;
-  recordSyncBootstrapActivation(
-    input: RecordSyncBootstrapActivationInput,
-  ): SyncBootstrapActivationRecordResult;
+  checkpointSyncBootstrapActivation<Result>(
+    operation: () => Result | Promise<Result>,
+  ): Promise<
+    | { readonly kind: 'COMPLETED'; readonly value: Result }
+    | { readonly kind: 'ROLLED_BACK'; readonly error: unknown }
+  >;
   recordSyncProcess(input: RecordSyncProcessInput): void;
   completeSyncProcess(input: CompleteSyncProcessInput): void;
   updateSyncProcessDeliveryStatus(transactionId: string): void;
@@ -1640,22 +1617,28 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       );
     }
     if (persistenceCommand.kind === 'ACTIVATE_BOOTSTRAP') {
-      return executeEngineSyncBootstrapActivationCommand({
-        activate: () => this.entitySession.transaction(async () =>
-          await this.#execute(persistenceCommand),
-        ),
-        recordFailure: (failureMessage) =>
-          this.entitySession.transaction(() => {
-            this.#persistence.failSyncBootstrap(
+      return this.entitySession.transaction(async () => {
+        const checkpoint = await this.#persistence
+          .checkpointSyncBootstrapActivation(
+            async () => await this.#execute(persistenceCommand),
+          );
+        return executeEngineSyncBootstrapActivationCommand(checkpoint, {
+          recordFailure: async (failureMessage) => {
+            this.#failBootstrapIn(
               command.processName,
               command.bootstrapRunId,
               failureMessage,
+              ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'],
             );
-          }),
-      }).then((inspection) => ({
-        kind: command.kind,
-        inspection,
-      }) as SyncBootstrapOperatorPersistenceResult);
+          },
+        });
+      }).then((outcome) => {
+        if (outcome.kind === 'FAILED') throw outcome.error;
+        return {
+          kind: command.kind,
+          inspection: outcome.value,
+        } as SyncBootstrapOperatorPersistenceResult;
+      });
     }
     return {
       kind: command.kind,
@@ -1667,6 +1650,63 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
     input: Omit<CompleteSyncBootstrapCommand, 'kind'>,
   ): SyncPersistenceBootstrapInspection {
     return this.#execute({ kind: 'COMPLETE_BOOTSTRAP', ...input });
+  }
+
+  #failBootstrapIn(
+    processName: string,
+    bootstrapRunId: string,
+    message: string,
+    allowedStatuses: readonly PersistedSyncBootstrapRun['status'][],
+  ): void {
+    const storage = getSelectedSyncStorageCapabilities(this.#persistence);
+    const loaded = storage.bootstrap.loadForUpdate({ bootstrapRunId });
+    if (loaded instanceof Promise) {
+      throw new Error('Synchronous Bootstrap storage returned a Promise');
+    }
+    const run = loaded.kind === 'FOUND' ? loaded.value : undefined;
+    if (
+      run === undefined ||
+      run.processName !== processName ||
+      !allowedStatuses.includes(run.status)
+    ) return;
+    const failed = storage.bootstrap.fail({
+      bootstrapRunId,
+      errorMessage: message,
+    });
+    if (failed instanceof Promise) {
+      throw new Error('Synchronous Bootstrap storage returned a Promise');
+    }
+    if (failed.kind === 'CONFLICT') return;
+    this.#restoreBootstrapSchedule(
+      run.processName,
+      run.scheduleWasEnabled,
+    );
+  }
+
+  #restoreBootstrapSchedule(
+    processName: string,
+    scheduleWasEnabled: boolean | null,
+  ): void {
+    const storage = getSelectedSyncStorageCapabilities(this.#persistence);
+    const schedule = storage.schedule.load({ processName });
+    if (schedule instanceof Promise) {
+      throw new Error('Synchronous schedule storage returned a Promise');
+    }
+    if (schedule.kind === 'MISSING') return;
+    const restoredEnabled = resolveEngineSyncBootstrapScheduleRestoration({
+      storedBootstrapIntent: schedule.value.bootstrapWasEnabled,
+      scheduleWasEnabledBeforeBootstrap: scheduleWasEnabled ?? undefined,
+      currentEnabled: schedule.value.enabled,
+    });
+    const restored = storage.schedule.applyIntent({
+      processName,
+      bootstrapWasEnabled: null,
+      enabled: restoredEnabled,
+      revisionIncrement: 0,
+    });
+    if (restored instanceof Promise) {
+      throw new Error('Synchronous schedule storage returned a Promise');
+    }
   }
 
   public failBootstrap(
@@ -2063,10 +2103,11 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           ['BOOTSTRAPPING'],
           'fail',
         );
-        this.#persistence.failSyncBootstrap(
+        this.#failBootstrapIn(
           command.processName,
           command.bootstrapRunId,
           command.message,
+          ['BOOTSTRAPPING'],
         );
         return this.inspectBootstrap({
           processName: command.processName,
@@ -2445,77 +2486,81 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
               ? null
               : new Date(loaded.value.completedAt);
           }),
-          activationPlan: () =>
-            this.#persistence.getSyncBootstrapActivationPlan(
-              command.bootstrapRunId,
-            ),
+          activationPlan: () => {
+            const evidence = getSelectedSyncStorageCapabilities(
+              this.#persistence,
+            ).bootstrap.loadActivationEvidence({
+              bootstrapRunId: command.bootstrapRunId,
+            });
+            if (evidence instanceof Promise) {
+              throw new Error(
+                'Synchronous Bootstrap storage returned a Promise',
+              );
+            }
+            if (evidence.kind === 'MISSING') {
+              throw new SyncPersistenceCommandError(
+                'CORRUPT_STATE',
+                `Sync Bootstrap run ${command.bootstrapRunId} ` +
+                  'lacks activation evidence',
+              );
+            }
+            return planEngineSyncBootstrapActivationEvidence(evidence.value);
+          },
           applyMapping: (mapping) => {
-            this.#execute({ kind: 'REPLACE_MAPPING', ...mapping });
+            const applied = getSelectedSyncStorageCapabilities(
+              this.#persistence,
+            ).identityDesiredState.replaceMapping(mapping);
+            if (applied instanceof Promise) {
+              throw new Error(
+                'Synchronous identity storage returned a Promise',
+              );
+            }
           },
           applyDesiredProjection: (desired) => {
-            this.#execute({
-              kind: 'UPSERT_DESIRED_PROJECTION',
-              ...desired,
+            const applied = getSelectedSyncStorageCapabilities(
+              this.#persistence,
+            ).identityDesiredState.upsertDesiredProjection({
+              entityId: desired.entityId,
+              desired: desired.desired,
             });
+            if (applied instanceof Promise) {
+              throw new Error(
+                'Synchronous desired-state storage returned a Promise',
+              );
+            }
           },
           recordActivation: async (record) => {
             const storage = getSelectedSyncStorageCapabilities(
               this.#persistence,
             );
-            await storage.syncTarMaterialization.materializeTrigger({
-              transactionId: record.transactionId,
-              sourceSystem: record.sourceSystem,
-              eventType: record.eventType,
-              sourceId: record.sourceId,
-              rawPayload: record.payload,
-              status: 'processed',
-            });
-            for (const action of record.actions) {
-              await storage.syncTarMaterialization.materializeAction({
-                transactionId: record.transactionId,
-                actionIndex: action.actionIndex,
-                action: {
-                  targetSystem: action.targetSystem,
-                  transformedPayload: action.transformedPayload,
-                  operation: action.operation,
-                  ...(action.targetId === undefined
-                    ? {}
-                    : { targetId: action.targetId }),
-                  ...(action.mappingIntent === undefined
-                    ? {}
-                    : { mappingIntent: action.mappingIntent }),
-                  ...(action.dependencyActionIndexes === undefined
-                    ? {}
-                    : {
-                        dependencyActionIndexes:
-                          action.dependencyActionIndexes,
-                      }),
-                },
-              });
+            const materialized = materializeSyncBootstrapActivationTar(
+              storage.syncTarMaterialization,
+              record,
+            );
+            if (materialized instanceof Promise) {
+              await materialized;
             }
-            await storage.syncTarMaterialization.resetDeliveryError({
-              transactionId: record.transactionId,
-              deliveryStatus: record.actions.length === 0
-                ? 'SUCCESS'
-                : 'PENDING',
-            });
           },
           completeLifecycle: (completion) => {
-            this.#persistence.activateSyncBootstrapReview({
-              bootstrapRunId: completion.bootstrapRunId,
-              expectedSourcePollingRunId:
-                completion.sourcePollingRunId,
-              expectedTargetPollingRunId:
-                completion.targetPollingRunId,
-              reviewer: completion.reviewer,
-              reason: completion.reason,
-              maximumSnapshotAgeMs: completion.maximumSnapshotAgeMs,
-              now: completion.activatedAt,
+            const completed = getSelectedSyncStorageCapabilities(
+              this.#persistence,
+            ).bootstrap.completeActivation({
+              ...completion,
+              activatedAt: completion.activatedAt.toISOString(),
             });
+            if (completed instanceof Promise) {
+              throw new Error(
+                'Synchronous Bootstrap storage returned a Promise',
+              );
+            }
+            if (completed.kind === 'NO_CHANGE') {
+              throw new Error('Sync Bootstrap run is not awaiting activation');
+            }
           },
-          restoreSchedule: (completion) => {
-            this.#persistence.restoreSyncBootstrapSchedule(
-              completion.bootstrapRunId,
+          restoreSchedule: () => {
+            this.#restoreBootstrapSchedule(
+              command.processName,
+              inspection.schedule.wasEnabledBeforeBootstrap ?? null,
             );
           },
           result: () => this.inspectBootstrap({
@@ -5772,6 +5817,63 @@ function createSqliteSyncStorageCapabilities(
                 }
               | undefined;
             if (run === undefined) return syncStorageSnapshot(undefined);
+            const sourcePolling = persistence.prepare(`
+              SELECT record_count
+              FROM polling_runs
+              WHERE id = ? AND status = 'SUCCESS'
+            `).get(run.source_polling_run_id) as
+              | { record_count: number }
+              | undefined;
+            const targetPolling = persistence.prepare(`
+              SELECT record_count
+              FROM polling_runs
+              WHERE id = ? AND status = 'SUCCESS'
+            `).get(run.target_polling_run_id) as
+              | { record_count: number }
+              | undefined;
+            const sourceRecords = sourcePolling === undefined
+              ? []
+              : persistence.prepare(`
+                  SELECT external_id, payload, transfer_projection
+                  FROM sync_logs
+                  WHERE polling_run_id = ?
+                    AND system_id = ? AND entity_id = ?
+                `).all(
+                  run.source_polling_run_id,
+                  run.source_system_id,
+                  run.entity_id,
+                ).map((record) => ({
+                  externalId: record.external_id,
+                  payload: parseSyncStorageJsonObject(
+                    record.payload,
+                    `Bootstrap activation source ` +
+                      `${record.external_id} payload`,
+                  ),
+                  transferProjection: parseSyncStorageJsonObject(
+                    record.transfer_projection,
+                    `Bootstrap activation source ${record.external_id} ` +
+                      'desired projection',
+                  ),
+                }));
+            const targetRecords = targetPolling === undefined
+              ? []
+              : persistence.prepare(`
+                  SELECT external_id, transfer_projection
+                  FROM sync_logs
+                  WHERE polling_run_id = ?
+                    AND system_id = ? AND entity_id = ?
+                `).all(
+                  run.target_polling_run_id,
+                  run.target_system_id,
+                  run.entity_id,
+                ).map((record) => ({
+                  externalId: record.external_id,
+                  transferProjection: parseSyncStorageJsonObject(
+                    record.transfer_projection,
+                    `Bootstrap activation target ${record.external_id} ` +
+                      'delivered projection',
+                  ),
+                }));
             const outcomes = persistence.prepare(`
               SELECT system_id, external_id, outcome, proposal
               FROM sync_bootstrap_outcomes
@@ -5794,6 +5896,14 @@ function createSqliteSyncStorageCapabilities(
               entityId: run.entity_id,
               sourcePollingRunId: run.source_polling_run_id,
               targetPollingRunId: run.target_polling_run_id,
+              sourceRecordCount: sourcePolling === undefined
+                ? null
+                : normalizeSyncStorageNumber(sourcePolling.record_count),
+              targetRecordCount: targetPolling === undefined
+                ? null
+                : normalizeSyncStorageNumber(targetPolling.record_count),
+              sourceRecords,
+              targetRecords,
               outcomes,
             });
           },
@@ -8158,70 +8268,6 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     })();
   }
 
-  public failSyncBootstrap(
-    processName: string,
-    bootstrapRunId: string,
-    message: string,
-  ): void {
-    const storage = getSelectedSyncStorageCapabilities(this);
-    const loaded = storage.bootstrap.loadForUpdate({ bootstrapRunId });
-    if (loaded instanceof Promise) {
-      throw new Error('Synchronous Bootstrap storage returned a Promise');
-    }
-    const run = loaded.kind === 'FOUND' ? loaded.value : undefined;
-    if (
-      run === undefined ||
-      run.processName !== processName ||
-      !['BOOTSTRAPPING', 'AWAITING_REVIEW', 'AWAITING_ACTIVATION']
-        .includes(run.status)
-    ) return;
-    const failed = storage.bootstrap.fail({
-      bootstrapRunId,
-      errorMessage: message,
-    });
-    if (failed instanceof Promise) {
-      throw new Error('Synchronous Bootstrap storage returned a Promise');
-    }
-    if (failed.kind === 'CONFLICT') return;
-    this.restoreSyncBootstrapScheduleIntent(
-      run.processName,
-      run.scheduleWasEnabled === null
-        ? null
-        : Number(run.scheduleWasEnabled),
-    );
-  }
-
-  private restoreSyncBootstrapScheduleIntent(
-    processName: string,
-    scheduleWasEnabled: number | null,
-  ): void {
-    const loaded = getSelectedSyncStorageCapabilities(this)
-      .schedule.load({ processName });
-    if (loaded instanceof Promise) {
-      throw new Error('Synchronous schedule storage returned a Promise');
-    }
-    if (loaded.kind === 'MISSING') return;
-    const schedule = loaded.value;
-    const restoredEnabled = resolveEngineSyncBootstrapScheduleRestoration({
-      storedBootstrapIntent: schedule.bootstrapWasEnabled,
-      scheduleWasEnabledBeforeBootstrap:
-        scheduleWasEnabled === null
-          ? undefined
-          : scheduleWasEnabled === 1,
-      currentEnabled: schedule.enabled,
-    });
-    const restored = getSelectedSyncStorageCapabilities(this)
-      .schedule.applyIntent({
-        processName,
-        bootstrapWasEnabled: null,
-        enabled: restoredEnabled,
-        revisionIncrement: 0,
-      });
-    if (restored instanceof Promise) {
-      throw new Error('Synchronous schedule storage returned a Promise');
-    }
-  }
-
   public getLatestSyncBootstrapRun(
     processName: string,
   ): PersistedSyncBootstrapRun | undefined {
@@ -8266,212 +8312,31 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     });
   }
 
-  public activateSyncBootstrapReview(
-    input: ActivateBootstrapReviewInput,
-  ): ActivatedBootstrapReview {
-    return this.database.transaction(() => {
-      const activation = this.prepareSyncBootstrapActivation(input);
-      const completed = getSelectedSyncStorageCapabilities(this)
-        .bootstrap.completeActivation({
-          ...activation,
-          activatedAt: activation.activatedAt.toISOString(),
-        });
-      if (completed instanceof Promise) {
-        throw new Error('Synchronous Bootstrap storage returned a Promise');
+  public async checkpointSyncBootstrapActivation<Result>(
+    operation: () => Result | Promise<Result>,
+  ): Promise<
+    | { readonly kind: 'COMPLETED'; readonly value: Result }
+    | { readonly kind: 'ROLLED_BACK'; readonly error: unknown }
+  > {
+    const savepoint = 'bridgekit_sync_bootstrap_activation';
+    this.database.exec(`SAVEPOINT ${savepoint}`);
+    try {
+      const value = await operation();
+      this.database.exec(`RELEASE SAVEPOINT ${savepoint}`);
+      return { kind: 'COMPLETED', value };
+    } catch (error) {
+      try {
+        this.database.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        this.database.exec(`RELEASE SAVEPOINT ${savepoint}`);
+      } catch (recoveryError) {
+        throw new AggregateError(
+          [error, recoveryError],
+          'Bootstrap activation checkpoint recovery failed',
+          { cause: recoveryError },
+        );
       }
-      if (completed.kind === 'NO_CHANGE') {
-        throw new Error('Sync Bootstrap run is not awaiting activation');
-      }
-      return {
-        bootstrapRunId: activation.bootstrapRunId,
-        status: 'SUCCESS' as const,
-        sourcePollingRunId: activation.sourcePollingRunId,
-        targetPollingRunId: activation.targetPollingRunId,
-      };
-    })();
-  }
-
-  public prepareSyncBootstrapActivation(
-    input: ActivateBootstrapReviewInput,
-  ): EngineSyncBootstrapActivationCompletion {
-    const loaded = getSelectedSyncStorageCapabilities(this)
-      .bootstrap.loadForUpdate({ bootstrapRunId: input.bootstrapRunId });
-    if (loaded instanceof Promise) {
-      throw new Error('Synchronous Bootstrap storage returned a Promise');
+      return { kind: 'ROLLED_BACK', error };
     }
-    const run = loaded.kind === 'FOUND' &&
-        ['AWAITING_REVIEW', 'AWAITING_ACTIVATION'].includes(
-          loaded.value.status,
-        )
-      ? loaded.value
-      : undefined;
-    if (
-      run === undefined ||
-      run.sourcePollingRunId !== input.expectedSourcePollingRunId ||
-      run.targetPollingRunId !== input.expectedTargetPollingRunId
-    ) {
-      throw new Error('Bootstrap activation snapshot versions do not match');
-    }
-    const latest = this.getLatestSyncBootstrapRun(run.processName);
-    const pollingRuns = this.database.prepare(`
-      SELECT id, completed_at
-      FROM polling_runs
-      WHERE id IN (?, ?)
-        AND status = 'SUCCESS'
-    `).all(
-      run.sourcePollingRunId,
-      run.targetPollingRunId,
-    ) as Array<{ id: string; completed_at: string }>;
-    const { reviewer, reason, now } =
-      evaluateEngineSyncBootstrapActivationFreshness({
-        bootstrapRunId: input.bootstrapRunId,
-        reviewer: input.reviewer,
-        reason: input.reason,
-        maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
-        now: input.now,
-        latestBootstrapRunId: latest?.id,
-        pollingCompletedAt: pollingRuns.map(({ completed_at }) =>
-          parseSqlTimestamp(completed_at)),
-      });
-    return {
-      bootstrapRunId: input.bootstrapRunId,
-      sourcePollingRunId: run.sourcePollingRunId,
-      targetPollingRunId: run.targetPollingRunId,
-      reviewer,
-      reason,
-      maximumSnapshotAgeMs: input.maximumSnapshotAgeMs,
-      activatedAt: now,
-    };
-  }
-
-  public restoreSyncBootstrapSchedule(bootstrapRunId: string): void {
-    const loaded = getSelectedSyncStorageCapabilities(this)
-      .bootstrap.loadForUpdate({ bootstrapRunId });
-    if (loaded instanceof Promise) {
-      throw new Error('Synchronous Bootstrap storage returned a Promise');
-    }
-    if (loaded.kind === 'MISSING' || loaded.value.status !== 'SUCCESS') {
-      throw new Error('Sync Bootstrap run is not activated');
-    }
-    this.restoreSyncBootstrapScheduleIntent(
-      loaded.value.processName,
-      loaded.value.scheduleWasEnabled === null
-        ? null
-        : Number(loaded.value.scheduleWasEnabled),
-    );
-  }
-
-  public getSyncBootstrapActivationPlan(
-    bootstrapRunId: string,
-  ): SyncBootstrapActivationPlan {
-    const evidence = getSelectedSyncStorageCapabilities(this)
-      .bootstrap.loadActivationEvidence({ bootstrapRunId });
-    if (evidence instanceof Promise) {
-      throw new Error('Synchronous Bootstrap storage returned a Promise');
-    }
-    if (evidence.kind === 'MISSING') {
-      throw new Error(
-        `Sync Bootstrap run ${bootstrapRunId} is not awaiting activation`,
-      );
-    }
-    const run = evidence.value;
-    const sourcePolling = this.database.prepare(`
-      SELECT record_count
-      FROM polling_runs
-      WHERE id = ?
-        AND status = 'SUCCESS'
-    `).get(run.sourcePollingRunId) as
-      | { record_count: number }
-      | undefined;
-    if (sourcePolling === undefined) {
-      throw new Error('Bootstrap activation source snapshot is incomplete');
-    }
-    const targetPolling = this.database.prepare(`
-      SELECT record_count
-      FROM polling_runs
-      WHERE id = ?
-        AND status = 'SUCCESS'
-    `).get(run.targetPollingRunId) as
-      | { record_count: number }
-      | undefined;
-    if (targetPolling === undefined) {
-      throw new Error('Bootstrap activation target snapshot is incomplete');
-    }
-    const logs = this.listSyncLogsForPollingRun(
-      run.sourcePollingRunId,
-      run.sourceSystemId,
-      run.entityId,
-    );
-    const targetLogs = this.listSyncLogsForPollingRun(
-      run.targetPollingRunId,
-      run.targetSystemId,
-      run.entityId,
-    );
-    return planEngineSyncBootstrapActivation({
-      sourceSystemId: run.sourceSystemId,
-      targetSystemId: run.targetSystemId,
-      entityId: run.entityId,
-      sourcePollingRunId: run.sourcePollingRunId,
-      targetPollingRunId: run.targetPollingRunId,
-      sourceRecordCount: Number(sourcePolling.record_count),
-      targetRecordCount: Number(targetPolling.record_count),
-      outcomes: run.outcomes
-        .filter((outcome) =>
-          outcome.identity.systemId === run.sourceSystemId
-        )
-        .map((outcome) => ({
-          systemId: outcome.identity.systemId,
-          externalId: outcome.identity.externalId,
-          outcome: outcome.outcome,
-          proposal: outcome.proposal,
-        })),
-      sourceRecords: logs.map((log) => ({
-        externalId: log.external_id,
-        payload: JSON.parse(log.payload) as Record<string, unknown>,
-        transferProjection: JSON.parse(
-          log.transfer_projection,
-        ) as Record<string, unknown>,
-      })),
-      targetRecords: targetLogs.map((log) => ({
-        externalId: log.external_id,
-        transferProjection: JSON.parse(
-          log.transfer_projection,
-        ) as Record<string, unknown>,
-      })),
-    });
-  }
-
-  public recordSyncBootstrapActivation(
-    input: RecordSyncBootstrapActivationInput,
-  ): SyncBootstrapActivationRecordResult {
-    recordProcessedTriggerTar(
-      this.tar,
-      {
-        transactionId: input.transactionId,
-        sourceSystem: input.sourceSystem,
-        eventType: input.eventType,
-        sourceId: input.sourceId,
-        rawPayload: input.payload,
-        actions: input.actions.map((action) => ({
-          ...action,
-        })),
-      },
-    );
-    const deliveryStatus = input.actions.length === 0 ? 'SUCCESS' : 'PENDING';
-    const updated = getSelectedSyncStorageCapabilities(this)
-      .bootstrap.updateDeliveryStatus({
-        bootstrapRunId: input.transactionId,
-        status: deliveryStatus,
-        clearError: true,
-      });
-    if (updated instanceof Promise) {
-      throw new Error('Synchronous Bootstrap storage returned a Promise');
-    }
-    return {
-      triggerId: input.transactionId,
-      actionCount: input.actions.length,
-      deliveryStatus,
-    };
   }
 
   public recordSyncProcess(

@@ -197,12 +197,55 @@ export function createRemoteSyncPersistenceDatabase(
         transaction: (nested) => nested(database),
       })),
     ),
+    checkpoint: (operation) =>
+      runRemoteSyncTransactionCheckpoint(execution, host, operation),
   };
   registerSelectedSyncStorageCapabilities(
     database,
     createRemoteSyncStorageCapabilities(execution, host),
   );
   return database;
+}
+
+async function runRemoteSyncTransactionCheckpoint<Result>(
+  execution: RemoteAppPersistenceExecution,
+  host: RemoteAppPersistenceExecutionHost,
+  operation: () => Promise<Result>,
+): Promise<
+  | { readonly kind: 'COMPLETED'; readonly value: Result }
+  | { readonly kind: 'ROLLED_BACK'; readonly error: unknown }
+> {
+  const savepoint = 'bridgekit_sync_bootstrap_activation';
+  await execution.execute(
+    host.database,
+    `SAVEPOINT ${savepoint}`,
+  );
+  try {
+    const value = await operation();
+    await execution.execute(
+      host.database,
+      `RELEASE SAVEPOINT ${savepoint}`,
+    );
+    return { kind: 'COMPLETED', value };
+  } catch (error) {
+    try {
+      await execution.execute(
+        host.database,
+        `ROLLBACK TO SAVEPOINT ${savepoint}`,
+      );
+      await execution.execute(
+        host.database,
+        `RELEASE SAVEPOINT ${savepoint}`,
+      );
+    } catch (recoveryError) {
+      throw new AggregateError(
+        [error, recoveryError],
+        'Bootstrap activation checkpoint recovery failed',
+        { cause: recoveryError },
+      );
+    }
+    return { kind: 'ROLLED_BACK', error };
+  }
 }
 
 export function createRemoteSyncStorageCapabilities(
@@ -1929,33 +1972,111 @@ export function createRemoteSyncStorageCapabilities(
               run.source_polling_run_id === null ||
               run.target_polling_run_id === null
             ) return syncStorageSnapshot(undefined);
-            const outcomes = (await read<{
-              system_id: string;
-              external_id: string;
-              outcome: SyncBootstrapOutcome;
-              proposal: string | Record<string, unknown>;
-            }>(
-              'selectSyncBootstrapOutcomesByBootstrapRunId',
-              [bootstrapRunId],
-            )).rows.map((outcome) => ({
-              identity: {
-                systemId: outcome.system_id,
-                externalId: outcome.external_id,
-              },
-              outcome: outcome.outcome,
-              proposal: parseSyncStorageJsonObject(
-                outcome.proposal,
-                `Bootstrap activation outcome ${outcome.system_id}:` +
-                  `${outcome.external_id} proposal`,
+            const [sourcePolling, targetPolling] = await Promise.all([
+              read<{
+                status: string;
+                record_count: number | string;
+              }>(
+                'selectPollingRunsById',
+                [run.source_polling_run_id],
               ),
-            }));
+              read<{
+                status: string;
+                record_count: number | string;
+              }>(
+                'selectPollingRunsById',
+                [run.target_polling_run_id],
+              ),
+            ]);
+            const [sourceRecords, targetRecords, outcomes] =
+              await Promise.all([
+                sourcePolling.rows[0]?.status === 'SUCCESS'
+                  ? read<{
+                      external_id: string;
+                      payload: string | Record<string, unknown>;
+                      transfer_projection: string | Record<string, unknown>;
+                    }>(
+                      'selectBootstrapActivationLogs',
+                      [
+                        run.source_polling_run_id,
+                        run.source_system_id,
+                        run.entity_id,
+                      ],
+                    )
+                  : Promise.resolve({ rows: [], affectedRows: 0 }),
+                targetPolling.rows[0]?.status === 'SUCCESS'
+                  ? read<{
+                      external_id: string;
+                      transfer_projection: string | Record<string, unknown>;
+                    }>(
+                      'selectBootstrapActivationProjections',
+                      [
+                        run.target_polling_run_id,
+                        run.target_system_id,
+                        run.entity_id,
+                      ],
+                    )
+                  : Promise.resolve({ rows: [], affectedRows: 0 }),
+                read<{
+                  system_id: string;
+                  external_id: string;
+                  outcome: SyncBootstrapOutcome;
+                  proposal: string | Record<string, unknown>;
+                }>(
+                  'selectSyncBootstrapOutcomesByBootstrapRunId',
+                  [bootstrapRunId],
+                ),
+              ]);
             return syncStorageSnapshot({
               sourceSystemId: run.source_system_id,
               targetSystemId: run.target_system_id,
               entityId: run.entity_id,
               sourcePollingRunId: run.source_polling_run_id,
               targetPollingRunId: run.target_polling_run_id,
-              outcomes,
+              sourceRecordCount:
+                sourcePolling.rows[0]?.status === 'SUCCESS'
+                  ? normalizeSyncStorageNumber(
+                      sourcePolling.rows[0].record_count,
+                    )
+                  : null,
+              targetRecordCount:
+                targetPolling.rows[0]?.status === 'SUCCESS'
+                  ? normalizeSyncStorageNumber(
+                      targetPolling.rows[0].record_count,
+                    )
+                  : null,
+              sourceRecords: sourceRecords.rows.map((record) => ({
+                externalId: record.external_id,
+                payload: parseSyncStorageJsonObject(
+                  record.payload,
+                  `Bootstrap activation source ${record.external_id} payload`,
+                ),
+                transferProjection: parseSyncStorageJsonObject(
+                  record.transfer_projection,
+                  `Bootstrap activation source ` +
+                    `${record.external_id} desired projection`,
+                ),
+              })),
+              targetRecords: targetRecords.rows.map((record) => ({
+                externalId: record.external_id,
+                transferProjection: parseSyncStorageJsonObject(
+                  record.transfer_projection,
+                  `Bootstrap activation target ` +
+                    `${record.external_id} delivered projection`,
+                ),
+              })),
+              outcomes: outcomes.rows.map((outcome) => ({
+                identity: {
+                  systemId: outcome.system_id,
+                  externalId: outcome.external_id,
+                },
+                outcome: outcome.outcome,
+                proposal: parseSyncStorageJsonObject(
+                  outcome.proposal,
+                  `Bootstrap activation outcome ${outcome.system_id}:` +
+                    `${outcome.external_id} proposal`,
+                ),
+              })),
             });
           },
         }),

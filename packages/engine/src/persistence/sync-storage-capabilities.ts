@@ -551,6 +551,17 @@ export interface SyncBootstrapActivationEvidenceStorageSnapshot {
   readonly entityId: string;
   readonly sourcePollingRunId: string;
   readonly targetPollingRunId: string;
+  readonly sourceRecordCount: number | null;
+  readonly targetRecordCount: number | null;
+  readonly sourceRecords: readonly {
+    readonly externalId: string;
+    readonly payload: Readonly<Record<string, unknown>>;
+    readonly transferProjection: Readonly<Record<string, unknown>>;
+  }[];
+  readonly targetRecords: readonly {
+    readonly externalId: string;
+    readonly transferProjection: Readonly<Record<string, unknown>>;
+  }[];
   readonly outcomes: readonly {
     readonly identity: SyncBootstrapRecordIdentity;
     readonly outcome: SyncBootstrapOutcome;

@@ -101,6 +101,163 @@ describe.each(databaseCases)(
         }
       });
 
+    it('normalizes complete Bootstrap activation evidence',
+      async () => {
+        const persistence = await openTestAppPersistence(testCase);
+        const suffix = randomUUID();
+        const processName = `storage-activation-${suffix}`;
+        const bootstrapRunId = `bootstrap-activation-${suffix}`;
+        const sourcePollingRunId = `source-polling-${suffix}`;
+        const targetPollingRunId = `target-polling-${suffix}`;
+        const sourceSystemId = `activation-source-${suffix}`;
+        const targetSystemId = `activation-target-${suffix}`;
+        const entityId = `activation-entity-${suffix}`;
+        try {
+          await persistence.execute(`
+            INSERT INTO systems (id, name, type)
+            VALUES (?, ?, 'api'), (?, ?, 'api')
+          `, [
+            sourceSystemId,
+            sourceSystemId,
+            targetSystemId,
+            targetSystemId,
+          ]);
+          await persistence.execute(`
+            INSERT INTO entities (id, name, zod_schema)
+            VALUES (?, ?, '{}')
+          `, [entityId, entityId]);
+          await persistence.execute(`
+            INSERT INTO polling_runs (
+              id, system_id, entity_id, completed_at, record_count, status
+            ) VALUES
+              (?, ?, ?, CURRENT_TIMESTAMP, 1, 'SUCCESS'),
+              (?, ?, ?, CURRENT_TIMESTAMP, 1, 'SUCCESS')
+          `, [
+            sourcePollingRunId,
+            sourceSystemId,
+            entityId,
+            targetPollingRunId,
+            targetSystemId,
+            entityId,
+          ]);
+          await persistence.execute(`
+            INSERT INTO sync_bootstrap_runs (
+              id, process_name, source_system_id, target_system_id, entity_id,
+              sync_run_id, source_polling_run_id, target_polling_run_id,
+              status
+            ) VALUES (
+              ?, ?, ?, ?, ?, ?, ?, ?, 'AWAITING_ACTIVATION'
+            )
+          `, [
+            bootstrapRunId,
+            processName,
+            sourceSystemId,
+            targetSystemId,
+            entityId,
+            `sync-run-${suffix}`,
+            sourcePollingRunId,
+            targetPollingRunId,
+          ]);
+          await persistence.execute(`
+            INSERT INTO sync_logs (
+              id, system_id, entity_id, external_id, payload,
+              identity_projection, transfer_projection,
+              source_representation, sync_run_id, polling_run_id
+            ) VALUES
+              (?, ?, ?, ?, ?, '{}', ?, '{}', ?, ?),
+              (?, ?, ?, ?, ?, '{}', ?, '{}', ?, ?)
+          `, [
+            `source-log-${suffix}`,
+            sourceSystemId,
+            entityId,
+            `source-record-${suffix}`,
+            JSON.stringify({ id: `source-record-${suffix}` }),
+            JSON.stringify({ name: 'Source projection' }),
+            `sync-run-${suffix}`,
+            sourcePollingRunId,
+            `target-log-${suffix}`,
+            targetSystemId,
+            entityId,
+            `target-record-${suffix}`,
+            '{}',
+            JSON.stringify({ name: 'Delivered projection' }),
+            `sync-run-${suffix}`,
+            targetPollingRunId,
+          ]);
+          await persistence.execute(`
+            INSERT INTO sync_bootstrap_outcomes (
+              bootstrap_run_id, system_id, external_id, outcome, reason,
+              candidate_ids, evidence, proposal
+            ) VALUES (?, ?, ?, 'AUTO_MATCH', 'MATCHED', '[]', '{}', ?)
+          `, [
+            bootstrapRunId,
+            sourceSystemId,
+            `source-record-${suffix}`,
+            JSON.stringify({
+              approvedTargetSystemRecordId: `target-record-${suffix}`,
+            }),
+          ]);
+
+          const evidence = await Promise.resolve(
+            getSelectedSyncStorageCapabilities(persistence)
+              .bootstrap.loadActivationEvidence({ bootstrapRunId }),
+          );
+
+          expect(evidence).toEqual({
+            kind: 'FOUND',
+            value: {
+              sourceSystemId,
+              targetSystemId,
+              entityId,
+              sourcePollingRunId,
+              targetPollingRunId,
+              sourceRecordCount: 1,
+              targetRecordCount: 1,
+              sourceRecords: [{
+                externalId: `source-record-${suffix}`,
+                payload: { id: `source-record-${suffix}` },
+                transferProjection: { name: 'Source projection' },
+              }],
+              targetRecords: [{
+                externalId: `target-record-${suffix}`,
+                transferProjection: { name: 'Delivered projection' },
+              }],
+              outcomes: [{
+                identity: {
+                  systemId: sourceSystemId,
+                  externalId: `source-record-${suffix}`,
+                },
+                outcome: 'AUTO_MATCH',
+                proposal: {
+                  approvedTargetSystemRecordId: `target-record-${suffix}`,
+                },
+              }],
+            },
+          });
+        } finally {
+          await persistence.execute(`
+            DELETE FROM sync_bootstrap_outcomes
+            WHERE bootstrap_run_id = ?
+          `, [bootstrapRunId]);
+          await persistence.execute(`
+            DELETE FROM sync_logs WHERE polling_run_id IN (?, ?)
+          `, [sourcePollingRunId, targetPollingRunId]);
+          await persistence.execute(`
+            DELETE FROM sync_bootstrap_runs WHERE id = ?
+          `, [bootstrapRunId]);
+          await persistence.execute(`
+            DELETE FROM polling_runs WHERE id IN (?, ?)
+          `, [sourcePollingRunId, targetPollingRunId]);
+          await persistence.execute(`
+            DELETE FROM entities WHERE id = ?
+          `, [entityId]);
+          await persistence.execute(`
+            DELETE FROM systems WHERE id IN (?, ?)
+          `, [sourceSystemId, targetSystemId]);
+          await closePersistenceForCase(persistence, testCase);
+        }
+      });
+
     it('exposes normalized Schedule effects and revision conflicts',
       async () => {
         const persistence = await openTestAppPersistence(testCase);
