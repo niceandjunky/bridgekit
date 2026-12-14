@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-14
+
+### Added
+- Remote APP database transports for PostgreSQL 16, MySQL 8.0, and MariaDB
+  10.11 alongside SQLite.
+
+### Changed
+- Coordinated Baseline's exact Engine dependency and release version with the
+  other published v2 packages.
+
 ## [1.0.1] - 2026-12-07
 
 ### Changed

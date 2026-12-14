@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-14
+
+### Added
+- Generated Client Projects configured for SQLite, PostgreSQL, MySQL, and
+  MariaDB APP databases.
+
+### Changed
+- Coordinated initializer output with Engine and Baseline v2.0.0 packages.
+
 ## [1.0.1] - 2026-12-07
 
 ### Changed
