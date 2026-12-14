@@ -11,7 +11,7 @@ import {
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
 } from '../../../../packages/engine/src/persistence/database.js';
-import { AppDatabaseClient } from '../../../../packages/engine/src/webhooks/app-client.js';
+import { AppDatabaseClient } from '../../../../packages/engine/src/workflows/app-client.js';
 import {
   createSqliteAsyncAppPersistence,
 } from '../../../../packages/engine/src/persistence/database.js';
@@ -23,7 +23,7 @@ import {
 } from '../../../../packages/engine/src/persistence/engine-tar.js';
 import { WebhookHandler } from '../../../../packages/engine/src/webhooks/handler.js';
 import { PayloadValidator } from '../../../../packages/engine/src/webhooks/payload-validator.js';
-import { TriggerProcessor } from '../../../../packages/engine/src/webhooks/trigger-processor.js';
+import { TriggerProcessor } from '../../../../packages/engine/src/workflows/trigger-processor.js';
 import { bootstrap, type BootstrapContext } from '../../test/support/example-bootstrap.js';
 import type { ContractRegistry } from '@niceandjunky/bridgekit-engine';
 import {

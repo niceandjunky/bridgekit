@@ -1377,7 +1377,7 @@ describe('architecture boundaries', () => {
 
   it('keeps AppDatabaseClient on the APP persistence facade', () => {
     const appClient = enginePackageModules.find(
-      ({ relativePath }) => relativePath === 'webhooks/app-client.ts',
+      ({ relativePath }) => relativePath === 'workflows/app-client.ts',
     );
 
     expect(appClient).toBeDefined();
@@ -1389,6 +1389,25 @@ describe('architecture boundaries', () => {
     );
     expect(appClient?.contents).not.toContain('getEngineIdentityState');
     expect(appClient?.contents).not.toContain('EntityPersistenceRegistry');
+  });
+
+  it('keeps non-HTTP workflow execution outside webhooks', () => {
+    const modulePaths = enginePackageModules.map(
+      ({ relativePath }) => relativePath,
+    );
+
+    expect(modulePaths).toEqual(expect.arrayContaining([
+      'workflows/action-delivery.ts',
+      'workflows/app-client.ts',
+      'workflows/trigger-processor.ts',
+    ]));
+    expect(modulePaths.filter((relativePath) =>
+      relativePath.startsWith('webhooks/')
+      && (
+        relativePath.endsWith('/action-delivery.ts')
+        || relativePath.endsWith('/app-client.ts')
+        || relativePath.endsWith('/trigger-processor.ts')
+      ))).toEqual([]);
   });
 
   it('removes obsolete Engine Sync transition shims', () => {

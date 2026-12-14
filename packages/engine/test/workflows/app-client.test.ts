@@ -8,7 +8,7 @@ import {
 import {
   AppDatabaseClient as EngineAppDatabaseClient,
   AppClientError,
-} from '../../src/webhooks/app-client.js';
+} from '../../src/workflows/app-client.js';
 import {
   createEntityPersistenceContribution,
   runEntityPersistenceMigrations,

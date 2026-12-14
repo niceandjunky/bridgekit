@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
-import { ActionDelivery } from '../webhooks/action-delivery.js';
-import { AppDatabaseClient } from '../webhooks/app-client.js';
+import { ActionDelivery } from '../workflows/action-delivery.js';
+import { AppDatabaseClient } from '../workflows/app-client.js';
 import {
   createActionDeliveryDriverRegistry,
   systemConnectionAvailabilitySchema,

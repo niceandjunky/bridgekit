@@ -24,7 +24,7 @@ import { InMemoryLearningClient } from '../../apps/example/src/drivers/cornersto
 import {
   ActionDeliveryDriverRegistry,
 } from '@niceandjunky/bridgekit-engine';
-import { AppClientError, AppDatabaseClient } from '../../packages/engine/src/webhooks/app-client.js';
+import { AppClientError, AppDatabaseClient } from '../../packages/engine/src/workflows/app-client.js';
 import {
   EngineWebhookAcceptor,
 } from '../../packages/engine/src/webhooks/webhook-acceptor.js';
@@ -37,8 +37,8 @@ import {
   getSyncEngineTar,
   type WebhookEngineTar,
 } from '../../packages/engine/src/persistence/engine-tar.js';
-import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-processor.js';
-import { ActionDelivery } from '../../packages/engine/src/webhooks/action-delivery.js';
+import { TriggerProcessor } from '../../packages/engine/src/workflows/trigger-processor.js';
+import { ActionDelivery } from '../../packages/engine/src/workflows/action-delivery.js';
 import {
   bootstrap,
 } from '../../apps/example/test/support/example-bootstrap.js';

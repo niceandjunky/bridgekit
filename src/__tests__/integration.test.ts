@@ -12,7 +12,7 @@ import {
   initializeDatabase,
   type DatabaseConnection,
 } from '../../packages/engine/src/persistence/database.js';
-import { MockAppClient } from '../../packages/engine/src/webhooks/app-client.js';
+import { MockAppClient } from '../../packages/engine/src/workflows/app-client.js';
 import {
   EngineWebhookAcceptor,
 } from '../../packages/engine/src/webhooks/webhook-acceptor.js';
@@ -24,8 +24,8 @@ import {
   type WebhookResult,
 } from '../../packages/engine/src/webhooks/handler.js';
 import { PayloadValidator } from '../../packages/engine/src/webhooks/payload-validator.js';
-import { TriggerProcessor } from '../../packages/engine/src/webhooks/trigger-processor.js';
-import { ActionDelivery } from '../../packages/engine/src/webhooks/action-delivery.js';
+import { TriggerProcessor } from '../../packages/engine/src/workflows/trigger-processor.js';
+import { ActionDelivery } from '../../packages/engine/src/workflows/action-delivery.js';
 import {
   createPersonEmployeeActionOperationRegistry,
 } from '../../apps/example/src/systems/contracts/person-employee.registry.js';

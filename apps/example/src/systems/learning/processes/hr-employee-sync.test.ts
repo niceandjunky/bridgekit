@@ -47,14 +47,14 @@ import {
 } from '../../contracts/person-employee.registry.js';
 import {
   AppDatabaseClient,
-} from '../../../../../../packages/engine/src/webhooks/app-client.js';
+} from '../../../../../../packages/engine/src/workflows/app-client.js';
 import {
   ActionDelivery,
   type DeliveryRequest,
-} from '../../../../../../packages/engine/src/webhooks/action-delivery.js';
+} from '../../../../../../packages/engine/src/workflows/action-delivery.js';
 import {
   TriggerProcessor,
-} from '../../../../../../packages/engine/src/webhooks/trigger-processor.js';
+} from '../../../../../../packages/engine/src/workflows/trigger-processor.js';
 
 async function initializeDatabase(
   ...args: Parameters<typeof initializeEngineDatabase>

@@ -14,8 +14,8 @@ import { WebhookHandler, WebhookHandlerConfig } from '../../src/webhooks/handler
 import { PayloadValidator } from '../../src/webhooks/payload-validator.js';
 import { EngineWebhookAcceptor } from '../../src/webhooks/webhook-acceptor.js';
 import { getSyncEngineTar } from '../../src/persistence/engine-tar.js';
-import { TriggerProcessor } from '../../src/webhooks/trigger-processor.js';
-import { MockAppClient } from '../../src/webhooks/app-client.js';
+import { TriggerProcessor } from '../../src/workflows/trigger-processor.js';
+import { MockAppClient } from '../../src/workflows/app-client.js';
 import {
   ProcessReactionRegistry,
   type ProcessReaction,
@@ -29,7 +29,7 @@ import {
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
 } from '../../src/persistence/database.js';
-import { ActionDelivery } from '../../src/webhooks/action-delivery.js';
+import { ActionDelivery } from '../../src/workflows/action-delivery.js';
 import {
   fixtureEntityPersistence,
 } from '../support/fixture-persistence.js';

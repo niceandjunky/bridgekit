@@ -31,12 +31,12 @@ import {
   AppClientError,
   MockAppClient,
   type AppClient,
-} from '../../src/webhooks/app-client.js';
+} from '../../src/workflows/app-client.js';
 import {
   ActionDelivery,
   DeliveryError,
   type DeliveryRequest,
-} from '../../src/webhooks/action-delivery.js';
+} from '../../src/workflows/action-delivery.js';
 import {
   persistActionSet,
 } from '../../src/persistence/engine-tar.js';

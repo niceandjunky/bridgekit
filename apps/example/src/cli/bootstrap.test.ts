@@ -16,10 +16,10 @@ import {
 } from '../../../../packages/engine/src/sync/bootstrap-operator.js';
 import {
   AppDatabaseClient,
-} from '../../../../packages/engine/src/webhooks/app-client.js';
+} from '../../../../packages/engine/src/workflows/app-client.js';
 import {
   ActionDelivery,
-} from '../../../../packages/engine/src/webhooks/action-delivery.js';
+} from '../../../../packages/engine/src/workflows/action-delivery.js';
 import {
   createPersonEmployeeActionOperationRegistry,
   getPersonEmployeeRegistry,

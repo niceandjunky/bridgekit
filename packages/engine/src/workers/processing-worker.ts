@@ -11,8 +11,8 @@
 
 import { parentPort, workerData } from 'worker_threads';
 import { z } from 'zod';
-import { AppDatabaseClient } from '../webhooks/app-client.js';
-import { TriggerProcessor } from '../webhooks/trigger-processor.js';
+import { AppDatabaseClient } from '../workflows/app-client.js';
+import { TriggerProcessor } from '../workflows/trigger-processor.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
   openAsyncAppPersistence,
