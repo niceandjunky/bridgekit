@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   AcceptWebhookResult,
   WebhookEngineTar,
-} from '../persistence/engine-tar.js';
+} from '../persistence/index.js';
 
 export interface WebhookAcceptanceInput {
   readonly sourceSystem: string;

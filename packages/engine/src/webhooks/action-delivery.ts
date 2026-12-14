@@ -26,8 +26,8 @@ import type {
   ClaimedAction,
   EngineTar,
   RecordActionOutcomeInput,
-} from '../persistence/engine-tar.js';
-import { getEngineTar } from '../persistence/engine-tar.js';
+} from '../persistence/index.js';
+import { getEngineTar } from '../persistence/index.js';
 
 export type { DeliveryRequest } from '../contracts/action-delivery-driver.js';
 export type DeliveryFn = (request: DeliveryRequest) => Promise<DeliveryOutcome>;

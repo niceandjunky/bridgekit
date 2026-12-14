@@ -5,13 +5,11 @@ import type {
   AsyncAppPersistence,
   AsyncAppPersistenceTransaction,
   CompleteSyncTriggerProcessingInput,
+  EngineTar,
   SyncTriggerDesireEffect,
 } from '../persistence/index.js';
 import { isAppClientError, type AppClient } from './app-client.js';
-import {
-  getEngineTar,
-  type EngineTar,
-} from '../persistence/engine-tar.js';
+import { getEngineTar } from '../persistence/index.js';
 import type {
   ProcessReaction,
   ProcessReactionContext,

@@ -73,6 +73,14 @@ export {
 export {
   createAppPersistenceFacade,
 } from './app-persistence-facade.js';
+export { getEngineTar } from './engine-tar.js';
+export type {
+  AcceptWebhookResult,
+  ClaimedAction,
+  EngineTar,
+  RecordActionOutcomeInput,
+  WebhookEngineTar,
+} from './engine-tar.js';
 export type {
   AppPersistenceFacade,
   ArchiveAppMappingByExternalIdCommand,
