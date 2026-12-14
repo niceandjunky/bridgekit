@@ -80,7 +80,7 @@ Supported deterministic options are:
 Use an exact initializer release when the selected version must be recorded:
 
 ```bash
-npm create @niceandjunky/bridgekit-project@1.0.1 -- \
+npm create @niceandjunky/bridgekit-project@2.0.0 -- \
   ./my-bridgekit-project \
   --name @acme/my-bridgekit-project \
   --display-name "My Bridgekit Project" \
@@ -359,8 +359,8 @@ An existing project that intentionally owns its own composition can install
 the supported package roots directly:
 
 ```bash
-npm install @niceandjunky/bridgekit-engine@1.0.1 \
-  @niceandjunky/bridgekit-baseline@1.0.1
+npm install @niceandjunky/bridgekit-engine@2.0.0 \
+  @niceandjunky/bridgekit-baseline@2.0.0
 ```
 
 Import package roots rather than implementation paths:

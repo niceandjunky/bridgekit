@@ -5,10 +5,11 @@
 
 Security updates are provided for the **latest minor release** of the current major version. Older minor and pre-release versions do not receive backported fixes.
 
-| Version   | Supported          |
-| --------- | ------------------ |
-| 1.x (latest) | :white_check_mark: |
-| < 1.0.0   | :x:                |
+| Version      | Supported          |
+| ------------ | ------------------ |
+| 2.x (latest) | :white_check_mark: |
+| 1.x          | :x:                |
+| < 1.0.0      | :x:                |
 
 ## Reporting a Vulnerability
 

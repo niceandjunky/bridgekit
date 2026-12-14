@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-14
+
+### Added
+- Public asynchronous database contracts for SQLite, PostgreSQL, MySQL, and
+  MariaDB APP persistence.
+
+### Changed
+- Coordinated the Engine release with Baseline and
+  `@niceandjunky/create-bridgekit-project` for the v2 package set.
+
 ## [1.0.1] - 2026-12-07
 
 ### Changed
