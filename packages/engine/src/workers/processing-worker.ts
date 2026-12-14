@@ -15,9 +15,6 @@ import { AppDatabaseClient } from '../workflows/app-client.js';
 import { TriggerProcessor } from '../workflows/trigger-processor.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
-  openAsyncAppPersistence,
-} from '../persistence/app-persistence.js';
-import {
   ProcessReactionRegistry,
   registerProcessReactionContributions,
 } from '../contracts/process-reaction.js';
@@ -26,26 +23,22 @@ import {
   serializableActionOperationContractSchema,
   type SerializableActionOperationContract,
 } from '../contracts/action-operation.js';
-import {
-  createContractRegistry,
-  type RegistryConfiguration,
+import type {
+  RegistryConfiguration,
 } from '../contracts/host-contribution.js';
 import {
   createAsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
-import {
-  composeWorkerContributions,
-  loadWorkerHostContributions,
-  workerRegistryConfigurationSchema,
-} from '../worker-contribution-composition.js';
+import { workerRegistryConfigurationSchema } from
+  '../worker-contribution-composition.js';
 import { logWorkerInfo } from './worker-logger.js';
 import {
   requiredWorkerAppDatabaseInputSchema,
-  workerAppPersistenceOptions,
   type WorkerAppDatabaseDriver,
   type WorkerAppDatabaseInput,
 } from './worker-app-database.js';
+import { withWorkerRuntime } from './worker-runtime.js';
 
 export interface ProcessingWorkerData extends WorkerAppDatabaseInput {
   workerInfoLogsEnabled?: boolean;
@@ -82,91 +75,58 @@ async function runProcessingWorker(
     throw new Error('Processing worker configuration is required');
   }
   const config = processingWorkerDataSchema.parse(configData);
-  let registryConfiguration: RegistryConfiguration =
-    config.registryConfiguration;
-  for (const modulePath of config.contractRegistryModules ?? []) {
-    const registryModule = await import(modulePath) as {
-      default: RegistryConfiguration;
-    };
-    registryConfiguration = mergeRegistryConfigurations(
-      registryConfiguration,
-      registryModule.default,
-    );
-  }
-  const contributions = await loadWorkerHostContributions(
-    config.processReactionModules,
-    registryConfiguration,
-  );
-  const composed = composeWorkerContributions(
-    contributions,
-    createAsyncEntityPersistenceContribution({
+  return withWorkerRuntime({
+    ...config,
+    hostContributionModules: config.processReactionModules,
+    registryConfigurationModules: config.contractRegistryModules,
+    registryConfiguration: config.registryConfiguration,
+    baseEntityPersistence: createAsyncEntityPersistenceContribution({
       mappingSystemIds: config.mappingSystemIds,
     }),
-  );
-  registryConfiguration = mergeRegistryConfigurations(
-    registryConfiguration,
-    composed.registryConfiguration,
-  );
-  const contractRegistry = createContractRegistry(registryConfiguration);
-  const db = await openAsyncAppPersistence({
-    ...workerAppPersistenceOptions(config),
-    entityPersistence: composed.entityPersistence,
-    syncContributions: composed.syncContributions,
-  }, contractRegistry);
-  try {
-    const processReactionRegistry = new ProcessReactionRegistry();
-    for (const contribution of contributions) {
-      registerProcessReactionContributions(
+    contractRegistryMode: 'always',
+  }, async ({
+    persistence: db,
+    hostContributions: contributions,
+    composition: composed,
+  }) => {
+    try {
+      const processReactionRegistry = new ProcessReactionRegistry();
+      for (const contribution of contributions) {
+        registerProcessReactionContributions(
+          processReactionRegistry,
+          contribution.processes,
+        );
+      }
+      const processor = new TriggerProcessor(db, {
+        appClient: new AppDatabaseClient(db, composed.entityPersistence),
+        maxAttempts: config.triggerProcessingMaxAttempts,
+        claimTimeoutMs: config.stuckThresholdSeconds * 1000,
         processReactionRegistry,
-        contribution.processes,
+        operationRegistry: ActionOperationRegistry.deserialize(
+          config.operationContracts,
+        ),
+        entityPersistence: composed.entityPersistence,
+      });
+      const processed = await processor.processPending();
+      logWorkerInfo(
+        `[processing-worker] Processed ${processed} trigger(s)`,
+        config.workerInfoLogsEnabled,
       );
+      return processed;
+    } catch (error) {
+      console.error(
+        '[processing-worker] FAILED while processing triggers; ' +
+          `reason=${errorCategory(error)}; message=${
+            error instanceof Error ? error.message : String(error)
+          }`,
+      );
+      await recordWorkerFailureBestEffort(db, 'processing', error);
+      throw error;
     }
-    const processor = new TriggerProcessor(db, {
-      appClient: new AppDatabaseClient(db, composed.entityPersistence),
-      maxAttempts: config.triggerProcessingMaxAttempts,
-      claimTimeoutMs: config.stuckThresholdSeconds * 1000,
-      processReactionRegistry,
-      operationRegistry: ActionOperationRegistry.deserialize(
-        config.operationContracts,
-      ),
-      entityPersistence: composed.entityPersistence,
-    });
-    const processed = await processor.processPending();
-    logWorkerInfo(
-      `[processing-worker] Processed ${processed} trigger(s)`,
-      config.workerInfoLogsEnabled,
-    );
-    return processed;
-  } catch (error) {
-    console.error(
-      '[processing-worker] FAILED while processing triggers; ' +
-        `reason=${errorCategory(error)}; message=${
-          error instanceof Error ? error.message : String(error)
-        }`,
-    );
-    await recordWorkerFailureBestEffort(db, 'processing', error);
-    throw error;
-  } finally {
-    await db.close();
-  }
+  });
 }
 
 export { runProcessingWorker };
-
-function mergeRegistryConfigurations(
-  base: RegistryConfiguration,
-  contribution: RegistryConfiguration,
-): RegistryConfiguration {
-  return {
-    systems: [...base.systems, ...contribution.systems],
-    canonicalEntities: [
-      ...base.canonicalEntities,
-      ...contribution.canonicalEntities,
-    ],
-    contracts: [...base.contracts, ...contribution.contracts],
-    transforms: [...base.transforms, ...contribution.transforms],
-  };
-}
 
 // When run as a Bree worker, execute once per interval and never crash the parent.
 if (parentPort) {

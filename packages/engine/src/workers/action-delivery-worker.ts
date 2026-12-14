@@ -12,9 +12,6 @@ import {
 } from '../contracts/action-delivery-driver.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
-  openAsyncAppPersistence,
-} from '../persistence/app-persistence.js';
-import {
   ActionOperationRegistry,
   serializableActionOperationContractSchema,
   type SerializableActionOperationContract,
@@ -23,23 +20,20 @@ import {
   createAsyncEntityPersistenceContribution,
 } from '../contracts/entity-persistence.js';
 import { errorCategory } from '../error-category.js';
-import { createContractRegistry } from '../contracts/contract-registry.js';
 import type {
   RegistryConfiguration,
 } from '../contracts/host-contribution.js';
 import {
-  composeWorkerContributions,
   loadWorkerDriverContributions,
-  loadWorkerHostContributions,
   workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
 import { logWorkerInfo } from './worker-logger.js';
 import {
   requiredWorkerAppDatabaseInputSchema,
-  workerAppPersistenceOptions,
   type WorkerAppDatabaseDriver,
   type WorkerAppDatabaseInput,
 } from './worker-app-database.js';
+import { withWorkerRuntime } from './worker-runtime.js';
 import {
   closeExternalSystemConnections,
   externalDatabaseSessions,
@@ -99,83 +93,64 @@ export async function runActionDeliveryWorker(
       'Action Delivery Driver contribution modules must declare at least one Driver',
     );
   }
-  const hostContributions = await loadWorkerHostContributions(
-    config.hostContributionModules,
-    config.registryConfiguration,
-  );
-  const composed = composeWorkerContributions(
-    hostContributions,
-    createAsyncEntityPersistenceContribution({
+  return withWorkerRuntime({
+    ...config,
+    hostContributionModules: config.hostContributionModules,
+    registryConfiguration: config.registryConfiguration,
+    baseEntityPersistence: createAsyncEntityPersistenceContribution({
       mappingSystemIds: config.mappingSystemIds,
     }),
-    config.registryConfiguration,
-  );
-  const db = await openAsyncAppPersistence(
-    {
-      ...workerAppPersistenceOptions(config),
-      entityPersistence: !composed.hasSyncContributions
-        ? createAsyncEntityPersistenceContribution({
-            mappingSystemIds: config.mappingSystemIds,
-          })
-        : composed.entityPersistence,
-      syncContributions: composed.syncContributions,
-    },
-    !composed.hasSyncContributions
-      ? undefined
-      : createContractRegistry(composed.registryConfiguration),
-  );
-  let connections:
-    Readonly<Record<string, ExternalSystemConnectionState>> = {};
-  try {
-    connections = await initializeExternalSystemConnections(
-      config.systemConnections,
-      {
-        mockOutbound: config.mockOutbound,
-        sessionModule: config.externalDatabaseSessionModule,
-        availability: config.systemConnectionAvailability,
-      },
-    );
-    const driverRegistry = createActionDeliveryDriverRegistry(
-      contributions,
-      config.systemConnections,
-      config.mockOutbound,
-      externalDatabaseSessions(connections),
-    );
-    const delivery = new ActionDelivery(db, {
-      appClient: new AppDatabaseClient(db, composed.entityPersistence),
-      mockOutbound: config.mockOutbound,
-      connectionTypes,
-      connectionAvailability:
-        externalSystemConnectionAvailability(connections),
-      driverRegistry,
-      claimTimeoutMs: config.stuckThresholdSeconds * 1000,
-      maxAttempts: config.actionDeliveryMaxAttempts,
-      operationRegistry: ActionOperationRegistry.deserialize(
-        config.operationContracts,
-      ),
-    });
-    const delivered = await delivery.processPending();
-    logWorkerInfo(
-      `[action-delivery-worker] Completed ${delivered} Action attempt(s)`,
-      config.workerInfoLogsEnabled,
-    );
-    return delivered;
-  } catch (error) {
-    console.error(
-      '[action-delivery-worker] FAILED while delivering actions; ' +
-        `reason=${errorCategory(error)}; message=${
-          error instanceof Error ? error.message : String(error)
-        }`,
-    );
-    await recordWorkerFailureBestEffort(db, 'action-delivery', error);
-    throw error;
-  } finally {
+    persistenceEntityMode: 'base-without-sync-contributions',
+  }, async ({ persistence: db, composition: composed }) => {
+    let connections:
+      Readonly<Record<string, ExternalSystemConnectionState>> = {};
     try {
-      await closeExternalSystemConnections(connections);
+      connections = await initializeExternalSystemConnections(
+        config.systemConnections,
+        {
+          mockOutbound: config.mockOutbound,
+          sessionModule: config.externalDatabaseSessionModule,
+          availability: config.systemConnectionAvailability,
+        },
+      );
+      const driverRegistry = createActionDeliveryDriverRegistry(
+        contributions,
+        config.systemConnections,
+        config.mockOutbound,
+        externalDatabaseSessions(connections),
+      );
+      const delivery = new ActionDelivery(db, {
+        appClient: new AppDatabaseClient(db, composed.entityPersistence),
+        mockOutbound: config.mockOutbound,
+        connectionTypes,
+        connectionAvailability:
+          externalSystemConnectionAvailability(connections),
+        driverRegistry,
+        claimTimeoutMs: config.stuckThresholdSeconds * 1000,
+        maxAttempts: config.actionDeliveryMaxAttempts,
+        operationRegistry: ActionOperationRegistry.deserialize(
+          config.operationContracts,
+        ),
+      });
+      const delivered = await delivery.processPending();
+      logWorkerInfo(
+        `[action-delivery-worker] Completed ${delivered} Action attempt(s)`,
+        config.workerInfoLogsEnabled,
+      );
+      return delivered;
+    } catch (error) {
+      console.error(
+        '[action-delivery-worker] FAILED while delivering actions; ' +
+          `reason=${errorCategory(error)}; message=${
+            error instanceof Error ? error.message : String(error)
+          }`,
+      );
+      await recordWorkerFailureBestEffort(db, 'action-delivery', error);
+      throw error;
     } finally {
-      await db.close();
+      await closeExternalSystemConnections(connections);
     }
-  }
+  });
 }
 
 if (parentPort) {

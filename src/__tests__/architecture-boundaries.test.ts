@@ -694,9 +694,7 @@ describe('architecture boundaries', () => {
 
     for (const relativePath of [
       'engine-bootstrap.ts',
-      'workers/action-delivery-worker.ts',
-      'workers/cleanup-worker.ts',
-      'workers/processing-worker.ts',
+      'workers/worker-runtime.ts',
     ]) {
       expect(
         modulesByPath.get(relativePath)?.imports.some((specifier) =>
@@ -705,10 +703,7 @@ describe('architecture boundaries', () => {
         relativePath,
       ).toBe(true);
     }
-    for (const relativePath of [
-      'index.ts',
-      'workers/sync-schedule-worker.ts',
-    ]) {
+    for (const relativePath of ['index.ts']) {
       expect(
         modulesByPath.get(relativePath)?.imports.some((specifier) =>
           specifier.endsWith('/persistence/index.js')
@@ -725,6 +720,23 @@ describe('architecture boundaries', () => {
           specifier.endsWith('/persistence/app-persistence-contract.js')),
         relativePath,
       ).toBe(true);
+    }
+    for (const relativePath of [
+      'workers/action-delivery-worker.ts',
+      'workers/cleanup-worker.ts',
+      'workers/processing-worker.ts',
+      'workers/sync-schedule-worker.ts',
+    ]) {
+      const imports = modulesByPath.get(relativePath)?.imports ?? [];
+      expect(imports, relativePath).toContain('./worker-runtime.js');
+      expect(
+        imports.some((specifier) =>
+          specifier.endsWith('/persistence/app-persistence.js')
+          || specifier.endsWith('/persistence/index.js')
+          || specifier === '../persistence/app-persistence.js'
+          || specifier === '../persistence/index.js'),
+        relativePath,
+      ).toBe(false);
     }
   });
 
