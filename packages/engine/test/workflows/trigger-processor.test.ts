@@ -23,8 +23,8 @@ import {
   AppDatabaseClient,
   AppClientError,
   MockAppClient,
-} from '../../src/webhooks/app-client.js';
-import { TriggerProcessor } from '../../src/webhooks/trigger-processor.js';
+} from '../../src/workflows/app-client.js';
+import { TriggerProcessor } from '../../src/workflows/trigger-processor.js';
 import {
   createEntityPersistenceContribution,
 } from '../../src/contracts/entity-persistence.js';

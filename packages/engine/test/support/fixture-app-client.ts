@@ -5,7 +5,7 @@ import {
   AppDatabaseClient as EngineAppDatabaseClient,
   MockAppClient as EngineMockAppClient,
   type AppMappingFixture,
-} from '../../src/webhooks/app-client.js';
+} from '../../src/workflows/app-client.js';
 import type { AppPersistence } from '../../src/persistence/database.js';
 import {
   EntityPersistenceRegistry,
