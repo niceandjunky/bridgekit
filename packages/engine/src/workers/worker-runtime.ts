@@ -42,7 +42,7 @@ export interface WorkerRuntimeContext {
   readonly composition: WorkerContributionComposition;
 }
 
-export interface WorkerRuntimeOperationFailure {
+interface WorkerRuntimeOperationFailure {
   readonly error: unknown;
 }
 
@@ -87,26 +87,37 @@ export async function withWorkerRuntime<Result>(
     closed = true;
     await persistence.close();
   };
-  try {
-    return await operation({
+  return withWorkerRuntimeCleanup(
+    () => operation({
       persistence,
       hostContributions,
       composition,
-    });
+    }),
+    close,
+  );
+}
+
+export async function withWorkerRuntimeCleanup<Result>(
+  operation: () => Result | Promise<Result>,
+  cleanup: () => Promise<void>,
+): Promise<Result> {
+  let operationFailure: WorkerRuntimeOperationFailure | undefined;
+  try {
+    return await operation();
   } catch (operationError) {
-    await closeWorkerRuntimeResources(close, { error: operationError });
+    operationFailure = { error: operationError };
     throw operationError;
   } finally {
-    if (!closed) await closeWorkerRuntimeResources(close);
+    await closeWorkerRuntimeResources(cleanup, operationFailure);
   }
 }
 
-export async function closeWorkerRuntimeResources(
-  close: () => Promise<void>,
-  operationFailure?: WorkerRuntimeOperationFailure,
+async function closeWorkerRuntimeResources(
+  cleanup: () => Promise<void>,
+  operationFailure: WorkerRuntimeOperationFailure | undefined,
 ): Promise<void> {
   try {
-    await close();
+    await cleanup();
   } catch (cleanupError) {
     const error = operationFailure === undefined
       ? cleanupError

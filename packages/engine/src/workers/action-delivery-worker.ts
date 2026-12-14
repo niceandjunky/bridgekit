@@ -34,9 +34,8 @@ import {
   type WorkerAppDatabaseInput,
 } from './worker-app-database.js';
 import {
-  closeWorkerRuntimeResources,
   withWorkerRuntime,
-  type WorkerRuntimeOperationFailure,
+  withWorkerRuntimeCleanup,
 } from './worker-runtime.js';
 import {
   closeExternalSystemConnections,
@@ -108,57 +107,52 @@ export async function runActionDeliveryWorker(
   }, async ({ persistence: db, composition: composed }) => {
     let connections:
       Readonly<Record<string, ExternalSystemConnectionState>> = {};
-    let operationFailure: WorkerRuntimeOperationFailure | undefined;
-    try {
-      connections = await initializeExternalSystemConnections(
-        config.systemConnections,
-        {
+    return withWorkerRuntimeCleanup(async () => {
+      try {
+        connections = await initializeExternalSystemConnections(
+          config.systemConnections,
+          {
+            mockOutbound: config.mockOutbound,
+            sessionModule: config.externalDatabaseSessionModule,
+            availability: config.systemConnectionAvailability,
+          },
+        );
+        const driverRegistry = createActionDeliveryDriverRegistry(
+          contributions,
+          config.systemConnections,
+          config.mockOutbound,
+          externalDatabaseSessions(connections),
+        );
+        const delivery = new ActionDelivery(db, {
+          appClient: new AppDatabaseClient(db, composed.entityPersistence),
           mockOutbound: config.mockOutbound,
-          sessionModule: config.externalDatabaseSessionModule,
-          availability: config.systemConnectionAvailability,
-        },
-      );
-      const driverRegistry = createActionDeliveryDriverRegistry(
-        contributions,
-        config.systemConnections,
-        config.mockOutbound,
-        externalDatabaseSessions(connections),
-      );
-      const delivery = new ActionDelivery(db, {
-        appClient: new AppDatabaseClient(db, composed.entityPersistence),
-        mockOutbound: config.mockOutbound,
-        connectionTypes,
-        connectionAvailability:
-          externalSystemConnectionAvailability(connections),
-        driverRegistry,
-        claimTimeoutMs: config.stuckThresholdSeconds * 1000,
-        maxAttempts: config.actionDeliveryMaxAttempts,
-        operationRegistry: ActionOperationRegistry.deserialize(
-          config.operationContracts,
-        ),
-      });
-      const delivered = await delivery.processPending();
-      logWorkerInfo(
-        `[action-delivery-worker] Completed ${delivered} Action attempt(s)`,
-        config.workerInfoLogsEnabled,
-      );
-      return delivered;
-    } catch (error) {
-      console.error(
-        '[action-delivery-worker] FAILED while delivering actions; ' +
-          `reason=${errorCategory(error)}; message=${
-            error instanceof Error ? error.message : String(error)
-          }`,
-      );
-      await recordWorkerFailureBestEffort(db, 'action-delivery', error);
-      operationFailure = { error };
-      throw error;
-    } finally {
-      await closeWorkerRuntimeResources(
-        () => closeExternalSystemConnections(connections),
-        operationFailure,
-      );
-    }
+          connectionTypes,
+          connectionAvailability:
+            externalSystemConnectionAvailability(connections),
+          driverRegistry,
+          claimTimeoutMs: config.stuckThresholdSeconds * 1000,
+          maxAttempts: config.actionDeliveryMaxAttempts,
+          operationRegistry: ActionOperationRegistry.deserialize(
+            config.operationContracts,
+          ),
+        });
+        const delivered = await delivery.processPending();
+        logWorkerInfo(
+          `[action-delivery-worker] Completed ${delivered} Action attempt(s)`,
+          config.workerInfoLogsEnabled,
+        );
+        return delivered;
+      } catch (error) {
+        console.error(
+          '[action-delivery-worker] FAILED while delivering actions; ' +
+            `reason=${errorCategory(error)}; message=${
+              error instanceof Error ? error.message : String(error)
+            }`,
+        );
+        await recordWorkerFailureBestEffort(db, 'action-delivery', error);
+        throw error;
+      }
+    }, () => closeExternalSystemConnections(connections));
   });
 }
 
