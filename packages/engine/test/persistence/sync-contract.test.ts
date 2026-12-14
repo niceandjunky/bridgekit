@@ -58,6 +58,7 @@ describe('Sync persistence facade', () => {
       'composeSyncPersistenceContributionFactories',
       'createAppPersistenceFacade',
       'defineSyncPersistenceContribution',
+      'getEngineTar',
       'openAsyncAppPersistence',
       'openReadOnlySyncBootstrapInspection',
       'openSyncPersistence',
