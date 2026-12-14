@@ -8,6 +8,7 @@ import {
 } from './index.js';
 import {
   createEngine,
+  FastifyBreeRuntimeHost,
   type EngineConfiguration,
 } from '@niceandjunky/bridgekit-engine';
 import type {
@@ -19,6 +20,7 @@ import {
 
 export {
   createEngine,
+  FastifyBreeRuntimeHost,
   type CreateEngineOptions,
 } from '@niceandjunky/bridgekit-engine';
 export {
@@ -54,9 +56,11 @@ export async function main(
   const configuration = options.configuration
     ?? createExampleEngineConfiguration(suppliedEnvironment);
   const parsedEnvironment = envSchema.parse(suppliedEnvironment);
-  const engine = createEngine(configuration, {
+  const runtimeHost = new FastifyBreeRuntimeHost({
     port: options.port ?? parsedEnvironment.PORT,
     host: options.host,
+  });
+  const engine = createEngine(configuration, runtimeHost, {
     webhookSecrets: {
       hr: parsedEnvironment.HR_WEBHOOK_SECRET ?? '',
     },

@@ -40,9 +40,9 @@ Additionally, the original design had a gap: **when do Adapters get invoked?** T
 We decompose the monolith into focused HTTP, persistence, processing, and health components:
 
 ### 1. **RequestOrchestrator** (HTTP Adapter)
-- **Owns:** Fastify request/reply handling, exception-to-HTTP translation
-- **Does:** Receives FastifyRequest, extracts parameters, calls WebhookHandler, catches exceptions, sends HTTP response
-- **Benefit:** WebhookHandler is pure; testable without Fastify
+- **Owns:** framework-neutral request extraction and exception-to-HTTP translation
+- **Does:** Receives an Engine runtime request, extracts parameters, calls WebhookHandler, catches exceptions, and returns an HTTP response value
+- **Benefit:** WebhookHandler and orchestration are testable without Fastify
 
 ### 2. **WebhookHandler** (Business Logic Orchestrator)
 - **Owns:** Webhook ingestion orchestration (synchronous only)
@@ -87,7 +87,9 @@ We decompose the monolith into focused HTTP, persistence, processing, and health
 ```
 Webhook Arrival
      ↓
-RequestOrchestrator (Fastify adaptation)
+FastifyBreeRuntimeHost (framework translation)
+     ↓
+RequestOrchestrator (HTTP adaptation)
      ↓
 WebhookHandler.handleWebhook()
      ├─ PayloadValidator.validate() → ✓ valid
@@ -140,7 +142,7 @@ ActionDelivery.processPending()
 | **Adapter Lookup** | TriggerProcessor + AdapterRegistry | Claim pending Triggers, discover matching Adapters, prepare and transform each |
 | **Action Logging** | TriggerProcessor + Engine TAR | Atomically persist the complete Action set |
 | **Action Delivery** | ActionDelivery + Engine TAR | Deliver one Action, record attempts/Result, and persist mapping intent |
-| **HTTP Adaptation** | RequestOrchestrator | Translate Fastify → business logic → HTTP response |
+| **HTTP Adaptation** | RequestOrchestrator + Engine runtime host | Translate framework request → business logic → HTTP response |
 | **Health Reporting** | HealthCheck | Monitor system health signals independently |
 
 ---
@@ -210,7 +212,7 @@ ActionDelivery.processPending()
 | **WebhookAcceptor** | Unit | Local Engine TAR fake |
 | **Engine TAR webhook acceptance** | Persistence contract | Each supported APP Database dialect; race and rollback cases |
 | **WebhookHandler** | Unit | Local validator/acceptor dependencies; no Fastify |
-| **RequestOrchestrator** | Integration | Fastify instance + mocked WebhookHandler |
+| **RequestOrchestrator** | Unit | Generic runtime request + mocked WebhookHandler |
 | **TriggerProcessor** | Integration | In-memory SQLite + mocked Adapters + mocked HTTP calls |
 | **AdapterRegistry** | Unit | No dependencies |
 | **HealthCheck** | Unit | No dependencies |

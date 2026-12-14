@@ -19,8 +19,8 @@ import {
   SyncScheduleService,
 } from '../../../../packages/engine/src/sync/schedule.js';
 import {
-  createEngineScheduler,
-} from '../../../../packages/engine/src/engine-bootstrap.js';
+  FastifyBreeRuntimeHost,
+} from '../../../../packages/engine/src/fastify-bree-runtime-host.js';
 import {
   createEngineWorkerJobs,
   type EngineWorkerJob,
@@ -223,7 +223,13 @@ const defaultDependencies: BootstrapDependencies = {
 
     throw new Error(`No connection initializer is registered for ${name}`);
   },
-  createWorkerScheduler: ({ jobs }) => createEngineScheduler(jobs),
+  createWorkerScheduler: ({ jobs }) => {
+    const runtimeHost = new FastifyBreeRuntimeHost();
+    return {
+      start: () => runtimeHost.startWorkers(jobs),
+      stop: () => runtimeHost.stop(),
+    };
+  },
   logger: console,
 };
 

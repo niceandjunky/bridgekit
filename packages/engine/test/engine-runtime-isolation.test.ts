@@ -31,6 +31,18 @@ function configuration(): EngineConfigurationInput {
   };
 }
 
+function runtimeHost(
+  overrides: Partial<EngineRuntimeHost> = {},
+): EngineRuntimeHost {
+  return {
+    startHttp: vi.fn(),
+    startWorkers: vi.fn(),
+    httpBaseUrl: vi.fn(() => 'http://127.0.0.1:3000'),
+    stop: vi.fn(),
+    ...overrides,
+  };
+}
+
 describe('Engine lifecycle', () => {
   it('loads the public Engine lifecycle without Client Project modules', async () => {
     vi.resetModules();
@@ -43,33 +55,16 @@ describe('Engine lifecycle', () => {
 
     try {
       const engineModule = await import('../src/index.js');
-      const configuration = engineModule.defineEngineConfiguration({
-        policy: {
-          role: 'http',
-          processingIntervalSeconds: 5,
-          triggerProcessingMaxAttempts: 3,
-          actionDeliveryMaxAttempts: 3,
-          stuckThresholdSeconds: 300,
-          cleanupIntervalSeconds: 60,
-          retentionDays: 30,
-          syncLogRetentionDays: 7,
-          mockOutbound: true,
-        },
-        appDatabase: {
-          type: 'sqlite',
-          connectionString: ':memory:',
-        },
-        systemConnections: {},
-        integration: {},
-      });
-      const engine = engineModule.createEngine(configuration, {
-        host: '127.0.0.1',
-        port: 0,
-      });
+      const engineConfiguration = engineModule.defineEngineConfiguration(
+        configuration(),
+      );
+      const host = runtimeHost();
+      const engine = engineModule.createEngine(engineConfiguration, host);
 
       expect(engineModule.createEngine).toBeTypeOf('function');
       await engine.start();
       await engine.stop();
+      expect(host.startHttp).toHaveBeenCalledOnce();
     } finally {
       vi.doUnmock('../../../src/env.js');
       vi.doUnmock('./support/fixture-contribution.js');
@@ -77,25 +72,24 @@ describe('Engine lifecycle', () => {
     }
   });
 
-  it('starts only the HTTP component in the HTTP role', async () => {
-    const lifecycle: EngineRuntimeHost = {
-      initialize: vi.fn(),
-      startHttp: vi.fn(),
-      startWorkers: vi.fn(),
-      close: vi.fn(),
-    };
+  it('starts only HTTP in the HTTP role and passes generic routes', async () => {
+    const host = runtimeHost();
     const engine = createEngineWithRuntimeHost(
       defineEngineConfiguration(configuration()),
-      lifecycle,
+      host,
     );
 
     await engine.start();
     await engine.stop();
 
-    expect(lifecycle.initialize).toHaveBeenCalledOnce();
-    expect(lifecycle.startHttp).toHaveBeenCalledOnce();
-    expect(lifecycle.startWorkers).not.toHaveBeenCalled();
-    expect(lifecycle.close).toHaveBeenCalledOnce();
+    expect(host.startHttp).toHaveBeenCalledOnce();
+    const routes = vi.mocked(host.startHttp).mock.calls[0]?.[0] ?? [];
+    expect(routes.map(({ method, path }) => ({ method, path }))).toEqual([
+      { method: 'GET', path: '/health' },
+      { method: 'POST', path: '/webhooks/{system}/{event}' },
+    ]);
+    expect(host.startWorkers).not.toHaveBeenCalled();
+    expect(host.stop).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -104,29 +98,26 @@ describe('Engine lifecycle', () => {
   ] as const)(
     'starts the selected components in the %s role',
     async (role, startsHttp, startsWorkers) => {
-      const lifecycle: EngineRuntimeHost = {
-        initialize: vi.fn(),
-        startHttp: vi.fn(),
-        startWorkers: vi.fn(),
-        close: vi.fn(),
-      };
+      const host = runtimeHost();
       const input = configuration();
       input.policy.role = role;
       const engine = createEngineWithRuntimeHost(
         defineEngineConfiguration(input),
-        lifecycle,
+        host,
       );
 
       await engine.start();
       await engine.stop();
 
-      expect(lifecycle.initialize).toHaveBeenCalledOnce();
-      expect(lifecycle.startHttp).toHaveBeenCalledTimes(
-        startsHttp ? 1 : 0,
-      );
-      expect(lifecycle.startWorkers).toHaveBeenCalledTimes(
+      expect(host.startHttp).toHaveBeenCalledTimes(startsHttp ? 1 : 0);
+      expect(host.startWorkers).toHaveBeenCalledTimes(
         startsWorkers ? 1 : 0,
       );
+      if (startsWorkers) {
+        expect(
+          vi.mocked(host.startWorkers).mock.calls[0]?.[0],
+        ).not.toHaveLength(0);
+      }
     },
   );
 
@@ -134,96 +125,101 @@ describe('Engine lifecycle', () => {
     'cleans up an atomic combined start when %s fails',
     async (failingComponent) => {
       const failure = new Error(`${failingComponent} failed`);
-      const lifecycle: EngineRuntimeHost = {
-        initialize: vi.fn(),
+      const host = runtimeHost({
         startHttp: vi.fn(async () => {
           if (failingComponent === 'startHttp') throw failure;
         }),
         startWorkers: vi.fn(async () => {
           if (failingComponent === 'startWorkers') throw failure;
         }),
-        close: vi.fn(),
-      };
+      });
       const input = configuration();
       input.policy.role = 'all';
       const engine = createEngineWithRuntimeHost(
         defineEngineConfiguration(input),
-        lifecycle,
+        host,
       );
 
       await expect(engine.start()).rejects.toThrow(failure);
       await engine.stop();
 
-      expect(lifecycle.close).toHaveBeenCalledOnce();
+      expect(host.stop).toHaveBeenCalledOnce();
     },
   );
 
   it('cleans up when initialization rejects and keeps stop idempotent', async () => {
-    const failure = new Error('initialization failed');
-    const lifecycle: EngineRuntimeHost = {
-      initialize: vi.fn().mockRejectedValue(failure),
-      startHttp: vi.fn(),
-      startWorkers: vi.fn(),
-      close: vi.fn(),
-    };
+    const failure = new Error('bootstrap failed');
+    const host = runtimeHost();
     const engine = createEngineWithRuntimeHost(
-      defineEngineConfiguration(configuration()),
-      lifecycle,
+      defineEngineConfiguration({
+        ...configuration(),
+        appDatabase: {
+          type: 'postgres',
+          connectionString: 'postgres://user:pass@database.example/db',
+        },
+      }),
+      host,
+      {
+        appDatabaseSessionFactory: async () => {
+          throw failure;
+        },
+      },
     );
 
-    await expect(engine.start()).rejects.toThrow(failure);
+    await expect(engine.start()).rejects.toThrow('APP database initialization');
     await Promise.all([engine.stop(), engine.stop()]);
 
-    expect(lifecycle.startHttp).not.toHaveBeenCalled();
-    expect(lifecycle.startWorkers).not.toHaveBeenCalled();
-    expect(lifecycle.close).toHaveBeenCalledOnce();
+    expect(host.startHttp).not.toHaveBeenCalled();
+    expect(host.startWorkers).not.toHaveBeenCalled();
+    expect(host.stop).toHaveBeenCalledOnce();
   });
 
-  it('does not start components after stop is requested during initialization', async () => {
-    let finishInitialization = (): void => {
-      throw new Error('Initialization completion was not configured');
+  it('does not start components after stop is requested during bootstrap', async () => {
+    let finishBootstrap = (): void => {
+      throw new Error('Bootstrap completion was not configured');
     };
-    const initialization = new Promise<void>((resolve) => {
-      finishInitialization = resolve;
+    const bootstrap = new Promise<void>((resolve) => {
+      finishBootstrap = resolve;
     });
-    const lifecycle: EngineRuntimeHost = {
-      initialize: vi.fn(() => initialization),
-      startHttp: vi.fn(),
-      startWorkers: vi.fn(),
-      close: vi.fn(),
+    const host = runtimeHost();
+    const input = configuration();
+    input.appDatabase = {
+      type: 'postgres',
+      connectionString: 'postgres://user:pass@database.example/db',
     };
     const engine = createEngineWithRuntimeHost(
-      defineEngineConfiguration(configuration()),
-      lifecycle,
+      defineEngineConfiguration(input),
+      host,
+      {
+        appDatabaseSessionFactory: async () => {
+          await bootstrap;
+          throw new Error('expected');
+        },
+      },
     );
 
     const start = engine.start();
-    await vi.waitFor(() => expect(lifecycle.initialize).toHaveBeenCalledOnce());
     const stop = engine.stop();
-    finishInitialization();
-    await Promise.all([start, stop, engine.stop()]);
+    finishBootstrap();
+    await expect(start).rejects.toThrow('expected');
+    await stop;
 
-    expect(lifecycle.startHttp).not.toHaveBeenCalled();
-    expect(lifecycle.startWorkers).not.toHaveBeenCalled();
-    expect(lifecycle.close).toHaveBeenCalledOnce();
+    expect(host.startHttp).not.toHaveBeenCalled();
+    expect(host.startWorkers).not.toHaveBeenCalled();
+    expect(host.stop).toHaveBeenCalledOnce();
   });
 
   it('closes resources once across concurrent and repeated stop calls', async () => {
-    const lifecycle: EngineRuntimeHost = {
-      initialize: vi.fn(),
-      startHttp: vi.fn(),
-      startWorkers: vi.fn(),
-      close: vi.fn(),
-    };
+    const host = runtimeHost();
     const engine = createEngineWithRuntimeHost(
       defineEngineConfiguration(configuration()),
-      lifecycle,
+      host,
     );
 
     await engine.start();
     await Promise.all([engine.stop(), engine.stop(), engine.stop()]);
     await engine.stop();
 
-    expect(lifecycle.close).toHaveBeenCalledOnce();
+    expect(host.stop).toHaveBeenCalledOnce();
   });
 });

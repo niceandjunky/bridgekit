@@ -14,6 +14,7 @@ import {
 } from '../../packages/engine/src/persistence/database.js';
 import {
   createEngine,
+  FastifyBreeRuntimeHost,
   type DatabaseAdapterSession,
   type Engine,
 } from '@niceandjunky/bridgekit-engine';
@@ -359,9 +360,10 @@ describe('pluggable architecture runtime e2e', () => {
         contributionModule,
       },
     });
-    engine = createEngine(configuration, {
+    engine = createEngine(configuration, new FastifyBreeRuntimeHost({
       host: '127.0.0.1',
       port: 0,
+    }), {
       hmacVerify: false,
       databaseSessionFactory: sessionFactory,
     });
@@ -420,9 +422,10 @@ describe('pluggable architecture runtime e2e', () => {
         contributionModule,
       },
     });
-    engine = createEngine(configuration, {
+    engine = createEngine(configuration, new FastifyBreeRuntimeHost({
       host: '127.0.0.1',
       port: 0,
+    }), {
       hmacVerify: false,
       databaseSessionFactory: async () => {
         throw new Error('external database unavailable');
@@ -476,9 +479,10 @@ describe('pluggable architecture runtime e2e', () => {
         contributionModule,
       },
     });
-    engine = createEngine(configuration, {
+    engine = createEngine(configuration, new FastifyBreeRuntimeHost({
       host: '127.0.0.1',
       port: 0,
+    }), {
       hmacVerify: false,
       databaseSessionFactory: sessionFactory,
     });
@@ -539,9 +543,10 @@ describe('pluggable architecture runtime e2e', () => {
         contributionModule,
       },
     });
-    engine = createEngine(configuration, {
+    engine = createEngine(configuration, new FastifyBreeRuntimeHost({
       host: '127.0.0.1',
       port: 0,
+    }), {
       hmacVerify: false,
       databaseSessionFactory: async () => session,
       syncSchedules: [{
@@ -1385,9 +1390,10 @@ describe('pluggable architecture runtime e2e', () => {
         contributionModule,
       },
     });
-    engine = createEngine(configuration, {
+    engine = createEngine(configuration, new FastifyBreeRuntimeHost({
       host: '127.0.0.1',
       port,
+    }), {
       hmacVerify: false,
     });
 

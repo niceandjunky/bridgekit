@@ -4,6 +4,7 @@ import {
   createAsyncEntityPersistenceContribution,
   createEngine,
   defineEngineConfiguration,
+  FastifyBreeRuntimeHost,
   runAsyncEntityPersistenceMigrations,
   type AsyncAppPersistenceSession,
 } from '@niceandjunky/bridgekit-engine';
@@ -18,28 +19,32 @@ describe('Engine package lifecycle', () => {
     expect(runAsyncEntityPersistenceMigrations).toBeTypeOf('function');
   });
   it('constructs, starts, and stops an HTTP runtime from the package root', async () => {
-    const engine = createEngine(defineEngineConfiguration({
-      policy: {
-        role: 'http',
-        processingIntervalSeconds: 5,
-        triggerProcessingMaxAttempts: 3,
-        actionDeliveryMaxAttempts: 3,
-        stuckThresholdSeconds: 300,
-        cleanupIntervalSeconds: 60,
-        retentionDays: 30,
-        syncLogRetentionDays: 7,
-        mockOutbound: true,
-      },
-      appDatabase: {
-        type: 'sqlite',
-        connectionString: ':memory:',
-      },
-      systemConnections: {},
-      integration: {},
-    }), {
+    const runtimeHost = new FastifyBreeRuntimeHost({
       host: '127.0.0.1',
       port: 0,
     });
+    const engine = createEngine(
+      defineEngineConfiguration({
+        policy: {
+          role: 'http',
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 3,
+          actionDeliveryMaxAttempts: 3,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: true,
+        },
+        appDatabase: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+        systemConnections: {},
+        integration: {},
+      }),
+      runtimeHost,
+    );
 
     expect(engine).not.toHaveProperty('fastify');
     expect(engine).not.toHaveProperty('scheduler');
@@ -62,30 +67,34 @@ describe('Engine package lifecycle', () => {
       health: async () => ({ dialect: 'postgres', healthy: true }),
       close: vi.fn().mockResolvedValue(undefined),
     };
-    const engine = createEngine(defineEngineConfiguration({
-      policy: {
-        role: 'http',
-        processingIntervalSeconds: 5,
-        triggerProcessingMaxAttempts: 3,
-        actionDeliveryMaxAttempts: 3,
-        stuckThresholdSeconds: 300,
-        cleanupIntervalSeconds: 60,
-        retentionDays: 30,
-        syncLogRetentionDays: 7,
-        mockOutbound: true,
-      },
-      appDatabase: {
-        type: 'postgresql',
-        connectionString:
-          'postgres://bridgekit:secret@database.example.test/bridgekit',
-      },
-      systemConnections: {},
-      integration: {},
-    }), {
+    const runtimeHost = new FastifyBreeRuntimeHost({
       host: '127.0.0.1',
       port: 0,
-      appDatabaseSession: session,
     });
+    const engine = createEngine(
+      defineEngineConfiguration({
+        policy: {
+          role: 'http',
+          processingIntervalSeconds: 5,
+          triggerProcessingMaxAttempts: 3,
+          actionDeliveryMaxAttempts: 3,
+          stuckThresholdSeconds: 300,
+          cleanupIntervalSeconds: 60,
+          retentionDays: 30,
+          syncLogRetentionDays: 7,
+          mockOutbound: true,
+        },
+        appDatabase: {
+          type: 'postgresql',
+          connectionString:
+            'postgres://bridgekit:secret@database.example.test/bridgekit',
+        },
+        systemConnections: {},
+        integration: {},
+      }),
+      runtimeHost,
+      { appDatabaseSession: session },
+    );
 
     await engine.start();
     await engine.stop();
@@ -110,30 +119,34 @@ describe('Engine package lifecycle', () => {
         health: async () => ({ dialect: type, healthy: true }),
         close: vi.fn().mockResolvedValue(undefined),
       };
-      const engine = createEngine(defineEngineConfiguration({
-        policy: {
-          role: 'http',
-          processingIntervalSeconds: 5,
-          triggerProcessingMaxAttempts: 3,
-          actionDeliveryMaxAttempts: 3,
-          stuckThresholdSeconds: 300,
-          cleanupIntervalSeconds: 60,
-          retentionDays: 30,
-          syncLogRetentionDays: 7,
-          mockOutbound: true,
-        },
-        appDatabase: {
-          type,
-          connectionString:
-            `${type}://bridgekit:secret@database.example.test/bridgekit`,
-        },
-        systemConnections: {},
-        integration: {},
-      }), {
+      const runtimeHost = new FastifyBreeRuntimeHost({
         host: '127.0.0.1',
         port: 0,
-        appDatabaseSession: session,
       });
+      const engine = createEngine(
+        defineEngineConfiguration({
+          policy: {
+            role: 'http',
+            processingIntervalSeconds: 5,
+            triggerProcessingMaxAttempts: 3,
+            actionDeliveryMaxAttempts: 3,
+            stuckThresholdSeconds: 300,
+            cleanupIntervalSeconds: 60,
+            retentionDays: 30,
+            syncLogRetentionDays: 7,
+            mockOutbound: true,
+          },
+          appDatabase: {
+            type,
+            connectionString:
+              `${type}://bridgekit:secret@database.example.test/bridgekit`,
+          },
+          systemConnections: {},
+          integration: {},
+        }),
+        runtimeHost,
+        { appDatabaseSession: session },
+      );
 
       await engine.start();
       await engine.stop();

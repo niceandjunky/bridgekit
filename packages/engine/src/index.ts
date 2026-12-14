@@ -12,8 +12,20 @@ export {
 } from './engine-runtime.js';
 export type {
   CreateEngineOptions,
+  EngineRuntimeHost,
+  EngineRuntimeHttpMethod,
+  EngineRuntimeJob,
+  EngineRuntimeRequest,
+  EngineRuntimeResponse,
+  EngineRuntimeRoute,
   EngineRuntimeRole,
 } from './engine-runtime.js';
+export {
+  FastifyBreeRuntimeHost,
+} from './fastify-bree-runtime-host.js';
+export type {
+  FastifyBreeRuntimeHostOptions,
+} from './fastify-bree-runtime-host.js';
 export type {
   DatabaseConnectionPort,
 } from './domain/database-connection-port.js';

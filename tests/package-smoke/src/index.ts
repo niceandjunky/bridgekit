@@ -7,6 +7,7 @@ import {
   defineIntegrationDefinition,
   defineSystem,
   defineSystemEntityContract,
+  FastifyBreeRuntimeHost,
   type EngineConfigurationInput,
 } from '@niceandjunky/bridgekit-engine';
 import {
@@ -82,10 +83,14 @@ const engineConfigurationInput = {
   },
 } satisfies EngineConfigurationInput;
 
-const engine = createEngine(defineEngineConfiguration(engineConfigurationInput), {
+const runtimeHost = new FastifyBreeRuntimeHost({
   host: '127.0.0.1',
   port: 0,
 });
+const engine = createEngine(
+  defineEngineConfiguration(engineConfigurationInput),
+  runtimeHost,
+);
 const authentication = staticBearerAuthentication('packed-consumer-token');
 
 await engine.start();
