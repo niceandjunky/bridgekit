@@ -3,7 +3,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { withWorkerRuntime } from '../../src/workers/worker-runtime.js';
+import {
+  isWorkerRuntimeCleanupFailure,
+  withWorkerRuntime,
+} from '../../src/workers/worker-runtime.js';
 
 describe('worker runtime', () => {
   const directories: string[] = [];
@@ -106,6 +109,7 @@ describe('worker runtime', () => {
       ));
 
       expect(thrown).toBeInstanceOf(AggregateError);
+      expect(isWorkerRuntimeCleanupFailure(thrown)).toBe(true);
       expect(thrown).toHaveProperty('cause', operationError);
       expect((thrown as AggregateError).errors).toEqual([
         operationError,
@@ -130,6 +134,7 @@ describe('worker runtime', () => {
       ));
 
       expect(thrown).toBe(cleanupError);
+      expect(isWorkerRuntimeCleanupFailure(thrown)).toBe(true);
     });
 
   function createDatabasePath(): string {

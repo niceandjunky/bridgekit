@@ -33,7 +33,11 @@ import {
   type WorkerAppDatabaseDriver,
   type WorkerAppDatabaseInput,
 } from './worker-app-database.js';
-import { withWorkerRuntime } from './worker-runtime.js';
+import {
+  closeWorkerRuntimeResources,
+  withWorkerRuntime,
+  type WorkerRuntimeOperationFailure,
+} from './worker-runtime.js';
 import {
   closeExternalSystemConnections,
   externalDatabaseSessions,
@@ -104,6 +108,7 @@ export async function runActionDeliveryWorker(
   }, async ({ persistence: db, composition: composed }) => {
     let connections:
       Readonly<Record<string, ExternalSystemConnectionState>> = {};
+    let operationFailure: WorkerRuntimeOperationFailure | undefined;
     try {
       connections = await initializeExternalSystemConnections(
         config.systemConnections,
@@ -146,9 +151,13 @@ export async function runActionDeliveryWorker(
           }`,
       );
       await recordWorkerFailureBestEffort(db, 'action-delivery', error);
+      operationFailure = { error };
       throw error;
     } finally {
-      await closeExternalSystemConnections(connections);
+      await closeWorkerRuntimeResources(
+        () => closeExternalSystemConnections(connections),
+        operationFailure,
+      );
     }
   });
 }

@@ -42,6 +42,12 @@ export interface WorkerRuntimeContext {
   readonly composition: WorkerContributionComposition;
 }
 
+export interface WorkerRuntimeOperationFailure {
+  readonly error: unknown;
+}
+
+const cleanupFailures = new WeakSet<object>();
+
 export async function withWorkerRuntime<Result>(
   options: WorkerRuntimeOptions,
   operation: (runtime: WorkerRuntimeContext) => Result | Promise<Result>,
@@ -88,15 +94,29 @@ export async function withWorkerRuntime<Result>(
       composition,
     });
   } catch (operationError) {
-    try {
-      await close();
-    } catch (cleanupError) {
-      throw combineWorkerRuntimeErrors(operationError, cleanupError);
-    }
+    await closeWorkerRuntimeResources(close, { error: operationError });
     throw operationError;
   } finally {
-    if (!closed) await close();
+    if (!closed) await closeWorkerRuntimeResources(close);
   }
+}
+
+export async function closeWorkerRuntimeResources(
+  close: () => Promise<void>,
+  operationFailure?: WorkerRuntimeOperationFailure,
+): Promise<void> {
+  try {
+    await close();
+  } catch (cleanupError) {
+    const error = operationFailure === undefined
+      ? cleanupError
+      : combineWorkerRuntimeErrors(operationFailure.error, cleanupError);
+    throw rememberCleanupFailure(error);
+  }
+}
+
+export function isWorkerRuntimeCleanupFailure(error: unknown): boolean {
+  return isObject(error) && cleanupFailures.has(error);
 }
 
 async function loadWorkerRegistryConfigurationModules(
@@ -149,4 +169,22 @@ function combineWorkerRuntimeErrors(
     'Worker runtime operation and cleanup both failed',
     { cause: operationError },
   );
+}
+
+function rememberCleanupFailure(error: unknown): unknown {
+  if (isObject(error)) {
+    cleanupFailures.add(error);
+    return error;
+  }
+  const wrapped = new Error(
+    'Worker runtime cleanup failed with a non-Error value',
+    { cause: error },
+  );
+  cleanupFailures.add(wrapped);
+  return wrapped;
+}
+
+function isObject(value: unknown): value is object {
+  return value !== null
+    && (typeof value === 'object' || typeof value === 'function');
 }

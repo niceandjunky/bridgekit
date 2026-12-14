@@ -39,7 +39,12 @@ import {
   workerAppDatabaseInputSchema,
   type WorkerAppDatabaseInput,
 } from './worker-app-database.js';
-import { withWorkerRuntime } from './worker-runtime.js';
+import {
+  closeWorkerRuntimeResources,
+  isWorkerRuntimeCleanupFailure,
+  withWorkerRuntime,
+  type WorkerRuntimeOperationFailure,
+} from './worker-runtime.js';
 import {
   closeExternalSystemConnections,
   externalDatabaseSessions,
@@ -266,6 +271,7 @@ export async function runSyncScheduleWorker(
       }
       let connections:
         Readonly<Record<string, ExternalSystemConnectionState>> = {};
+      let operationFailure: WorkerRuntimeOperationFailure | undefined;
       try {
         connections = await initializeExternalSystemConnections(
           data?.systemConnections ?? {},
@@ -320,12 +326,17 @@ export async function runSyncScheduleWorker(
           'sync-schedule',
           error,
         );
+        operationFailure = { error };
         throw error;
       } finally {
-        await closeExternalSystemConnections(connections);
+        await closeWorkerRuntimeResources(
+          () => closeExternalSystemConnections(connections),
+          operationFailure,
+        );
       }
     });
   } catch (error) {
+    if (isWorkerRuntimeCleanupFailure(error)) throw error;
     console.error(
       `[sync-schedule-worker] FAILED to run; reason=${errorCategory(error)}`,
     );
