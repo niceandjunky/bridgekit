@@ -246,9 +246,12 @@ The authoritative lifecycle details are in
 
 ## Runtime boundary
 
-The Engine owns Fastify and Bree as private dependencies. A Client Project
-constructs an Engine from validated configuration and uses only `start()`,
-`stop()`, and the supported configuration/contribution contracts.
+The Engine core owns runtime orchestration but depends on the
+framework-neutral `EngineRuntimeHost` contract. The standard
+`FastifyBreeRuntimeHost` adapter owns Fastify and Bree instantiation. A Client
+Project constructs the adapter and injects it with validated configuration;
+it still uses only `start()`, `stop()`, and the supported
+configuration/contribution contracts.
 
 ```text
 validated configuration
@@ -256,9 +259,12 @@ validated configuration
           v
 Engine construction
           |
-          +-- HTTP role: health and webhook routes
+          v
+Runtime host contract
           |
-          +-- worker role: processing, delivery, schedules, and cleanup
+          +-- HTTP role: generic route descriptors
+          |
+          +-- worker role: generic job descriptors
           |
           v
      atomic shutdown
@@ -267,8 +273,9 @@ Engine construction
 Runtime role may be `all`, `http`, or `workers`. The same package and
 configuration model support combined or split-process deployment. Combined
 startup is atomic: if a selected component fails, resources initialized by that
-attempt are closed. Client Projects do not attach raw HTTP routes to the Engine
-listener or register raw Bree jobs.
+attempt are closed. Client Projects may select or implement a runtime host, but
+they do not attach raw HTTP routes to the standard Engine listener or register
+raw Bree jobs through Integration Contributions.
 
 Startup validates configuration and contributions, runs Engine migrations,
 applies Client Project entity migrations in dependency order, checks

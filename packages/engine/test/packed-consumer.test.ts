@@ -31,6 +31,7 @@ const publicRuntimeExports = [
   'AppClientError',
   'Engine',
   'EntityPersistenceRegistry',
+  'FastifyBreeRuntimeHost',
   'ProcessReactionRegistry',
   'SyncBootstrapInspectionError',
   'SyncBootstrapOperatorService',
@@ -202,6 +203,7 @@ beforeAll(() => {
       createAsyncEntityPersistenceContribution,
       createEngine,
       Engine,
+      FastifyBreeRuntimeHost,
       type AsyncAppPersistenceSession,
       type AsyncEntityPersistenceDatabase,
       type AsyncSyncPersistenceConnection,
@@ -471,17 +473,13 @@ beforeAll(() => {
     };
 
     const configuration = defineEngineConfiguration(input);
-    const engine = createEngine(configuration, {
+    const runtimeHost = new FastifyBreeRuntimeHost({
       host: '127.0.0.1',
       port: 0,
     });
-    // @ts-expect-error Engine runtime-host composition is Engine-owned.
-    new Engine(configuration, {
-      initialize: async () => {},
-      startHttp: async () => {},
-      startWorkers: async () => {},
-      close: async () => {},
-    });
+    const engine = createEngine(configuration, runtimeHost);
+    // @ts-expect-error Engine identity is not directly constructible.
+    new Engine();
     if (!(engine instanceof Engine)) {
       throw new Error('createEngine did not preserve the public Engine identity');
     }
@@ -579,7 +577,7 @@ describe('packed Engine package', () => {
     expect(readme).not.toMatch(/@niceandjunky\/bridgekit-engine\/.+/);
   });
 
-  it('keeps runtime host composition out of public declarations', () => {
+  it('publishes the generic runtime host composition contract', () => {
     const declarations = readFileSync(
       path.join(
         temporaryRoot,
@@ -593,7 +591,8 @@ describe('packed Engine package', () => {
     );
 
     expect(declarations).toContain('declare abstract class Engine');
-    expect(declarations).not.toContain('EngineRuntimeHost');
+    expect(declarations).toContain('EngineRuntimeHost');
+    expect(declarations).toContain('FastifyBreeRuntimeHost');
   });
 
   it('matches the documented runtime export allowlist', () => {

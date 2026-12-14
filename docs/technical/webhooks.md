@@ -24,7 +24,10 @@ POST /webhooks/:system/:event
 
 There is no `PUT /actions/:id/status` route or other action-management API.
 
-The webhook body limit is 1 MiB. `RequestOrchestrator` serializes Fastify's parsed JSON body with `JSON.stringify(req.body)` and uses that string for HMAC verification. Clients therefore need to sign the same serialization, not an unrelated pretty-printed representation.
+The webhook body limit is 1 MiB. `FastifyBreeRuntimeHost` serializes Fastify's
+parsed JSON body with `JSON.stringify(request.body)` and passes that `rawBody`
+through `RequestOrchestrator` for HMAC verification. Clients therefore need to
+sign the same serialization, not an unrelated pretty-printed representation.
 
 ## Acceptance versus integration support
 

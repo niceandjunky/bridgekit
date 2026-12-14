@@ -88,9 +88,10 @@ Engine.
 
 The Engine owns persistence, TAR handling, HTTP hosting, Trigger Processing,
 Action Delivery, retries, schedules, cleanup, and Bree worker scheduling.
-Fastify and Bree implementation objects remain private. Client Projects provide
-contributions through the public package root; callback-bearing contributions
-use explicit host module references when serialized into Engine Configuration.
+Fastify and Bree implementation objects remain behind the exported
+`FastifyBreeRuntimeHost` adapter. Client Projects provide contributions
+through the public package root; callback-bearing contributions use explicit
+host module references when serialized into Engine Configuration.
 
 ## Persistence migration
 
@@ -108,10 +109,11 @@ not a requirement to replace the APP Database.
 ## Lifecycle
 
 ```ts
-const engine = createEngine(configuration, {
+const runtimeHost = new FastifyBreeRuntimeHost({
   host: '127.0.0.1',
   port: 3000,
 });
+const engine = createEngine(configuration, runtimeHost);
 
 await engine.start();
 const baseUrl = engine.httpBaseUrl();
@@ -120,7 +122,10 @@ await engine.stop();
 
 Combined, HTTP-only, and worker-only roles use the same lifecycle. Startup is
 atomic: if any selected component fails, already initialized resources are
-closed before `start()` rejects.
+closed before `start()` rejects. `EngineRuntimeHost` is the framework-neutral
+composition contract; `FastifyBreeRuntimeHost` is the standard adapter. Client
+Projects do not receive or register Fastify routes or Bree jobs through this
+boundary.
 
 ## Bootstrap operator
 

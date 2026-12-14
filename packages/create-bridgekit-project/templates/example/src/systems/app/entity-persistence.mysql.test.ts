@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import {
   createEngine,
   defineEngineConfiguration,
+  FastifyBreeRuntimeHost,
   type AsyncAppPersistenceSession,
 } from '@niceandjunky/bridgekit-engine';
 import {
@@ -55,9 +56,10 @@ describe.each(['mysql', 'mariadb'] as const)(
             systems: bridgekitSystemContribution.systems,
             mappingSystemIds: bridgekitSystemContribution.mappingSystemIds,
           },
-        }), {
+        }), new FastifyBreeRuntimeHost({
           host: '127.0.0.1',
           port: 0,
+        }), {
           appDatabaseSession: session,
         });
 

@@ -32,16 +32,19 @@ Bootstrap validates the system registry, synchronization policies, System Connec
 **Current:** the Engine package exposes one construction/start/stop lifecycle:
 
 ```ts
-const engine = createEngine(configuration);
+const runtimeHost = new FastifyBreeRuntimeHost({ host: '0.0.0.0', port: 3000 });
+const engine = createEngine(configuration, runtimeHost);
 await engine.start();
 await engine.stop();
 ```
 
 Engine Configuration policy selects a runtime role of `all`, `http`, or
 `workers`; the default is `all`. The roles permit separate HTTP and worker
-processes while retaining one package and one configuration model. Fastify
-and Bree objects remain private to the Engine, and combined startup cleans up
-all initialized resources if HTTP or worker startup fails.
+processes while retaining one package and one configuration model. The Engine
+core depends on the framework-neutral `EngineRuntimeHost` contract and receives
+routes and job descriptors through that boundary. `FastifyBreeRuntimeHost` is
+the standard adapter and combined startup cleans up all initialized resources
+if HTTP or worker startup fails.
 See the [standard runtime boundary](./architecture.md#runtime-boundary)
 for the accepted ownership model.
 
@@ -60,10 +63,12 @@ Engine and Baseline package roots. The private repository root composes the
 current HR/Learning example for local operation. New Client Projects install
 and compose the public scoped packages directly.
 
-Fastify and Bree are owned by the Engine. Client Projects do not install them,
-receive framework-owned runtime objects, attach unrelated HTTP routes, or
-register raw Bree jobs. Alternate hosting remains rejected rather than
-deferred.
+Fastify and Bree remain owned by the Engine's standard runtime adapter.
+Client Projects compose that adapter explicitly but do not install it
+separately, receive framework-owned runtime objects, attach unrelated HTTP
+routes, or register raw Bree jobs. The public host contract permits alternate
+composition without exposing framework objects as Client Project extension
+points.
 
 The Configuration model accepts `sqlite`, `mysql`, `mariadb`, and canonical
 `postgres` APP Connections, plus the input alias `postgresql`. The Current
@@ -691,7 +696,7 @@ before changing targets.
 
 Operators select combined, HTTP-only, or worker-only Engine runtime roles for
 separate deployment processes. This changes process topology, not package
-ownership; Fastify and Bree remain Engine-owned dependencies.
+ownership; `FastifyBreeRuntimeHost` remains the standard Engine adapter.
 
 ## Debugging
 

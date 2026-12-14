@@ -1,208 +1,143 @@
 // SPDX-License-Identifier: Apache-2.0
-/**
- * Request Orchestrator Tests
- */
-
 import {
-  describe,
-  it,
-  expect,
   beforeEach,
-  afterEach,
+  describe,
+  expect,
+  it,
   vi,
   type Mock,
 } from 'vitest';
-import { randomUUID, createHmac } from 'crypto';
-import { FastifyInstance } from 'fastify';
-import Fastify from 'fastify';
-import { RequestOrchestrator } from '../../src/webhooks/request-orchestrator.js';
+import { randomUUID } from 'node:crypto';
+import {
+  RequestOrchestrator,
+} from '../../src/webhooks/request-orchestrator.js';
 import { WebhookHandler } from '../../src/webhooks/handler.js';
 import { ValidationError } from '../../src/webhooks/payload-validator.js';
 import {
   WebhookAcceptanceError,
 } from '../../src/webhooks/webhook-acceptor.js';
+import type { EngineRuntimeRequest } from '../../src/runtime-host.js';
 
-function createValidCloudEvent(overrides: Record<string, unknown> = {}) {
-  return {
+function validRequest(
+  overrides: Partial<EngineRuntimeRequest> = {},
+): EngineRuntimeRequest {
+  const body = {
     specversion: '1.0',
     type: 'com.source.record.joined',
     source: 'https://example.com/source',
     id: randomUUID(),
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
-    data: {
-      recordId: 'rec-123',
-      firstName: 'Jane',
-      lastName: 'Doe',
-      email: 'jane.doe@example.com',
+    data: { recordId: 'rec-123' },
+  };
+  return {
+    params: {
+      system: 'source',
+      event: 'new-record',
     },
+    headers: {},
+    body,
+    rawBody: JSON.stringify(body),
     ...overrides,
   };
-}
-
-function signPayload(payload: unknown, secret: string): string {
-  const body = JSON.stringify(payload);
-  return createHmac('sha256', secret).update(body).digest('hex');
 }
 
 describe('RequestOrchestrator', () => {
   let orchestrator: RequestOrchestrator;
   let mockHandler: Mock<WebhookHandler['handleWebhook']>;
-  let fastify: FastifyInstance;
 
-  beforeEach(async () => {
-    fastify = Fastify();
-
+  beforeEach(() => {
     mockHandler = vi.fn<WebhookHandler['handleWebhook']>();
     const handler = {
       handleWebhook: mockHandler,
-    } as unknown as WebhookHandler;
+    } as Pick<WebhookHandler, 'handleWebhook'>;
+    orchestrator = new RequestOrchestrator(handler as WebhookHandler);
+  });
 
-    orchestrator = new RequestOrchestrator(handler);
+  it('returns 202 on successful webhook', async () => {
+    const transactionId = randomUUID();
+    mockHandler.mockResolvedValueOnce({
+      outcome: 'ACCEPTED',
+      triggerId: transactionId,
+    });
 
-    // Register route
-    fastify.post('/webhooks/:system/:event', (req, reply) =>
-      orchestrator.handleWebhookRequest(req, reply)
+    const response = await orchestrator.handleWebhookRequest(validRequest());
+
+    expect(response).toEqual({
+      statusCode: 202,
+      body: {
+        accepted: true,
+        transactionId,
+      },
+    });
+  });
+
+  it('returns 202 for duplicate webhook', async () => {
+    mockHandler.mockResolvedValueOnce({
+      outcome: 'DUPLICATE',
+    });
+
+    const response = await orchestrator.handleWebhookRequest(validRequest());
+
+    expect(response).toEqual({
+      statusCode: 202,
+      body: {
+        accepted: true,
+        isDuplicate: true,
+      },
+    });
+  });
+
+  it.each([
+    [
+      new ValidationError('Invalid payload'),
+      400,
+      'Invalid payload',
+    ],
+    [
+      new WebhookAcceptanceError('Database insert failed'),
+      500,
+      'Database insert failed',
+    ],
+    [
+      new Error('Unknown error'),
+      500,
+      'Internal server error',
+    ],
+  ])('maps %s to the expected HTTP response', async (
+    error,
+    statusCode,
+    message,
+  ) => {
+    mockHandler.mockRejectedValueOnce(error);
+
+    const response = await orchestrator.handleWebhookRequest(validRequest());
+
+    expect(response).toEqual({
+      statusCode,
+      body: { error: message },
+    });
+  });
+
+  it('passes framework-neutral request values to the handler', async () => {
+    const request = validRequest({
+      headers: {
+        'x-zip-signature': 'signature',
+      },
+    });
+    mockHandler.mockResolvedValueOnce({
+      outcome: 'ACCEPTED',
+      triggerId: randomUUID(),
+    });
+
+    await orchestrator.handleWebhookRequest(request);
+
+    expect(mockHandler).toHaveBeenCalledWith(
+      'source',
+      'new-record',
+      request.body,
+      request.rawBody,
+      'signature',
     );
-
-    await fastify.ready();
-  });
-
-  afterEach(async () => {
-    await fastify.close();
-  });
-
-  describe('handleWebhookRequest()', () => {
-    it('returns 202 on successful webhook', async () => {
-      const payload = createValidCloudEvent();
-      const transactionId = randomUUID();
-
-      mockHandler.mockResolvedValueOnce({
-        outcome: 'ACCEPTED',
-        triggerId: transactionId,
-      });
-
-      const response = await fastify.inject({
-        method: 'POST',
-        url: '/webhooks/source/new-record',
-        payload,
-      });
-
-      expect(response.statusCode).toBe(202);
-      const body = JSON.parse(response.payload);
-      expect(body.accepted).toBe(true);
-      expect(body.transactionId).toBe(transactionId);
-    });
-
-    it('returns 202 for duplicate webhook', async () => {
-      mockHandler.mockResolvedValueOnce({
-        outcome: 'DUPLICATE',
-      });
-
-      const response = await fastify.inject({
-        method: 'POST',
-        url: '/webhooks/source/new-record',
-        payload: createValidCloudEvent(),
-      });
-
-      expect(response.statusCode).toBe(202);
-      const body = JSON.parse(response.payload);
-      expect(body.isDuplicate).toBe(true);
-    });
-
-    it('returns 400 on ValidationError', async () => {
-      mockHandler.mockRejectedValueOnce(
-        new ValidationError('Invalid payload')
-      );
-
-      const response = await fastify.inject({
-        method: 'POST',
-        url: '/webhooks/source/new-record',
-        payload: createValidCloudEvent(),
-      });
-
-      expect(response.statusCode).toBe(400);
-      const body = JSON.parse(response.payload);
-      expect(body.error).toBe('Invalid payload');
-    });
-
-    it('returns 500 on WebhookAcceptanceError', async () => {
-      mockHandler.mockRejectedValueOnce(
-        new WebhookAcceptanceError('Database insert failed')
-      );
-
-      const response = await fastify.inject({
-        method: 'POST',
-        url: '/webhooks/source/new-record',
-        payload: createValidCloudEvent(),
-      });
-
-      expect(response.statusCode).toBe(500);
-      const body = JSON.parse(response.payload);
-      expect(body.error).toBe('Database insert failed');
-    });
-
-    it('returns 500 on unknown error', async () => {
-      mockHandler.mockRejectedValueOnce(new Error('Unknown error'));
-
-      const response = await fastify.inject({
-        method: 'POST',
-        url: '/webhooks/source/new-record',
-        payload: createValidCloudEvent(),
-      });
-
-      expect(response.statusCode).toBe(500);
-      const body = JSON.parse(response.payload);
-      expect(body.error).toBe('Internal server error');
-    });
-
-    it('passes parameters to handler', async () => {
-      const payload = createValidCloudEvent();
-      mockHandler.mockResolvedValueOnce({
-        outcome: 'ACCEPTED',
-        triggerId: randomUUID(),
-      });
-
-      await fastify.inject({
-        method: 'POST',
-        url: '/webhooks/source/new-record',
-        payload,
-      });
-
-      expect(mockHandler).toHaveBeenCalledWith(
-        'source', // system
-        'new-record', // event
-        payload, // payload
-        JSON.stringify(payload), // rawBody
-        undefined // hmacSignature (not in test request)
-      );
-    });
-
-    it('passes HMAC signature from X-Zip-Signature header', async () => {
-      const payload = createValidCloudEvent();
-      const signature = signPayload(payload, 'secret');
-
-      mockHandler.mockResolvedValueOnce({
-        outcome: 'ACCEPTED',
-        triggerId: randomUUID(),
-      });
-
-      await fastify.inject({
-        method: 'POST',
-        url: '/webhooks/source/new-record',
-        payload,
-        headers: {
-          'x-zip-signature': signature,
-        },
-      });
-
-      expect(mockHandler).toHaveBeenCalledWith(
-        'source',
-        'new-record',
-        payload,
-        JSON.stringify(payload),
-        signature
-      );
-    });
   });
 });

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   createEngine,
+  FastifyBreeRuntimeHost,
   type EngineConfiguration,
 } from '@niceandjunky/bridgekit-engine';
 import {
@@ -36,11 +37,14 @@ export async function main(
     ...options.environment,
   };
   const env = envSchema.parse(environment);
+  const runtimeHost = new FastifyBreeRuntimeHost({
+    host: options.host,
+    port: options.port ?? env.PORT,
+  });
   const engine = createEngine(
     options.configuration ?? createBlankEngineConfiguration(environment),
+    runtimeHost,
     {
-      host: options.host,
-      port: options.port ?? env.PORT,
       hmacVerify: false,
       webhookSecrets: {},
       databaseSessionFactory: createDatabaseAdapter,

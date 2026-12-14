@@ -31,6 +31,7 @@ import {
 import {
   createExampleEngineConfiguration,
   createEngine,
+  FastifyBreeRuntimeHost,
   main,
 } from './server.js';
 import {
@@ -59,7 +60,18 @@ function createFastify(handler: WebhookHandler): FastifyInstance {
   const fastify = Fastify();
   const orchestrator = new RequestOrchestrator(handler);
   fastify.post('/webhooks/:system/:event', { bodyLimit: 1048576 },
-    (req, reply) => orchestrator.handleWebhookRequest(req, reply));
+    async (request, reply) => {
+      const response = await orchestrator.handleWebhookRequest({
+        params: request.params as Record<string, string>,
+        headers: {
+          'x-zip-signature':
+            request.headers['x-zip-signature'] as string | undefined,
+        },
+        body: request.body,
+        rawBody: JSON.stringify(request.body),
+      });
+      return reply.status(response.statusCode).send(response.body);
+    });
   return fastify;
 }
 
@@ -616,7 +628,10 @@ describe('Server Bootstrap', () => {
         integration: {},
       };
       const configuration = defineEngineConfiguration(input);
-      const engine = createEngine(configuration);
+      const engine = createEngine(
+        configuration,
+        new FastifyBreeRuntimeHost(),
+      );
 
       expect(engine.configuration).toBe(configuration);
       expect(engine.configuration.policy.role).toBe('workers');

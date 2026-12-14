@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Bree from 'bree';
 import type {
   RegistryConfiguration,
 } from './contracts/contract-types.js';
@@ -39,7 +38,7 @@ import { AsyncSyncScheduleService } from './sync/async-schedule.js';
 import type { EngineConfiguration } from './engine-configuration.js';
 import {
   createEngineWorkerJobs,
-  engineWorkerRoot,
+  type EngineWorkerJob,
 } from './worker-jobs.js';
 import {
   closeExternalSystemConnections,
@@ -51,28 +50,8 @@ import {
 
 export interface EngineBootstrapContext {
   database: DatabaseConnectionPort | AsyncAppPersistence;
-  scheduler: {
-    start(): Promise<void>;
-    stop(): Promise<void>;
-  };
-}
-
-export interface EngineScheduler {
-  start(): Promise<void>;
-  stop(): Promise<void>;
-}
-
-export function createEngineScheduler(
-  jobs: readonly ReturnType<typeof createEngineWorkerJobs>[number][],
-): EngineScheduler {
-  const bree = new Bree({
-    root: engineWorkerRoot,
-    jobs: [...jobs],
-  });
-  return {
-    start: bree.start.bind(bree),
-    stop: bree.stop.bind(bree),
-  };
+  jobs: readonly EngineWorkerJob[];
+  close(): Promise<void>;
 }
 
 export async function bootstrapEngine(
@@ -214,29 +193,15 @@ export async function bootstrapEngine(
     throw bootstrapError(4, 'schedule registration', error);
   }
 
-  try {
-    const scheduler = createEngineScheduler(workers);
-    let stopPromise: Promise<void> | undefined;
-    return {
-      database,
-      scheduler: {
-        start: scheduler.start,
-        stop: () => {
-          stopPromise ??= (async () => {
-            try {
-              await scheduler.stop();
-            } finally {
-              await closeExternalSystemConnections(connections);
-            }
-          })();
-          return stopPromise;
-        },
-      },
-    };
-  } catch (error) {
-    await cleanupFailedBootstrap(database, connections);
-    throw bootstrapError(5, 'worker initialization', error);
-  }
+  let closePromise: Promise<void> | undefined;
+  return {
+    database,
+    jobs: workers,
+    close: () => {
+      closePromise ??= closeBootstrappedResources(database, connections);
+      return closePromise;
+    },
+  };
 }
 
 async function loadRawContribution(
@@ -292,6 +257,32 @@ async function cleanupFailedBootstrap(
     await closeExternalSystemConnections(connections);
   } finally {
     await database.close();
+  }
+}
+
+async function closeBootstrappedResources(
+  database: DatabaseConnectionPort | AsyncAppPersistence,
+  connections: Readonly<Record<string, ExternalSystemConnectionState>>,
+): Promise<void> {
+  const errors: unknown[] = [];
+  try {
+    await closeExternalSystemConnections(connections);
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    await database.close();
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(
+      errors,
+      'Failed to close all bootstrapped Engine resources',
+    );
   }
 }
 

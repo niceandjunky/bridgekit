@@ -102,24 +102,33 @@ host materializers are private implementation details.
 
 ### Standard runtime boundary
 
-Fastify and Bree belong to the Engine runtime rather than to a Client Project
-or a separate transport-hosting package. They are direct Engine dependencies,
-and the Engine owns HTTP listening, worker scheduling, startup, and shutdown.
-Fastify server/request/reply objects, Bree scheduler/job objects, and concrete
-workers remain outside the public API.
+Fastify and Bree belong to the Engine's standard runtime adapter rather than
+to a Client Project Integration Definition or a separate transport-hosting
+package. They are direct Engine package dependencies, but the Engine core does
+not import their types or instantiate them. `EngineRuntimeHost` receives generic
+route descriptors, job descriptors, and start/stop lifecycle calls.
+`FastifyBreeRuntimeHost` translates those descriptors and owns HTTP listening,
+worker scheduling, and framework cleanup. Fastify server/request/reply objects,
+Bree scheduler objects, and concrete workers remain outside the generic host
+contract.
 
-The Engine lifecycle is constructed from validated Engine Configuration and
-provides Engine-owned start and stop operations. Runtime configuration selects
-`all`, `http`, or `workers` roles so the same package can run one combined
-process or separate HTTP and worker processes without changing ownership.
-Combined startup is atomic: a failure in either required component stops
-resources created by that startup attempt.
+The Engine lifecycle is constructed from validated Engine Configuration and an
+explicit runtime host, and it provides Engine-owned start and stop operations.
+The standard composition root constructs `FastifyBreeRuntimeHost`; alternate
+host implementations may satisfy the generic contract, but do not gain access
+to Integration Contributions as raw HTTP or scheduler extension points.
+Runtime configuration selects `all`, `http`, or `workers` roles so the same
+package can run one combined process or separate HTTP and worker processes
+without changing ownership. Combined startup is atomic: a failure in either
+required component stops resources created by that startup attempt.
 
-Client Projects contribute configuration and integrations. They do not install
-Fastify or Bree separately, register raw scheduler jobs, or attach unrelated
-HTTP routes/plugins to the Engine-owned listener. Alternate HTTP frameworks or
-schedulers are not currently required and do not justify additional hosting
-packages.
+Client Projects contribute configuration and integrations and explicitly
+compose the standard host at the application entrypoint. They do not install
+Fastify or Bree separately, register raw scheduler jobs through contributions,
+or attach unrelated HTTP routes/plugins to the Engine-owned listener. Alternate
+hosts are now a supported composition seam, not an Integration Definition
+extension mechanism; a separate hosting package is still unnecessary because
+the standard adapter remains Engine-owned.
 
 This ownership decision is accepted. The public lifecycle API, runtime role
 selection, and physical extraction into the Engine workspace package are
@@ -184,10 +193,11 @@ references rather than compatibility defaults.
 
 ## Verified Phase 1 state
 
-- The Engine is constructed from validated Engine Configuration through one
-  public start/stop lifecycle.
-- Fastify and Bree are private Engine runtime dependencies; runtime roles
-  support combined, HTTP-only, and worker-only processes.
+- The Engine is constructed from validated Engine Configuration and an
+  injected runtime host through one public start/stop lifecycle.
+- The Engine core is framework-neutral; the standard Fastify/Bree adapter owns
+  framework dependencies, while runtime roles support combined, HTTP-only, and
+  worker-only processes.
 - Engine workers receive validated configuration and explicit Client Project
   contribution module references.
 - Generic contracts, registry mechanics, and persistence interfaces are
@@ -239,18 +249,19 @@ transport composition would be duplicated across domains.
 
 ### Move HTTP and worker hosting into separate packages
 
-Rejected for the target product because there is no current requirement for
-alternate HTTP frameworks or schedulers. Separate hosting packages would make
-each Client Project assemble lifecycle and failure policy without improving a
-required deployment scenario. Runtime roles provide split-process deployment
-within one Engine package.
+Rejected for the target product because the standard adapter can remain in the
+Engine package while its framework-neutral contract still permits testing and
+substitution. Separate hosting packages would make each Client Project
+coordinate package versions without a required distribution benefit. Runtime
+roles provide split-process deployment within one Engine package.
 
-### Make Client Projects own Fastify or Bree
+### Make Client Project Integrations own Fastify or Bree
 
-Rejected because every client would need to coordinate compatible dependency
-versions, process startup, worker isolation, signal handling, and shutdown.
-Framework objects are also inappropriate public extension points for
-Client Projects.
+Rejected because Integration Definitions must remain transport-neutral and
+must not coordinate framework dependency versions, process startup, worker
+isolation, or shutdown. Client Projects compose the Engine-owned standard
+adapter at the application boundary, but framework objects remain inappropriate
+public integration extension points.
 
 ### Make the engine own every canonical entity table
 

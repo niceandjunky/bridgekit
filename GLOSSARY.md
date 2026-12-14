@@ -16,9 +16,10 @@ fixture, import, or diagnostic for a particular Client Project, business domain,
 System, Canonical Entity, Event Type, vendor, or client environment.
 
 The Engine starts and stops the standard HTTP and background-work runtimes and
-exposes their lifecycle through Engine-owned contracts. Its hosting
-implementation is private; Client Projects contribute integrations rather than
-framework resources or scheduler jobs.
+exposes their lifecycle through Engine-owned contracts. The standard
+Fastify/Bree adapter is Engine-owned and composed explicitly by the Client
+Project; Client Projects contribute integrations rather than framework
+resources, raw routes, or scheduler jobs.
 
 ### Client Project
 
