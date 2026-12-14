@@ -22,29 +22,28 @@ import {
   type SyncScheduleDefinition,
   type SyncScheduleRegistration,
 } from '../contracts/sync-schedule.js';
-import {
-  openAsyncAppPersistence,
-  type AsyncAppPersistence,
-  type AsyncSyncPersistenceConnection,
-} from '../persistence/index.js';
+import type {
+  AsyncSyncPersistenceConnection,
+} from '../contracts/sync-persistence.js';
 import { AsyncSyncScheduleService } from '../sync/async-schedule.js';
 import { errorCategory } from '../error-category.js';
-import { createContractRegistry } from '../contracts/contract-registry.js';
 import type {
   RegistryConfiguration,
 } from '../contracts/host-contribution.js';
 import {
-  composeWorkerContributions,
-  loadWorkerHostContributions,
   workerRegistryConfigurationSchema,
 } from '../worker-contribution-composition.js';
 import { logWorkerInfo } from './worker-logger.js';
 import { recordWorkerFailureBestEffort } from './worker-failure.js';
 import {
   workerAppDatabaseInputSchema,
-  workerAppPersistenceOptions,
   type WorkerAppDatabaseInput,
 } from './worker-app-database.js';
+import {
+  isWorkerRuntimeCleanupFailure,
+  withWorkerRuntime,
+  withWorkerRuntimeCleanup,
+} from './worker-runtime.js';
 import {
   closeExternalSystemConnections,
   externalDatabaseSessions,
@@ -246,9 +245,6 @@ function isPromiseLike<Result>(
 export async function runSyncScheduleWorker(
   input?: SyncScheduleWorkerData,
 ): Promise<number> {
-  let database: AsyncAppPersistence | undefined;
-  let connections:
-    Readonly<Record<string, ExternalSystemConnectionState>> = {};
   try {
     const data = input === undefined
       ? undefined
@@ -258,93 +254,87 @@ export async function runSyncScheduleWorker(
         path.dirname(fileURLToPath(import.meta.url)),
         '../../../.data/app.db',
       );
-    const hostContributions = await loadWorkerHostContributions(
-      data?.hostContributionModules ?? [],
-      data?.registryConfiguration,
-    );
-    const composed = composeWorkerContributions(
-      hostContributions,
-      undefined,
-      data?.registryConfiguration,
-    );
-    database = await openAsyncAppPersistence({
-      ...workerAppPersistenceOptions({
+    return await withWorkerRuntime({
+      ...{
         dbPath,
         driver: data?.driver,
         appDatabase: data?.appDatabase,
         databaseSessionModule: data?.databaseSessionModule,
-      }),
-      entityPersistence: composed.entityPersistence,
-      syncContributions: composed.syncContributions,
-    }, createContractRegistry(composed.registryConfiguration));
-    if (data?.mockOutbound === true) {
-      return 0;
-    }
-    connections = await initializeExternalSystemConnections(
-      data?.systemConnections ?? {},
-      {
-        mockOutbound: false,
-        sessionModule: data?.externalDatabaseSessionModule,
-        availability: data?.systemConnectionAvailability,
       },
-    );
-    const runtimeContext: SystemConnectionRuntimeContext = {
-      databaseSessions: externalDatabaseSessions(connections),
-    };
-    const syncPersistence: AsyncSyncPersistenceConnection = {
-      sync: database.sync,
-    };
-    const processBootstrap =
-      data?.systemConnections === undefined ||
-      data.bootstrapProcessModule === undefined
-        ? undefined
-        : await loadBootstrapProcessor(
-            data.bootstrapProcessModule,
-            syncPersistence,
-            data.systemConnections,
-            runtimeContext,
+      hostContributionModules: data?.hostContributionModules,
+      registryConfiguration: data?.registryConfiguration,
+      contractRegistryMode: 'always',
+    }, async ({ persistence: database }) => {
+      if (data?.mockOutbound === true) {
+        return 0;
+      }
+      let connections:
+        Readonly<Record<string, ExternalSystemConnectionState>> = {};
+      return withWorkerRuntimeCleanup(async () => {
+        try {
+          connections = await initializeExternalSystemConnections(
+            data?.systemConnections ?? {},
+            {
+              mockOutbound: false,
+              sessionModule: data?.externalDatabaseSessionModule,
+              availability: data?.systemConnectionAvailability,
+            },
           );
-    const processClaim =
-      data?.systemConnections === undefined ||
-      data.syncProcessModule === undefined
-        ? undefined
-        : await loadClaimProcessor(
-            data.syncProcessModule,
-            syncPersistence,
-            data.systemConnections,
-            runtimeContext,
+          const runtimeContext: SystemConnectionRuntimeContext = {
+            databaseSessions: externalDatabaseSessions(connections),
+          };
+          const syncPersistence: AsyncSyncPersistenceConnection = {
+            sync: database.sync,
+          };
+          const processBootstrap =
+            data?.systemConnections === undefined ||
+            data.bootstrapProcessModule === undefined
+              ? undefined
+              : await loadBootstrapProcessor(
+                  data.bootstrapProcessModule,
+                  syncPersistence,
+                  data.systemConnections,
+                  runtimeContext,
+                );
+          const processClaim =
+            data?.systemConnections === undefined ||
+            data.syncProcessModule === undefined
+              ? undefined
+              : await loadClaimProcessor(
+                  data.syncProcessModule,
+                  syncPersistence,
+                  data.systemConnections,
+                  runtimeContext,
+                );
+          return await new SyncScheduleWorker(
+            new AsyncSyncScheduleService(database),
+            data?.schedules ?? [],
+            {
+              workerInfoLogsEnabled: data?.workerInfoLogsEnabled ?? true,
+              ...(data?.owner === undefined ? {} : { owner: data.owner }),
+              ...(data?.leaseDurationMs === undefined
+                ? {}
+                : { leaseDurationMs: data.leaseDurationMs }),
+              ...(processClaim === undefined ? {} : { processClaim }),
+              ...(processBootstrap === undefined ? {} : { processBootstrap }),
+            },
+          ).run();
+        } catch (error) {
+          await recordWorkerFailureBestEffort(
+            database,
+            'sync-schedule',
+            error,
           );
-    return await new SyncScheduleWorker(
-      new AsyncSyncScheduleService(database),
-      data?.schedules ?? [],
-      {
-        workerInfoLogsEnabled: data?.workerInfoLogsEnabled ?? true,
-        ...(data?.owner === undefined ? {} : { owner: data.owner }),
-        ...(data?.leaseDurationMs === undefined
-          ? {}
-          : { leaseDurationMs: data.leaseDurationMs }),
-        ...(processClaim === undefined ? {} : { processClaim }),
-        ...(processBootstrap === undefined ? {} : { processBootstrap }),
-      },
-    ).run();
+          throw error;
+        }
+      }, () => closeExternalSystemConnections(connections));
+    });
   } catch (error) {
+    if (isWorkerRuntimeCleanupFailure(error)) throw error;
     console.error(
       `[sync-schedule-worker] FAILED to run; reason=${errorCategory(error)}`,
     );
-    if (database !== undefined) {
-      await recordWorkerFailureBestEffort(
-        database,
-        'sync-schedule',
-        error,
-      );
-    }
     return 0;
-  } finally {
-    try {
-      await closeExternalSystemConnections(connections);
-    } finally {
-      await database?.close();
-    }
   }
 }
 
