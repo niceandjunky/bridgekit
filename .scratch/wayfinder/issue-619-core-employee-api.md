@@ -13,6 +13,9 @@ The API-specific design can therefore proceed with explicit provisional
 assumptions for the tenant layout. It must not treat unverified fields, status
 semantics, or page consistency as facts.
 
+This file is investigation evidence for the wayfinding map. It is not a
+canonical record of Current Bridgekit runtime behavior.
+
 ## Verified human input
 
 The issue owner supplied these product and layout choices:
@@ -68,8 +71,10 @@ Optional request properties are:
 - `showDeleted`: a Boolean that defaults to `false`.
 
 Multiple filters are combined with AND semantics. Supported filter operators
-include `equal`, `not_equal`, `greater_than`, `less_than`, `like`, `in`, and
-`between`, subject to the documented operator shapes.
+are the uppercase wire values `CONTAINS`, `STARTS_WITH`, `ENDS_WITH`, `EQUALS`,
+`IN`, `BETWEEN`, `NOT_EQUALS`, `LESS_THAN`, `LESS_THAN_OR_EQUAL_TO`,
+`GREATER_THAN`, `GREATER_THAN_OR_EQUAL_TO`, `DATE_IS`, `DATE_IS_NOT`,
+`DATE_BEFORE`, and `DATE_AFTER`, subject to the documented value shapes.
 
 Sources: [List endpoints](https://apiv2docs.core-software.co.uk/list/#endpoints),
 [request parameters](https://apiv2docs.core-software.co.uk/list/#request-parameters),
@@ -113,12 +118,31 @@ Core's error guide describes:
 - `500`;
 - `503`.
 
+The documented error response has a uniform shape:
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "RATE_LIMITED",
+    "message": "<human-readable message>"
+  }
+}
+```
+
+`success` is always `false`, `error.code` and `error.message` are strings, and
+`error.details` is an optional array of objects containing string `field` and
+`message` properties. Client logic should use `error.code`, not the
+human-readable `error.message`.
+
 The guide explicitly qualifies its status and error codes as suggested values
 that should be confirmed against the implementation. It does not provide quota
 limits, a complete set of rate-limit headers, retry limits, or guaranteed
-maximum backoff.
+maximum backoff. The qualification does not explicitly cover the
+`Retry-After` header, but its actual presence still requires tenant validation.
 
-Sources: [rate limiting](https://apiv2docs.core-software.co.uk/error-handling/#rate-limited)
+Sources: [error response fields](https://apiv2docs.core-software.co.uk/error-handling/#error-response-fields),
+[rate limiting](https://apiv2docs.core-software.co.uk/error-handling/#rate-limited),
 and [error-handling notes](https://apiv2docs.core-software.co.uk/error-handling/#notes).
 
 ## Candidate request
