@@ -43,6 +43,7 @@ jobs:
 
   database-contract:
     uses: ./.github/workflows/database-contract.yml
+    secrets: inherit
 
   packed-consumer:
     runs-on: ubuntu-latest
