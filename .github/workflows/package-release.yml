@@ -16,6 +16,7 @@ concurrency:
 jobs:
   database-contract:
     uses: ./.github/workflows/database-contract.yml
+    secrets: inherit
 
   release:
     needs: database-contract

@@ -48,6 +48,9 @@ jobs:
     services:
       database:
         image: ${{ matrix.image }}
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
         env:
           POSTGRES_DB: bridgekit
           POSTGRES_USER: bridgekit
