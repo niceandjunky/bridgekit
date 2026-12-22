@@ -23,6 +23,9 @@ import {
 import type {
   EmployeeSnapshotPersistence,
 } from '../../app/sync/employee-snapshot.js';
+import {
+  SqliteHrEmployeePollingDriver,
+} from '../../../drivers/sqlite/hr-employee-polling-driver.js';
 
 async function initializeDatabase(
   dbPath?: string,
@@ -104,6 +107,36 @@ describe('polling processes', () => {
       id: 0,
       email: 'jane@example.com',
     })).toThrow();
+  });
+
+  it('publishes a complete snapshot through the SQLite Polling Driver', async () => {
+    const hrDb = new Database(':memory:');
+    hrDb.exec(`
+      CREATE TABLE employees (
+        id INTEGER PRIMARY KEY,
+        employee_id TEXT,
+        email TEXT,
+        first_name TEXT,
+        last_name TEXT
+      )
+    `);
+    hrDb.prepare(`
+      INSERT INTO employees (
+        id, employee_id, email, first_name, last_name
+      ) VALUES (?, ?, ?, ?, ?)
+    `).run(1, 'EMP-1', 'jane@example.com', 'Jane', 'Doe');
+
+    const result = await pollHrEmployees({
+      appDatabase: appDb,
+      hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDb),
+    });
+
+    expect(result.recordCount).toBe(1);
+    expect(appDb.sync.listLatestSyncLogs(
+      'system-hr',
+      'entity-employee',
+    ).map(({ external_id }) => external_id)).toEqual(['1']);
+    hrDb.close();
   });
 
   it('writes a snapshot and polling run to the APP database', async () => {

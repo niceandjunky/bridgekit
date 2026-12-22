@@ -25,6 +25,8 @@ export type {
   PersistedSyncBootstrapRun,
   PersistedSyncLog,
   PollingRecord,
+  PollingCheckpoint,
+  PollingPage,
   ReconciliationState,
   RegisterSyncScheduleInput,
   RenewSyncRunLeaseInput,

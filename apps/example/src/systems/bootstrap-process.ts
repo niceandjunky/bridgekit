@@ -9,8 +9,8 @@ import type {
 } from '@niceandjunky/bridgekit-engine';
 import { HttpLearningEmployeeSource } from '../drivers/cornerstone/learning-employee-source.js';
 import {
-  DatabaseHrEmployeeSnapshotSource,
-} from '../drivers/sqlite/hr-employee-snapshot-source.js';
+  SqliteHrEmployeePollingDriver,
+} from '../drivers/sqlite/hr-employee-polling-driver.js';
 import {
   DatabaseLearningEmployeeSnapshotSource,
 } from '../drivers/sqlite/learning-employee-snapshot-source.js';
@@ -52,7 +52,7 @@ export async function processSyncBootstrap(
         appDatabase: database,
         sourceConnectionType: hr.type,
         targetConnectionType: learning.type,
-        hrEmployeeSource: new DatabaseHrEmployeeSnapshotSource(
+        hrPollingDriver: new SqliteHrEmployeePollingDriver(
           requireSystemDatabaseSession(sessions, 'hr', hr),
         ),
         learningEmployeeSource:
@@ -101,7 +101,7 @@ export function createSyncBootstrapRefreshProcess(
           const snapshotSources = input.snapshot === 'source'
             ? {
                 refreshSnapshot: 'source' as const,
-                hrEmployeeSource: createHrEmployeeSource(
+                hrPollingDriver: createHrEmployeeSource(
                   connections,
                   sessions,
                 ),
@@ -146,7 +146,7 @@ export function createSyncBootstrapRefreshProcess(
 function createHrEmployeeSource(
   connections: SystemConnections,
   sessions: Readonly<Record<string, DatabaseAdapterSession>>,
-): DatabaseHrEmployeeSnapshotSource {
+): SqliteHrEmployeePollingDriver {
   const hr = connections.hr;
   if (hr === undefined) {
     throw new Error(
@@ -158,7 +158,7 @@ function createHrEmployeeSource(
       'hr-employees-learning source refresh requires a database HR source',
     );
   }
-  return new DatabaseHrEmployeeSnapshotSource(
+  return new SqliteHrEmployeePollingDriver(
     requireSystemDatabaseSession(sessions, 'hr', hr),
   );
 }

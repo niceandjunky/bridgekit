@@ -166,7 +166,9 @@ export async function acquireEnginePolling(
       input.entity.id,
     );
     pollingRunIdToFail = input.pollingRunId;
-    const records = await input.loadRecords();
+    const records = input.loadPage === undefined
+      ? await input.loadRecords()
+      : await loadPollingPages(input.loadPage);
     assertEnginePollingRecords(input, records);
     const publication = await effects.completePollingRun(
       input.pollingRunId,
@@ -253,5 +255,29 @@ function assertEnginePollingRecords(
     }
     externalIds.add(record.externalId);
     recordIds.add(record.id);
+  }
+}
+
+async function loadPollingPages(
+  loadPage: (
+    checkpoint?: unknown,
+  ) => Promise<import('../contracts/sync-persistence.js').PollingPage>,
+): Promise<readonly PollingRecord[]> {
+  const records: PollingRecord[] = [];
+  let checkpoint: unknown = undefined;
+  const seenCheckpoints = new Set<string>();
+
+  while (true) {
+    const page = await loadPage(checkpoint);
+    records.push(...page.records);
+    if (page.nextCheckpoint === undefined) {
+      return records;
+    }
+    const key = JSON.stringify(page.nextCheckpoint);
+    if (seenCheckpoints.has(key)) {
+      throw new Error('Polling Driver repeated its checkpoint');
+    }
+    seenCheckpoints.add(key);
+    checkpoint = page.nextCheckpoint;
   }
 }

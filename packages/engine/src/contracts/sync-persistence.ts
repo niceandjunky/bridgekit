@@ -29,6 +29,14 @@ export interface PollingRecord {
   observationMetadata: Readonly<Record<string, unknown>>;
 }
 
+export type PollingCheckpoint = unknown;
+
+export interface PollingPage {
+  readonly records: readonly PollingRecord[];
+  readonly nextCheckpoint?: PollingCheckpoint;
+  readonly diagnostics?: Readonly<Record<string, unknown>>;
+}
+
 function isAsyncSyncPersistenceContributionPlanIterator(
   value: unknown,
 ): value is AsyncGenerator<
@@ -491,6 +499,9 @@ export interface AcquirePollingInput {
   syncRunId: string;
   failureName: string;
   loadRecords(): Promise<readonly PollingRecord[]>;
+  loadPage?(
+    checkpoint?: PollingCheckpoint,
+  ): Promise<PollingPage>;
   emptySnapshotMessage: string;
   allowEmptySnapshot?: boolean;
   preserveMappings?: boolean;

@@ -126,6 +126,8 @@ export {
 } from './persistence/index.js';
 export type {
   PollingRecord,
+  PollingCheckpoint,
+  PollingPage,
   ReconciliationState,
   PersistedSyncLog,
   SyncBootstrapRecordOutcome,
