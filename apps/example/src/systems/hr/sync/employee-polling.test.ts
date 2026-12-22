@@ -111,32 +111,35 @@ describe('polling processes', () => {
 
   it('publishes a complete snapshot through the SQLite Polling Driver', async () => {
     const hrDb = new Database(':memory:');
-    hrDb.exec(`
-      CREATE TABLE employees (
-        id INTEGER PRIMARY KEY,
-        employee_id TEXT,
-        email TEXT,
-        first_name TEXT,
-        last_name TEXT
-      )
-    `);
-    hrDb.prepare(`
-      INSERT INTO employees (
-        id, employee_id, email, first_name, last_name
-      ) VALUES (?, ?, ?, ?, ?)
-    `).run(1, 'EMP-1', 'jane@example.com', 'Jane', 'Doe');
+    try {
+      hrDb.exec(`
+        CREATE TABLE employees (
+          id INTEGER PRIMARY KEY,
+          employee_id TEXT,
+          email TEXT,
+          first_name TEXT,
+          last_name TEXT
+        )
+      `);
+      hrDb.prepare(`
+        INSERT INTO employees (
+          id, employee_id, email, first_name, last_name
+        ) VALUES (?, ?, ?, ?, ?)
+      `).run(1, 'EMP-1', 'jane@example.com', 'Jane', 'Doe');
 
-    const result = await pollHrEmployees({
-      appDatabase: appDb,
-      hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDb),
-    });
+      const result = await pollHrEmployees({
+        appDatabase: appDb,
+        hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDb),
+      });
 
-    expect(result.recordCount).toBe(1);
-    expect(appDb.sync.listLatestSyncLogs(
-      'system-hr',
-      'entity-employee',
-    ).map(({ external_id }) => external_id)).toEqual(['1']);
-    hrDb.close();
+      expect(result.recordCount).toBe(1);
+      expect(appDb.sync.listLatestSyncLogs(
+        'system-hr',
+        'entity-employee',
+      ).map(({ external_id }) => external_id)).toEqual(['1']);
+    } finally {
+      hrDb.close();
+    }
   });
 
   it('writes a snapshot and polling run to the APP database', async () => {

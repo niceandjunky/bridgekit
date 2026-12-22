@@ -1727,6 +1727,69 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           throw new Error('Synchronous Polling storage returned a Promise');
         }
       },
+      getPollingProgress: (pollingRunId) => {
+        const run = this.#database.prepare(`
+          SELECT checkpoint
+          FROM polling_runs
+          WHERE id = ?
+        `).get(pollingRunId) as { checkpoint: string | null } | undefined;
+        const pages = this.#database.prepare(`
+          SELECT records
+          FROM polling_pages
+          WHERE polling_run_id = ?
+          ORDER BY page_index ASC
+        `).all(pollingRunId) as Array<{ records: string }>;
+        const records: PollingRecord[] = [];
+        for (const page of pages) {
+          const parsed = JSON.parse(page.records) as PollingRecord[];
+          records.push(...parsed);
+        }
+        return {
+          checkpoint: run?.checkpoint === null || run?.checkpoint === undefined
+            ? undefined
+            : JSON.parse(run.checkpoint),
+          records,
+        };
+      },
+      stagePollingPage: (
+        pollingRunId,
+        pageIndex,
+        checkpointBefore,
+        checkpointAfter,
+        records,
+      ) => {
+        this.#database.transaction(() => {
+          this.#database.prepare(`
+            INSERT OR REPLACE INTO polling_pages (
+              polling_run_id,
+              page_index,
+              checkpoint_before,
+              checkpoint_after,
+              records
+            ) VALUES (?, ?, ?, ?, ?)
+          `).run(
+            pollingRunId,
+            pageIndex,
+            checkpointBefore === undefined
+              ? null
+              : JSON.stringify(checkpointBefore),
+            checkpointAfter === undefined
+              ? null
+              : JSON.stringify(checkpointAfter),
+            JSON.stringify(records),
+          );
+          this.#database.prepare(`
+            UPDATE polling_runs
+            SET checkpoint = ?, attempt_count = attempt_count + 1
+            WHERE id = ?
+          `).run(
+            checkpointAfter === undefined
+              ? null
+              : JSON.stringify(checkpointAfter),
+            pollingRunId,
+          );
+        })();
+      },
       completePollingRun: (
         pollingRunId,
         systemId,

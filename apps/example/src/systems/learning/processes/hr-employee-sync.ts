@@ -83,6 +83,9 @@ import {
 import type {
   PollingDriver,
 } from '../../hr/sync/polling-driver.js';
+import {
+  createPollingDriverRegistry,
+} from '../../hr/sync/polling-driver.js';
 const materializationSchema = z.object({
   id: z.number().int().positive(),
   employeeId: z.string().trim().min(1).optional(),
@@ -173,6 +176,22 @@ export interface HrEmployeeSyncResult {
   status: 'COMPLETE' | 'PARTIAL';
 }
 
+function resolveSqliteHrPollingDriver(
+  session: import('@niceandjunky/bridgekit-engine')
+    .DatabaseAdapterSession,
+): PollingDriver {
+  return createPollingDriverRegistry([{
+    system: 'hr',
+    connectionType: 'sqlite',
+    driverId: 'sqlite',
+    create: () => new SqliteHrEmployeePollingDriver(session),
+  }]).resolve({
+    system: 'hr',
+    connectionType: 'sqlite',
+    driverId: 'sqlite',
+  });
+}
+
 export async function processSyncClaim(
   database: EmployeeSyncPersistence,
   connections: SystemConnections,
@@ -197,7 +216,7 @@ export async function processSyncClaim(
       const result = await runHrEmployeeSync({
         appDatabase: database,
         connectionType: connection.type,
-        hrPollingDriver: new SqliteHrEmployeePollingDriver(
+        hrPollingDriver: resolveSqliteHrPollingDriver(
           requireSystemDatabaseSession(sessions, 'hr', connection),
         ),
         syncRunId: claim.id,

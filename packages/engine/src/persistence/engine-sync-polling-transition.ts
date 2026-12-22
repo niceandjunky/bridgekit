@@ -74,6 +74,19 @@ export function assertEnginePersistedPollingEvidence(input: {
 type EnginePollingPersistenceMethod<Result> = Result | Promise<Result>;
 
 export interface EnginePollingPersistenceEffects {
+  getPollingProgress?(
+    pollingRunId: string,
+  ): EnginePollingPersistenceMethod<{
+    checkpoint: unknown;
+    records: readonly PollingRecord[];
+  }>;
+  stagePollingPage?(
+    pollingRunId: string,
+    pageIndex: number,
+    checkpointBefore: unknown,
+    checkpointAfter: unknown,
+    records: readonly PollingRecord[],
+  ): EnginePollingPersistenceMethod<void>;
   getCompletedPollingRun(
     systemId: string,
     entityId: string,
@@ -166,9 +179,24 @@ export async function acquireEnginePolling(
       input.entity.id,
     );
     pollingRunIdToFail = input.pollingRunId;
+    const progress = await effects.getPollingProgress?.(
+      input.pollingRunId,
+    );
     const records = input.loadPage === undefined
       ? await input.loadRecords()
-      : await loadPollingPages(input.loadPage);
+      : await loadPollingPages(
+          input.loadPage,
+          progress,
+          async (pageIndex, checkpointBefore, checkpointAfter, pageRecords) => {
+            await effects.stagePollingPage?.(
+              input.pollingRunId,
+              pageIndex,
+              checkpointBefore,
+              checkpointAfter,
+              pageRecords,
+            );
+          },
+        );
     assertEnginePollingRecords(input, records);
     const publication = await effects.completePollingRun(
       input.pollingRunId,
@@ -262,14 +290,31 @@ async function loadPollingPages(
   loadPage: (
     checkpoint?: unknown,
   ) => Promise<import('../contracts/sync-persistence.js').PollingPage>,
+  progress:
+    | { checkpoint: unknown; records: readonly PollingRecord[] }
+    | undefined,
+  stage: (
+    pageIndex: number,
+    checkpointBefore: unknown,
+    checkpointAfter: unknown,
+    records: readonly PollingRecord[],
+  ) => Promise<void>,
 ): Promise<readonly PollingRecord[]> {
-  const records: PollingRecord[] = [];
-  let checkpoint: unknown = undefined;
+  const records: PollingRecord[] = [...(progress?.records ?? [])];
+  let checkpoint: unknown = progress?.checkpoint;
   const seenCheckpoints = new Set<string>();
+  let pageIndex = records.length === 0 ? 0 : 1;
 
   while (true) {
     const page = await loadPage(checkpoint);
     records.push(...page.records);
+    await stage(
+      pageIndex,
+      checkpoint,
+      page.nextCheckpoint,
+      page.records,
+    );
+    pageIndex += 1;
     if (page.nextCheckpoint === undefined) {
       return records;
     }

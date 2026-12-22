@@ -30,7 +30,7 @@ interface LegacySqliteDatabase {
 type HrEmployeeDatabase = LegacySqliteDatabase | DatabaseAdapterSession;
 
 interface SqlitePollingCheckpoint {
-  readonly offset: number;
+  readonly afterId: number;
 }
 
 export class SqliteHrEmployeePollingDriver implements HrPollingDriver {
@@ -39,49 +39,65 @@ export class SqliteHrEmployeePollingDriver implements HrPollingDriver {
   public async pollPage(
     checkpoint?: unknown,
   ): Promise<HrPollingDriverPage> {
-    const offset = readOffset(checkpoint);
-    const rows = await this.readPage(offset);
+    const afterId = readAfterId(checkpoint);
+    const rows = await this.readPage(afterId);
     if (rows.length === 0) {
       return { records: [] };
     }
     return {
       records: rows,
-      nextCheckpoint: { offset: offset + rows.length } satisfies
+      nextCheckpoint: { afterId: getLastId(rows)} satisfies
         SqlitePollingCheckpoint,
     };
   }
 
   private async readPage(
-    offset: number,
+    afterId: number,
   ): Promise<readonly Record<string, unknown>[]> {
     if ('execute' in this.database) {
       const result = await this.database.execute(
-        'SELECT * FROM employees ORDER BY id ASC LIMIT 100 OFFSET ?',
-        [offset],
+        afterId === 0
+          ? 'SELECT * FROM employees ORDER BY id ASC LIMIT 100'
+          : 'SELECT * FROM employees WHERE id > ? ORDER BY id ASC LIMIT 100',
+        afterId === 0 ? [] : [afterId],
       );
       return result.rows;
     }
-    return this.database.prepare(
-      'SELECT * FROM employees ORDER BY id ASC LIMIT 100 OFFSET ?',
-    ).all(offset) as Array<Record<string, unknown>>;
+    return (afterId === 0
+      ? this.database.prepare(
+          'SELECT * FROM employees ORDER BY id ASC LIMIT 100',
+        ).all()
+      : this.database.prepare(
+          'SELECT * FROM employees WHERE id > ? ORDER BY id ASC LIMIT 100',
+        ).all(afterId)) as Array<Record<string, unknown>>;
   }
 }
 
-function readOffset(checkpoint: unknown): number {
+function readAfterId(checkpoint: unknown): number {
   if (checkpoint === undefined || checkpoint === null) {
     return 0;
   }
   if (
     typeof checkpoint === 'object'
     && checkpoint !== null
-    && 'offset' in checkpoint
-    && typeof checkpoint.offset === 'number'
-    && Number.isInteger(checkpoint.offset)
-    && checkpoint.offset >= 0
+    && 'afterId' in checkpoint
+    && typeof checkpoint.afterId === 'number'
+    && Number.isInteger(checkpoint.afterId)
+    && checkpoint.afterId > 0
   ) {
-    return checkpoint.offset;
+    return checkpoint.afterId;
   }
   throw new Error('SQLite HR polling checkpoint is invalid');
+}
+
+function getLastId(
+  rows: readonly Record<string, unknown>[],
+): number {
+  const last = rows.at(-1)?.id;
+  if (typeof last !== 'number' || !Number.isInteger(last) || last <= 0) {
+    throw new Error('SQLite HR polling row ID is invalid');
+  }
+  return last;
 }
 
 export {

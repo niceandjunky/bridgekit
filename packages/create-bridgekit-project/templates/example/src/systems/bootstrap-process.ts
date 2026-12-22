@@ -12,6 +12,12 @@ import {
   SqliteHrEmployeePollingDriver,
 } from '../drivers/sqlite/hr-employee-polling-driver.js';
 import {
+  createPollingDriverRegistry,
+} from './hr/sync/polling-driver.js';
+import type {
+  PollingDriver,
+} from './hr/sync/polling-driver.js';
+import {
   DatabaseLearningEmployeeSnapshotSource,
 } from '../drivers/sqlite/learning-employee-snapshot-source.js';
 import { runEmployeeBootstrap } from './app/sync/employee-bootstrap.js';
@@ -52,7 +58,7 @@ export async function processSyncBootstrap(
         appDatabase: database,
         sourceConnectionType: hr.type,
         targetConnectionType: learning.type,
-        hrPollingDriver: new SqliteHrEmployeePollingDriver(
+        hrPollingDriver: resolveSqliteHrPollingDriver(
           requireSystemDatabaseSession(sessions, 'hr', hr),
         ),
         learningEmployeeSource:
@@ -146,7 +152,7 @@ export function createSyncBootstrapRefreshProcess(
 function createHrEmployeeSource(
   connections: SystemConnections,
   sessions: Readonly<Record<string, DatabaseAdapterSession>>,
-): SqliteHrEmployeePollingDriver {
+): PollingDriver {
   const hr = connections.hr;
   if (hr === undefined) {
     throw new Error(
@@ -158,9 +164,24 @@ function createHrEmployeeSource(
       'hr-employees-learning source refresh requires a database HR source',
     );
   }
-  return new SqliteHrEmployeePollingDriver(
+  return resolveSqliteHrPollingDriver(
     requireSystemDatabaseSession(sessions, 'hr', hr),
   );
+}
+
+function resolveSqliteHrPollingDriver(
+  session: DatabaseAdapterSession,
+): PollingDriver {
+  return createPollingDriverRegistry([{
+    system: 'hr',
+    connectionType: 'sqlite',
+    driverId: 'sqlite',
+    create: () => new SqliteHrEmployeePollingDriver(session),
+  }]).resolve({
+    system: 'hr',
+    connectionType: 'sqlite',
+    driverId: 'sqlite',
+  });
 }
 
 function createLearningEmployeeSource(
