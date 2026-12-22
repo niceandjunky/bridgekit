@@ -1825,6 +1825,15 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
         })();
       },
       failPollingRun: (pollingRunId, message) => {
+        this.#database.prepare(`
+          UPDATE polling_runs
+          SET attempt_count = attempt_count + 1,
+              diagnostics = ?
+          WHERE id = ?
+        `).run(
+          JSON.stringify({ classification: 'terminal', reason: message }),
+          pollingRunId,
+        );
         const failed = storage.fail({
           pollingRunId,
           errorMessage: message,

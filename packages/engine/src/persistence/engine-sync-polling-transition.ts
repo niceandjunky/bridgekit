@@ -317,6 +317,16 @@ async function loadPollingPages(
 
   while (true) {
     const page = await loadPage(checkpoint);
+    if (page.diagnostics?.classification === 'terminal') {
+      throw new Error(
+        page.diagnostics.reason ?? 'Polling page failed',
+      );
+    }
+    if (page.diagnostics?.classification === 'retryable') {
+      throw new Error(
+        page.diagnostics.reason ?? 'Polling page requires retry',
+      );
+    }
     records.push(...page.records);
     await stage(
       pageIndex,
