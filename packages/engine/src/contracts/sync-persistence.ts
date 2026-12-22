@@ -40,6 +40,18 @@ export interface NormalizedPollingDiagnostic {
   readonly nextAttemptAt?: string;
 }
 
+export class PollingRetryError extends Error {
+  public override readonly name = 'PollingRetryError';
+
+  public constructor(
+    public readonly diagnostic: NormalizedPollingDiagnostic,
+    message = diagnostic.reason ?? 'Polling requires retry',
+    public readonly alreadyRecorded = false,
+  ) {
+    super(message);
+  }
+}
+
 export interface PollingPage {
   readonly records: readonly PollingRecord[];
   readonly nextCheckpoint?: PollingCheckpoint;

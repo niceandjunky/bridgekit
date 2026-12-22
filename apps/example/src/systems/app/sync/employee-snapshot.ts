@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { randomUUID } from 'crypto';
+import { createHash } from 'node:crypto';
 import type {
   PollingRecord,
   PollingCheckpoint,
@@ -44,7 +44,9 @@ export interface EmployeeSnapshotResult {
 export async function pollEmployeeSnapshot(
   options: PollEmployeeSnapshotOptions,
 ): Promise<EmployeeSnapshotResult> {
-  const pollingRunId = randomUUID();
+  const pollingRunId = createHash('sha256')
+    .update(`${options.systemId}\u0000${options.entityId}\u0000${options.syncRunId}`)
+    .digest('hex');
   const published = await options.appDatabase.sync.acquirePolling({
     pollingRunId,
     system: {

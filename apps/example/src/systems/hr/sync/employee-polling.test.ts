@@ -142,62 +142,199 @@ describe('polling processes', () => {
     }
   });
 
-  it('writes a snapshot and polling run to the APP database', async () => {
-    const hrDb = new Database(':memory:');
-    hrDb.exec(`
-      CREATE TABLE employees (
-        id INTEGER PRIMARY KEY,
-        employee_id TEXT,
-        email TEXT,
-        first_name TEXT,
-        last_name TEXT
-      )
-    `);
-    hrDb.prepare(`
-      INSERT INTO employees (id, employee_id, email, first_name, last_name)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(1, ' EMP-1 ', 'jane@example.com', 'Jane', 'Doe');
+  it('resumes the same Poll Run after a retryable page diagnostic', async () => {
+    const syncRunId = 'sync-retryable-page';
+    let callCount = 0;
+    const retryingDriver = {
+      pollPage: async (checkpoint?: unknown) => {
+        callCount += 1;
+        if (callCount === 1) {
+          expect(checkpoint).toBeUndefined();
+          return {
+            records: [{
+              id: 1,
+              employeeId: 'EMP-1',
+              email: 'first@example.com',
+            }],
+            nextCheckpoint: { afterId: 1 },
+          };
+        }
+        expect(checkpoint).toEqual({ afterId: 1 });
+        return {
+          records: [],
+          diagnostics: {
+            classification: 'retryable' as const,
+            reason: 'rate limited',
+            retryHintMs: 5_000,
+            delaySource: 'server' as const,
+          },
+        };
+      },
+    };
 
-    const syncRunId = randomUUID();
-    const result = await pollHrEmployees({
+    await expect(pollHrEmployees({
       appDatabase: appDb,
-      hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+      hrPollingDriver: retryingDriver,
+      syncRunId,
+    })).rejects.toThrow(
+      'HR employee polling failed: rate limited',
+    );
+
+    const retryRow = appDb.prepare(`
+      SELECT id, status, attempt_count, next_attempt_at, diagnostics,
+        error_message, checkpoint
+      FROM polling_runs
+    `).get() as {
+      id: string;
+      status: string;
+      attempt_count: number;
+      next_attempt_at: string;
+      diagnostics: string;
+      error_message: string;
+      checkpoint: string;
+    };
+    expect({
+      ...retryRow,
+      diagnostics: JSON.parse(retryRow.diagnostics),
+      checkpoint: JSON.parse(retryRow.checkpoint),
+      next_attempt_at: expect.any(String),
+    }).toEqual({
+      id: expect.any(String),
+      status: 'RUNNING',
+      attempt_count: 1,
+      next_attempt_at: expect.any(String),
+      diagnostics: {
+        classification: 'retryable',
+        reason: 'rate limited',
+        retryHintMs: 5_000,
+        delaySource: 'server',
+      },
+      error_message: 'HR employee polling failed: rate limited',
+      checkpoint: { afterId: 1 },
+    });
+    expect(appDb.prepare(`
+      SELECT COUNT(*) AS count FROM polling_pages
+    `).get()).toEqual({ count: 1 });
+    expect(appDb.prepare(`
+      SELECT COUNT(*) AS count FROM sync_logs
+    `).get()).toEqual({ count: 0 });
+
+    const earlyDriver = {
+      pollPage: async () => {
+        throw new Error('Vendor must not be called before the retry deadline');
+      },
+    };
+    await expect(pollHrEmployees({
+      appDatabase: appDb,
+      hrPollingDriver: earlyDriver,
+      syncRunId,
+    })).rejects.toThrow(
+      'HR employee polling failed: rate limited',
+    );
+    expect(appDb.prepare(`
+      SELECT attempt_count FROM polling_runs
+    `).get()).toEqual({ attempt_count: 1 });
+    appDb.prepare(`
+      UPDATE polling_runs
+      SET next_attempt_at = '2000-01-01T00:00:00.000Z'
+      WHERE id = ?
+    `).run(retryRow.id);
+
+    const resumed = await pollHrEmployees({
+      appDatabase: appDb,
+      hrPollingDriver: {
+        pollPage: async (checkpoint?: unknown) => {
+          expect(checkpoint).toEqual({ afterId: 1 });
+          return {
+            records: [{
+              id: 2,
+              employeeId: 'EMP-2',
+              email: 'second@example.com',
+            }],
+          };
+        },
+      },
       syncRunId,
     });
 
-    expect(result.recordCount).toBe(1);
-    const row = appDb.prepare(
-      'SELECT external_id, identifier, payload, sync_run_id FROM sync_logs',
-    ).get() as {
-      external_id: string;
-      identifier: string;
-      payload: string;
-      sync_run_id: string;
-    };
-    expect({
-      ...row,
-      payload: JSON.parse(row.payload),
-    }).toEqual({
-      external_id: '1',
-      identifier: 'jane@example.com',
-      payload: {
-        id: 1,
-        employeeId: 'emp-1',
-        legacyEmployeeId: ' EMP-1 ',
-        email: 'jane@example.com',
-        firstName: 'Jane',
-        lastName: 'Doe',
-      },
-      sync_run_id: syncRunId,
-    });
-    expect(appDb.prepare(
-      'SELECT record_count, status FROM polling_runs',
-    ).get()).toEqual({
-      record_count: 1,
+    expect(resumed.pollingRunId).toBe(retryRow.id);
+    expect(appDb.prepare(`
+      SELECT status, record_count, attempt_count, next_attempt_at,
+        diagnostics, error_message
+      FROM polling_runs
+      WHERE id = ?
+    `).get(retryRow.id)).toEqual({
       status: 'SUCCESS',
+      record_count: 2,
+      attempt_count: 1,
+      next_attempt_at: null,
+      diagnostics: null,
+      error_message: null,
     });
+    expect(appDb.sync.listLatestSyncLogs(
+      'system-hr',
+      'entity-employee',
+    ).map(({ external_id }) => external_id)).toEqual(['1', '2']);
+  });
 
-    hrDb.close();
+  it('writes a snapshot and polling run to the APP database', async () => {
+    const hrDb = new Database(':memory:');
+    try {
+      hrDb.exec(`
+        CREATE TABLE employees (
+          id INTEGER PRIMARY KEY,
+          employee_id TEXT,
+          email TEXT,
+          first_name TEXT,
+          last_name TEXT
+        )
+      `);
+      hrDb.prepare(`
+        INSERT INTO employees (id, employee_id, email, first_name, last_name)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(1, ' EMP-1 ', 'jane@example.com', 'Jane', 'Doe');
+
+      const syncRunId = randomUUID();
+      const result = await pollHrEmployees({
+        appDatabase: appDb,
+        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+        syncRunId,
+      });
+
+      expect(result.recordCount).toBe(1);
+      const row = appDb.prepare(
+        'SELECT external_id, identifier, payload, sync_run_id FROM sync_logs',
+      ).get() as {
+        external_id: string;
+        identifier: string;
+        payload: string;
+        sync_run_id: string;
+      };
+      expect({
+        ...row,
+        payload: JSON.parse(row.payload),
+      }).toEqual({
+        external_id: '1',
+        identifier: 'jane@example.com',
+        payload: {
+          id: 1,
+          employeeId: 'emp-1',
+          legacyEmployeeId: ' EMP-1 ',
+          email: 'jane@example.com',
+          firstName: 'Jane',
+          lastName: 'Doe',
+        },
+        sync_run_id: syncRunId,
+      });
+      expect(appDb.prepare(
+        'SELECT record_count, status FROM polling_runs',
+      ).get()).toEqual({
+        record_count: 1,
+        status: 'SUCCESS',
+      });
+    } finally {
+      hrDb.close();
+    }
   });
 
   it('persists polling lifecycle through the Sync command module', async () => {
@@ -270,145 +407,149 @@ describe('polling processes', () => {
 
   it('publishes one complete snapshot with distinct identity and transfer projections', async () => {
     const hrDb = new Database(':memory:');
-    hrDb.exec(`
-      CREATE TABLE employees (
-        id INTEGER PRIMARY KEY,
-        employee_id TEXT,
-        email TEXT,
-        first_name TEXT,
-        last_name TEXT,
-        department TEXT,
-        start_date TEXT,
-        manager_id INTEGER
-      )
-    `);
-    hrDb.prepare(`
-      INSERT INTO employees (
-        id, employee_id, email, first_name, last_name,
-        department, start_date, manager_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      7,
-      ' EMP-7 ',
-      'employee@example.com',
-      'Test',
-      'Employee',
-      'Engineering',
-      '2026-01-02',
-      3,
-    );
+    try {
+      hrDb.exec(`
+        CREATE TABLE employees (
+          id INTEGER PRIMARY KEY,
+          employee_id TEXT,
+          email TEXT,
+          first_name TEXT,
+          last_name TEXT,
+          department TEXT,
+          start_date TEXT,
+          manager_id INTEGER
+        )
+      `);
+      hrDb.prepare(`
+        INSERT INTO employees (
+          id, employee_id, email, first_name, last_name,
+          department, start_date, manager_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        7,
+        ' EMP-7 ',
+        'employee@example.com',
+        'Test',
+        'Employee',
+        'Engineering',
+        '2026-01-02',
+        3,
+      );
 
-    await pollHrEmployees({
-      appDatabase: appDb,
-      hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
-    });
+      await pollHrEmployees({
+        appDatabase: appDb,
+        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+      });
 
-    const row = appDb.prepare(`
-      SELECT
-        external_id,
-        polling_run_id,
-        identity_projection,
-        transfer_projection,
-        source_representation,
-        observation_metadata,
-        p.status
-      FROM sync_logs AS l
-      JOIN polling_runs AS p ON p.id = l.polling_run_id
-    `).get() as {
-      external_id: string;
-      polling_run_id: string;
-      identity_projection: string;
-      transfer_projection: string;
-      source_representation: string;
-      observation_metadata: string;
-      status: string;
-    };
+      const row = appDb.prepare(`
+        SELECT
+          external_id,
+          polling_run_id,
+          identity_projection,
+          transfer_projection,
+          source_representation,
+          observation_metadata,
+          p.status
+        FROM sync_logs AS l
+        JOIN polling_runs AS p ON p.id = l.polling_run_id
+      `).get() as {
+        external_id: string;
+        polling_run_id: string;
+        identity_projection: string;
+        transfer_projection: string;
+        source_representation: string;
+        observation_metadata: string;
+        status: string;
+      };
 
-    expect({
-      ...row,
-      identity_projection: JSON.parse(row.identity_projection),
-      transfer_projection: JSON.parse(row.transfer_projection),
-      source_representation: JSON.parse(row.source_representation),
-      observation_metadata: JSON.parse(row.observation_metadata),
-    }).toEqual({
-      external_id: '7',
-      polling_run_id: expect.any(String),
-      identity_projection: {
-        employeeId: 'emp-7',
-        email: 'employee@example.com',
-        firstName: 'test',
-        lastName: 'employee',
-      },
-      transfer_projection: {
-        employeeId: 'emp-7',
-        email: 'employee@example.com',
-        firstName: 'Test',
-        lastName: 'Employee',
-        department: 'Engineering',
-        startDate: '2026-01-02',
-        managerId: 3,
-      },
-      source_representation: {
-        id: 7,
-        employeeId: 'emp-7',
-        legacyEmployeeId: ' EMP-7 ',
-        email: 'employee@example.com',
-        firstName: 'Test',
-        lastName: 'Employee',
-        department: 'Engineering',
-        startDate: '2026-01-02',
-        managerId: 3,
-      },
-      observation_metadata: {
-        observedAt: expect.any(String),
-      },
-      status: 'SUCCESS',
-    });
-
-    hrDb.close();
+      expect({
+        ...row,
+        identity_projection: JSON.parse(row.identity_projection),
+        transfer_projection: JSON.parse(row.transfer_projection),
+        source_representation: JSON.parse(row.source_representation),
+        observation_metadata: JSON.parse(row.observation_metadata),
+      }).toEqual({
+        external_id: '7',
+        polling_run_id: expect.any(String),
+        identity_projection: {
+          employeeId: 'emp-7',
+          email: 'employee@example.com',
+          firstName: 'test',
+          lastName: 'employee',
+        },
+        transfer_projection: {
+          employeeId: 'emp-7',
+          email: 'employee@example.com',
+          firstName: 'Test',
+          lastName: 'Employee',
+          department: 'Engineering',
+          startDate: '2026-01-02',
+          managerId: 3,
+        },
+        source_representation: {
+          id: 7,
+          employeeId: 'emp-7',
+          legacyEmployeeId: ' EMP-7 ',
+          email: 'employee@example.com',
+          firstName: 'Test',
+          lastName: 'Employee',
+          department: 'Engineering',
+          startDate: '2026-01-02',
+          managerId: 3,
+        },
+        observation_metadata: {
+          observedAt: expect.any(String),
+        },
+        status: 'SUCCESS',
+      });
+    } finally {
+      hrDb.close();
+    }
   });
 
   it('does not duplicate sync logs when rerunning the same sync run', async () => {
     const hrDb = new Database(':memory:');
-    hrDb.exec(`
-      CREATE TABLE employees (
-        id INTEGER PRIMARY KEY,
-        email TEXT,
-        first_name TEXT,
-        last_name TEXT
-      )
-    `);
-    hrDb.prepare(`
-      INSERT INTO employees (id, email, first_name, last_name)
-      VALUES (?, ?, ?, ?)
-    `).run(1, 'jane@example.com', 'Jane', 'Doe');
+    try {
+      hrDb.exec(`
+        CREATE TABLE employees (
+          id INTEGER PRIMARY KEY,
+          email TEXT,
+          first_name TEXT,
+          last_name TEXT
+        )
+      `);
+      hrDb.prepare(`
+        INSERT INTO employees (id, email, first_name, last_name)
+        VALUES (?, ?, ?, ?)
+      `).run(1, 'jane@example.com', 'Jane', 'Doe');
 
-    const syncRunId = randomUUID();
-    await pollHrEmployees({
-      appDatabase: appDb,
-      hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
-      syncRunId,
-    });
-    await pollHrEmployees({
-      appDatabase: appDb,
-      hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
-      syncRunId,
-    });
+      const syncRunId = randomUUID();
+      await pollHrEmployees({
+        appDatabase: appDb,
+        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+        syncRunId,
+      });
+      await pollHrEmployees({
+        appDatabase: appDb,
+        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+        syncRunId,
+      });
 
-    expect(appDb.prepare(
-      'SELECT COUNT(*) AS count FROM sync_logs WHERE sync_run_id = ?',
-    ).get(syncRunId)).toEqual({ count: 1 });
-    expect(appDb.sync.listLatestSyncLogs(
-      'system-hr',
-      'entity-employee',
-    ).map(({ external_id }) => external_id)).toEqual(['1']);
-    expect(appDb.prepare(`
-      SELECT COUNT(*) AS count
-      FROM polling_runs
-      WHERE status = 'SUCCESS'
-    `).get()).toEqual({ count: 1 });
-
-    hrDb.close();
+      expect(appDb.prepare(
+        'SELECT COUNT(*) AS count FROM sync_logs WHERE sync_run_id = ?',
+      ).get(syncRunId)).toEqual({ count: 1 });
+      expect(appDb.sync.listLatestSyncLogs(
+        'system-hr',
+        'entity-employee',
+      ).map(({ external_id }) => external_id)).toEqual(['1']);
+      expect(appDb.prepare(`
+        SELECT COUNT(*) AS count
+        FROM polling_runs
+        WHERE status = 'SUCCESS'
+      `).get()).toEqual({ count: 1 });
+    } finally {
+      hrDb.close();
+    }
   });
 
   it('fails the complete snapshot when a source record ID is duplicated', async () => {
@@ -480,83 +621,86 @@ describe('polling processes', () => {
 
   it('archives mappings removed from the latest external snapshot', async () => {
     const hrDb = new Database(':memory:');
-    hrDb.exec(`
-      CREATE TABLE employees (
-        id INTEGER PRIMARY KEY,
-        email TEXT,
-        first_name TEXT,
-        last_name TEXT
-      )
-    `);
-    const insertEmployee = hrDb.prepare(`
-      INSERT INTO employees (id, email, first_name, last_name)
-      VALUES (?, ?, ?, ?)
-    `);
-    insertEmployee.run(1, 'jane@example.com', 'Jane', 'Doe');
-    insertEmployee.run(
-      2,
-      'pending@example.com',
-      'Pending',
-      'Employee',
-    );
-    insertEmployee.run(
-      3,
-      'unmapped@example.com',
-      'Unmapped',
-      'Employee',
-    );
-    await pollHrEmployees({
-      appDatabase: appDb,
-      hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
-    });
-    appDb.replaceMapping(
-      'entity-employee',
-      'canonical-1',
-      'system-hr',
-      '1',
-    );
-    const insertMapping = appDb.prepare(`
-      INSERT INTO mappings (
-        id, entity_id, system_id, internal_id, external_id, state
-      ) VALUES (?, 'entity-employee', 'system-hr', ?, ?, ?)
-    `);
-    insertMapping.run(
-      'mapping-pending',
-      'canonical-pending',
-      '2',
-      'PENDING_MANUAL_REVIEW',
-    );
-    insertMapping.run(
-      'mapping-unmapped',
-      'canonical-unmapped',
-      '3',
-      'UNMAPPED',
-    );
+    try {
+      hrDb.exec(`
+        CREATE TABLE employees (
+          id INTEGER PRIMARY KEY,
+          email TEXT,
+          first_name TEXT,
+          last_name TEXT
+        )
+      `);
+      const insertEmployee = hrDb.prepare(`
+        INSERT INTO employees (id, email, first_name, last_name)
+        VALUES (?, ?, ?, ?)
+      `);
+      insertEmployee.run(1, 'jane@example.com', 'Jane', 'Doe');
+      insertEmployee.run(
+        2,
+        'pending@example.com',
+        'Pending',
+        'Employee',
+      );
+      insertEmployee.run(
+        3,
+        'unmapped@example.com',
+        'Unmapped',
+        'Employee',
+      );
+      await pollHrEmployees({
+        appDatabase: appDb,
+        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+      });
+      appDb.replaceMapping(
+        'entity-employee',
+        'canonical-1',
+        'system-hr',
+        '1',
+      );
+      const insertMapping = appDb.prepare(`
+        INSERT INTO mappings (
+          id, entity_id, system_id, internal_id, external_id, state
+        ) VALUES (?, 'entity-employee', 'system-hr', ?, ?, ?)
+      `);
+      insertMapping.run(
+        'mapping-pending',
+        'canonical-pending',
+        '2',
+        'PENDING_MANUAL_REVIEW',
+      );
+      insertMapping.run(
+        'mapping-unmapped',
+        'canonical-unmapped',
+        '3',
+        'UNMAPPED',
+      );
 
-    hrDb.prepare('DELETE FROM employees').run();
-    await pollHrEmployees({
-      appDatabase: appDb,
-      hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
-      allowEmptySnapshot: true,
-    });
+      hrDb.prepare('DELETE FROM employees').run();
+      await pollHrEmployees({
+        appDatabase: appDb,
+        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+        allowEmptySnapshot: true,
+      });
 
-    expect(appDb.prepare(`
-      SELECT state, archived_at FROM mappings
-      WHERE entity_id = 'entity-employee'
-        AND system_id = 'system-hr'
-        AND state = 'ARCHIVED'
-      ORDER BY external_id
-    `).all()).toEqual([{
-      state: 'ARCHIVED',
-      archived_at: expect.any(String),
-    }, {
-      state: 'ARCHIVED',
-      archived_at: expect.any(String),
-    }, {
-      state: 'ARCHIVED',
-      archived_at: expect.any(String),
-    }]);
-    hrDb.close();
+      expect(appDb.prepare(`
+        SELECT state, archived_at FROM mappings
+        WHERE entity_id = 'entity-employee'
+          AND system_id = 'system-hr'
+          AND state = 'ARCHIVED'
+        ORDER BY external_id
+      `).all()).toEqual([{
+        state: 'ARCHIVED',
+        archived_at: expect.any(String),
+      }, {
+        state: 'ARCHIVED',
+        archived_at: expect.any(String),
+      }, {
+        state: 'ARCHIVED',
+        archived_at: expect.any(String),
+      }]);
+    } finally {
+      hrDb.close();
+    }
   });
 
   it('fails and records FAILED when the HR database is unavailable', async () => {

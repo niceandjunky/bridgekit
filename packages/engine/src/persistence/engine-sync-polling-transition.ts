@@ -3,8 +3,10 @@ import type {
   AcquirePollingInput,
   PollingRecord,
   SyncPersistencePollingResult,
+  NormalizedPollingDiagnostic,
 } from '../contracts/sync-persistence.js';
 import {
+  PollingRetryError,
   SyncPersistenceCommandError,
 } from '../contracts/sync-persistence.js';
 import type {
@@ -81,6 +83,8 @@ export interface EnginePollingPersistenceEffects {
     records: readonly PollingRecord[];
     nextPageIndex: number;
     terminal: boolean;
+    diagnostic?: NormalizedPollingDiagnostic;
+    nextAttemptAt?: string;
   }>;
   stagePollingPage?(
     pollingRunId: string,
@@ -124,6 +128,12 @@ export interface EnginePollingPersistenceEffects {
   failPollingRun(
     pollingRunId: string,
     message: string,
+  ): EnginePollingPersistenceMethod<void>;
+  retryPollingRun(
+    pollingRunId: string,
+    diagnostic: NormalizedPollingDiagnostic,
+    message: string,
+    nextAttemptAt: string | null,
   ): EnginePollingPersistenceMethod<void>;
   pollingResult(
     kind: SyncPersistencePollingResult['kind'],
@@ -184,6 +194,17 @@ export async function acquireEnginePolling(
     const progress = await effects.getPollingProgress?.(
       input.pollingRunId,
     );
+    if (
+      progress?.nextAttemptAt !== undefined
+      && progress.diagnostic?.classification === 'retryable'
+      && Date.parse(progress.nextAttemptAt) > Date.now()
+    ) {
+      throw new PollingRetryError(
+        progress.diagnostic,
+        progress.diagnostic.reason ?? 'Polling retry is not yet due',
+        true,
+      );
+    }
     const records = input.loadPage === undefined
       ? await input.loadRecords()
       : await loadPollingPages(
@@ -252,7 +273,18 @@ export async function acquireEnginePolling(
     const failure = `${input.failureName}: ${message}`;
     if (pollingRunIdToFail !== undefined) {
       try {
-        await effects.failPollingRun(pollingRunIdToFail, failure);
+        if (error instanceof PollingRetryError) {
+          if (!error.alreadyRecorded) {
+            await effects.retryPollingRun(
+              pollingRunIdToFail,
+              error.diagnostic,
+              failure,
+              pollingNextAttemptAt(error.diagnostic),
+            );
+          }
+        } else {
+          await effects.failPollingRun(pollingRunIdToFail, failure);
+        }
       } catch (loggingError) {
         const loggingMessage = loggingError instanceof Error
           ? loggingError.message
@@ -298,6 +330,8 @@ async function loadPollingPages(
         records: readonly PollingRecord[];
         nextPageIndex: number;
         terminal: boolean;
+        diagnostic?: NormalizedPollingDiagnostic;
+        nextAttemptAt?: string;
       }
     | undefined,
   stage: (
@@ -323,9 +357,7 @@ async function loadPollingPages(
       );
     }
     if (page.diagnostics?.classification === 'retryable') {
-      throw new Error(
-        page.diagnostics.reason ?? 'Polling page requires retry',
-      );
+      throw new PollingRetryError(page.diagnostics);
     }
     records.push(...page.records);
     await stage(
@@ -345,4 +377,24 @@ async function loadPollingPages(
     seenCheckpoints.add(key);
     checkpoint = page.nextCheckpoint;
   }
+}
+
+function pollingNextAttemptAt(
+  diagnostic: NormalizedPollingDiagnostic,
+): string | null {
+  if (diagnostic.nextAttemptAt !== undefined) {
+    const timestamp = Date.parse(diagnostic.nextAttemptAt);
+    if (Number.isNaN(timestamp)) {
+      throw new Error('Polling retry nextAttemptAt is invalid');
+    }
+    return new Date(timestamp).toISOString();
+  }
+  if (
+    diagnostic.retryHintMs !== undefined
+    && Number.isFinite(diagnostic.retryHintMs)
+    && diagnostic.retryHintMs >= 0
+  ) {
+    return new Date(Date.now() + diagnostic.retryHintMs).toISOString();
+  }
+  return null;
 }

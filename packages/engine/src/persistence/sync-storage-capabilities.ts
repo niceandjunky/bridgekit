@@ -17,6 +17,7 @@ import {
 } from '../contracts/desire-generation.js';
 import type {
   PersistedSyncLog,
+  NormalizedPollingDiagnostic,
   PollingEntityRegistration,
   PollingRecord,
   PollingSystemRegistration,
@@ -260,6 +261,13 @@ export interface SyncPollingStorageSnapshot {
 export interface FailSyncPollingStorageEffect {
   readonly pollingRunId: string;
   readonly errorMessage: string;
+}
+
+export interface RetrySyncPollingStorageEffect {
+  readonly pollingRunId: string;
+  readonly diagnostic: NormalizedPollingDiagnostic;
+  readonly errorMessage: string;
+  readonly nextAttemptAt: string | null;
 }
 
 export interface SyncPollingCompletedStorageSnapshot {
@@ -896,6 +904,9 @@ export interface SyncStoragePollingReconciliationCapabilities {
   ): SyncStorageMaybePromise<SyncPollingPublicationStorageSnapshot>;
   fail(
     effect: FailSyncPollingStorageEffect,
+  ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  retry(
+    effect: RetrySyncPollingStorageEffect,
   ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
   loadPrerequisite(
     input: LoadSyncPollingPrerequisiteStorageInput,

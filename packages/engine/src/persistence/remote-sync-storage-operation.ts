@@ -131,6 +131,7 @@ export type RemoteSyncStorageOperation =
   | 'updateMappingsSetStateByEntityIdAndInternalId'
   | 'updateMappingsSetStateById'
   | 'updatePollingRunsSetRecordCountById'
+  | 'updatePollingRunsSetRetryById'
   | 'updatePollingRunsSetStatusById'
   | 'updateSyncBootstrapOutcomesSetProposalByBootstrapRunIdAndSystemId'
   | 'updateSyncBootstrapReviewCasesSetRequiredForActivationByBootstrapRunId'
