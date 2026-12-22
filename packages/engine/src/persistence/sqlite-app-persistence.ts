@@ -64,6 +64,7 @@ import type {
   FailSyncBootstrapCommand,
   SyncBootstrapReport,
   PollingEntityRegistration,
+  NormalizedPollingDiagnostic,
   PollingRecord,
   PollingSystemRegistration,
   PersistedSyncLog,
@@ -1727,6 +1728,93 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           throw new Error('Synchronous Polling storage returned a Promise');
         }
       },
+      getPollingProgress: (pollingRunId) => {
+        const run = this.#database.prepare(`
+          SELECT checkpoint, diagnostics, next_attempt_at
+          FROM polling_runs
+          WHERE id = ?
+        `).get(pollingRunId) as {
+          checkpoint: string | null;
+          diagnostics: string | null;
+          next_attempt_at: string | null;
+        } | undefined;
+        const pages = this.#database.prepare(`
+          SELECT page_index, checkpoint_after, records
+          FROM polling_pages
+          WHERE polling_run_id = ?
+          ORDER BY page_index ASC
+        `).all(pollingRunId) as Array<{
+          page_index: number;
+          checkpoint_after: string | null;
+          records: string;
+        }>;
+        const records: PollingRecord[] = [];
+        for (const page of pages) {
+          const parsed = JSON.parse(page.records) as PollingRecord[];
+          records.push(...parsed);
+        }
+        const latest = pages.at(-1);
+        return {
+          checkpoint: run?.checkpoint === null || run?.checkpoint === undefined
+            ? undefined
+            : JSON.parse(run.checkpoint),
+          records,
+          nextPageIndex: latest === undefined
+            ? 0
+            : latest.page_index + 1,
+          terminal: latest?.checkpoint_after === null,
+          ...(run?.diagnostics === null || run?.diagnostics === undefined
+            ? {}
+            : {
+                diagnostic: JSON.parse(
+                  run.diagnostics,
+                ) as NormalizedPollingDiagnostic,
+              }),
+          ...(run?.next_attempt_at === null ||
+            run?.next_attempt_at === undefined
+            ? {}
+            : { nextAttemptAt: run.next_attempt_at }),
+        };
+      },
+      stagePollingPage: (
+        pollingRunId,
+        pageIndex,
+        checkpointBefore,
+        checkpointAfter,
+        records,
+      ) => {
+        this.#database.transaction(() => {
+          this.#database.prepare(`
+            INSERT OR REPLACE INTO polling_pages (
+              polling_run_id,
+              page_index,
+              checkpoint_before,
+              checkpoint_after,
+              records
+            ) VALUES (?, ?, ?, ?, ?)
+          `).run(
+            pollingRunId,
+            pageIndex,
+            checkpointBefore === undefined
+              ? null
+              : JSON.stringify(checkpointBefore),
+            checkpointAfter === undefined
+              ? null
+              : JSON.stringify(checkpointAfter),
+            JSON.stringify(records),
+          );
+          this.#database.prepare(`
+            UPDATE polling_runs
+            SET checkpoint = ?
+            WHERE id = ?
+          `).run(
+            checkpointAfter === undefined
+              ? null
+              : JSON.stringify(checkpointAfter),
+            pollingRunId,
+          );
+        })();
+      },
       completePollingRun: (
         pollingRunId,
         systemId,
@@ -1758,6 +1846,22 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           errorMessage: message,
         });
         if (failed instanceof Promise) {
+          throw new Error('Synchronous Polling storage returned a Promise');
+        }
+      },
+      retryPollingRun: (
+        pollingRunId,
+        diagnostic,
+        message,
+        nextAttemptAt,
+      ) => {
+        const retried = storage.retry({
+          pollingRunId,
+          diagnostic,
+          errorMessage: message,
+          nextAttemptAt,
+        });
+        if (retried instanceof Promise) {
           throw new Error('Synchronous Polling storage returned a Promise');
         }
       },
@@ -5861,10 +5965,47 @@ function createSqliteSyncStorageCapabilities(
           operation: storageOperation,
           affectedRows: persistence.prepare(`
             UPDATE polling_runs
-            SET status = 'FAILED', error_message = ?,
+            SET attempt_count = attempt_count + 1,
+              diagnostics = ?,
+              next_attempt_at = NULL,
+              status = 'FAILED', error_message = ?,
               completed_at = CURRENT_TIMESTAMP
             WHERE id = ?
-          `).run(effect.errorMessage, effect.pollingRunId).changes,
+          `).run(
+            JSON.stringify({
+              classification: 'terminal',
+              reason: effect.errorMessage,
+            }),
+            effect.errorMessage,
+            effect.pollingRunId,
+          ).changes,
+          expectedRows: 1,
+        }),
+      }),
+      retry: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect: 'sqlite',
+          capability: 'pollingReconciliation',
+          name: 'retry',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: (storageOperation) => syncStorageMutationOutcome({
+          operation: storageOperation,
+          affectedRows: persistence.prepare(`
+            UPDATE polling_runs
+            SET attempt_count = attempt_count + 1,
+                next_attempt_at = ?,
+                diagnostics = ?,
+                error_message = ?,
+                completed_at = NULL,
+                status = 'RUNNING'
+            WHERE id = ?
+          `).run(
+            effect.nextAttemptAt,
+            JSON.stringify(effect.diagnostic),
+            effect.errorMessage,
+            effect.pollingRunId,
+          ).changes,
           expectedRows: 1,
         }),
       }),
@@ -9261,7 +9402,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       this.database.prepare(`
         UPDATE polling_runs
         SET record_count = ?, status = 'SUCCESS',
-            sync_run_id = ?, completed_at = CURRENT_TIMESTAMP
+              sync_run_id = ?, completed_at = CURRENT_TIMESTAMP,
+              next_attempt_at = NULL, diagnostics = NULL, error_message = NULL
         WHERE id = ?
       `).run(records.length, syncRunId, pollingRunId);
       return { pollingRunId, evidence: persistedEvidence };

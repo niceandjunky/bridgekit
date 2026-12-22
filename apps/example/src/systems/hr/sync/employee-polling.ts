@@ -19,6 +19,10 @@ import {
 import type {
   DatabaseConnectionType,
 } from '@niceandjunky/bridgekit-engine';
+import type {
+  PollingDriver,
+  PollingCheckpoint,
+} from './polling-driver.js';
 
 export const EmployeeSchema = hrEmployeeRecordSchema;
 export type Employee = HrEmployeeRecord;
@@ -31,7 +35,8 @@ export interface HrEmployeeSource {
 
 export interface PollHrEmployeesOptions {
   appDatabase: EmployeeSnapshotPersistence;
-  hrEmployeeSource: HrEmployeeSource;
+  hrEmployeeSource?: HrEmployeeSource;
+  hrPollingDriver?: PollingDriver;
   connectionType?: DatabaseConnectionType;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
@@ -84,9 +89,14 @@ export async function pollHrEmployees(
   options: PollHrEmployeesOptions,
 ): Promise<PollHrEmployeesResult> {
   const syncRunId = options.syncRunId ?? randomUUID();
+  const hrPollingDriver = options.hrPollingDriver;
+  const hrEmployeeSource: HrEmployeeSource =
+    hrPollingDriver === undefined
+      ? requireLegacySource(options)
+      : { listEmployees: async () => [] };
   const snapshot = await pollEmployeeSnapshot({
     appDatabase: options.appDatabase,
-    source: options.hrEmployeeSource,
+    source: hrEmployeeSource,
     systemId: HR_SYSTEM_ID,
     systemName: 'HR',
     connectionType: options.connectionType ?? 'postgres',
@@ -96,8 +106,36 @@ export async function pollHrEmployees(
     emptySnapshotMessage: 'HR Employee snapshot is empty',
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: options.preserveMappings,
-    mapRecords(rows) {
-    const employees = rows.map((row) => EmployeeSchema.parse({
+    mapRecords: mapHrEmployeeRows,
+    ...(hrPollingDriver === undefined
+      ? {}
+      : {
+          loadPage: async (checkpoint?: PollingCheckpoint) => {
+            const page = await hrPollingDriver.pollPage(checkpoint);
+            return {
+              records: mapHrEmployeeRows(page.records),
+              ...(page.nextCheckpoint === undefined
+                ? {}
+                : { nextCheckpoint: page.nextCheckpoint }),
+              ...(page.diagnostics === undefined
+                ? {}
+                : { diagnostics: page.diagnostics }),
+            };
+          },
+        }),
+  });
+  return {
+    syncRunId,
+    pollingRunId: snapshot.pollingRunId,
+    recordCount: snapshot.recordCount,
+    status: 'SUCCESS',
+  };
+}
+
+function mapHrEmployeeRows(
+  rows: readonly Record<string, unknown>[],
+) {
+  const employees = rows.map((row) => EmployeeSchema.parse({
       id: row.id,
       employeeId: row.employeeId ?? row.employee_id,
       legacyEmployeeId: row.employeeId ?? row.employee_id,
@@ -109,7 +147,7 @@ export async function pollHrEmployees(
       managerId: row.managerId ?? row.manager_id,
       version: row.version ?? row.source_version,
       updatedAt: row.updatedAt ?? row.updated_at,
-    }));
+  }));
     const sourceIds = new Set<number>();
     for (const employee of employees) {
       if (sourceIds.has(employee.id)) {
@@ -119,7 +157,7 @@ export async function pollHrEmployees(
       }
       sourceIds.add(employee.id);
     }
-      return employees.map((employee) => ({
+    return employees.map((employee) => ({
         id: randomUUID(),
         externalId: String(employee.id),
         identifier: employee.email ?? null,
@@ -152,12 +190,15 @@ export async function pollHrEmployees(
               } }),
         },
       }));
-    },
-  });
-  return {
-    syncRunId,
-    pollingRunId: snapshot.pollingRunId,
-    recordCount: snapshot.recordCount,
-    status: 'SUCCESS',
-  };
+}
+
+function requireLegacySource(
+  options: PollHrEmployeesOptions,
+): HrEmployeeSource {
+  if (options.hrEmployeeSource === undefined) {
+    throw new Error(
+      'HR polling requires hrEmployeeSource or hrPollingDriver',
+    );
+  }
+  return options.hrEmployeeSource;
 }

@@ -42,6 +42,7 @@ export const APP_SCHEMA_COLUMNS: Readonly<
   ],
   polling_runs: [
     'id', 'system_id', 'entity_id', 'started_at', 'completed_at',
+    'checkpoint', 'attempt_count', 'next_attempt_at', 'diagnostics',
     'record_count', 'error_message', 'status', 'sync_run_id',
   ],
   reconciliation_runs: [

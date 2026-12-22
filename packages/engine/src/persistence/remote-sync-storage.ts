@@ -1103,7 +1103,35 @@ export function createRemoteSyncStorageCapabilities(
           operation,
           affectedRows: (await write(
             'updatePollingRunsSetStatusById',
-            [effect.errorMessage, effect.pollingRunId],
+            [
+              JSON.stringify({
+                classification: 'terminal',
+                reason: effect.errorMessage,
+              }),
+              effect.errorMessage,
+              effect.pollingRunId,
+            ],
+          )).affectedRows,
+          expectedRows: 1,
+        }),
+      }),
+      retry: (effect) => runSyncStorageOperation({
+        operation: {
+          dialect,
+          capability: 'pollingReconciliation',
+          name: 'retry',
+        },
+        conflictOnKnownDuplicate: true,
+        execute: async (operation) => syncStorageMutationOutcome({
+          operation,
+          affectedRows: (await write(
+            'updatePollingRunsSetRetryById',
+            [
+              effect.nextAttemptAt,
+              JSON.stringify(effect.diagnostic),
+              effect.errorMessage,
+              effect.pollingRunId,
+            ],
           )).affectedRows,
           expectedRows: 1,
         }),

@@ -3,8 +3,10 @@ import type {
   AcquirePollingInput,
   PollingRecord,
   SyncPersistencePollingResult,
+  NormalizedPollingDiagnostic,
 } from '../contracts/sync-persistence.js';
 import {
+  PollingRetryError,
   SyncPersistenceCommandError,
 } from '../contracts/sync-persistence.js';
 import type {
@@ -74,6 +76,23 @@ export function assertEnginePersistedPollingEvidence(input: {
 type EnginePollingPersistenceMethod<Result> = Result | Promise<Result>;
 
 export interface EnginePollingPersistenceEffects {
+  getPollingProgress?(
+    pollingRunId: string,
+  ): EnginePollingPersistenceMethod<{
+    checkpoint: unknown;
+    records: readonly PollingRecord[];
+    nextPageIndex: number;
+    terminal: boolean;
+    diagnostic?: NormalizedPollingDiagnostic;
+    nextAttemptAt?: string;
+  }>;
+  stagePollingPage?(
+    pollingRunId: string,
+    pageIndex: number,
+    checkpointBefore: unknown,
+    checkpointAfter: unknown,
+    records: readonly PollingRecord[],
+  ): EnginePollingPersistenceMethod<void>;
   getCompletedPollingRun(
     systemId: string,
     entityId: string,
@@ -109,6 +128,12 @@ export interface EnginePollingPersistenceEffects {
   failPollingRun(
     pollingRunId: string,
     message: string,
+  ): EnginePollingPersistenceMethod<void>;
+  retryPollingRun(
+    pollingRunId: string,
+    diagnostic: NormalizedPollingDiagnostic,
+    message: string,
+    nextAttemptAt: string | null,
   ): EnginePollingPersistenceMethod<void>;
   pollingResult(
     kind: SyncPersistencePollingResult['kind'],
@@ -166,7 +191,35 @@ export async function acquireEnginePolling(
       input.entity.id,
     );
     pollingRunIdToFail = input.pollingRunId;
-    const records = await input.loadRecords();
+    const progress = await effects.getPollingProgress?.(
+      input.pollingRunId,
+    );
+    if (
+      progress?.nextAttemptAt !== undefined
+      && progress.diagnostic?.classification === 'retryable'
+      && Date.parse(progress.nextAttemptAt) > Date.now()
+    ) {
+      throw new PollingRetryError(
+        progress.diagnostic,
+        progress.diagnostic.reason ?? 'Polling retry is not yet due',
+        true,
+      );
+    }
+    const records = input.loadPage === undefined
+      ? await input.loadRecords()
+      : await loadPollingPages(
+          input.loadPage,
+          progress,
+          async (pageIndex, checkpointBefore, checkpointAfter, pageRecords) => {
+            await effects.stagePollingPage?.(
+              input.pollingRunId,
+              pageIndex,
+              checkpointBefore,
+              checkpointAfter,
+              pageRecords,
+            );
+          },
+        );
     assertEnginePollingRecords(input, records);
     const publication = await effects.completePollingRun(
       input.pollingRunId,
@@ -220,7 +273,18 @@ export async function acquireEnginePolling(
     const failure = `${input.failureName}: ${message}`;
     if (pollingRunIdToFail !== undefined) {
       try {
-        await effects.failPollingRun(pollingRunIdToFail, failure);
+        if (error instanceof PollingRetryError) {
+          if (!error.alreadyRecorded) {
+            await effects.retryPollingRun(
+              pollingRunIdToFail,
+              error.diagnostic,
+              failure,
+              pollingNextAttemptAt(error.diagnostic),
+            );
+          }
+        } else {
+          await effects.failPollingRun(pollingRunIdToFail, failure);
+        }
       } catch (loggingError) {
         const loggingMessage = loggingError instanceof Error
           ? loggingError.message
@@ -254,4 +318,83 @@ function assertEnginePollingRecords(
     externalIds.add(record.externalId);
     recordIds.add(record.id);
   }
+}
+
+async function loadPollingPages(
+  loadPage: (
+    checkpoint?: unknown,
+  ) => Promise<import('../contracts/sync-persistence.js').PollingPage>,
+  progress:
+    | {
+        checkpoint: unknown;
+        records: readonly PollingRecord[];
+        nextPageIndex: number;
+        terminal: boolean;
+        diagnostic?: NormalizedPollingDiagnostic;
+        nextAttemptAt?: string;
+      }
+    | undefined,
+  stage: (
+    pageIndex: number,
+    checkpointBefore: unknown,
+    checkpointAfter: unknown,
+    records: readonly PollingRecord[],
+  ) => Promise<void>,
+): Promise<readonly PollingRecord[]> {
+  const records: PollingRecord[] = [...(progress?.records ?? [])];
+  if (progress?.terminal === true) {
+    return records;
+  }
+  let checkpoint: unknown = progress?.checkpoint;
+  const seenCheckpoints = new Set<string>();
+  let pageIndex = progress?.nextPageIndex ?? 0;
+
+  while (true) {
+    const page = await loadPage(checkpoint);
+    if (page.diagnostics?.classification === 'terminal') {
+      throw new Error(
+        page.diagnostics.reason ?? 'Polling page failed',
+      );
+    }
+    if (page.diagnostics?.classification === 'retryable') {
+      throw new PollingRetryError(page.diagnostics);
+    }
+    records.push(...page.records);
+    await stage(
+      pageIndex,
+      checkpoint,
+      page.nextCheckpoint,
+      page.records,
+    );
+    pageIndex += 1;
+    if (page.nextCheckpoint === undefined) {
+      return records;
+    }
+    const key = JSON.stringify(page.nextCheckpoint);
+    if (seenCheckpoints.has(key)) {
+      throw new Error('Polling Driver repeated its checkpoint');
+    }
+    seenCheckpoints.add(key);
+    checkpoint = page.nextCheckpoint;
+  }
+}
+
+function pollingNextAttemptAt(
+  diagnostic: NormalizedPollingDiagnostic,
+): string | null {
+  if (diagnostic.nextAttemptAt !== undefined) {
+    const timestamp = Date.parse(diagnostic.nextAttemptAt);
+    if (Number.isNaN(timestamp)) {
+      throw new Error('Polling retry nextAttemptAt is invalid');
+    }
+    return new Date(timestamp).toISOString();
+  }
+  if (
+    diagnostic.retryHintMs !== undefined
+    && Number.isFinite(diagnostic.retryHintMs)
+    && diagnostic.retryHintMs >= 0
+  ) {
+    return new Date(Date.now() + diagnostic.retryHintMs).toISOString();
+  }
+  return null;
 }

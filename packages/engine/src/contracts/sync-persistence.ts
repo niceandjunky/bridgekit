@@ -29,6 +29,35 @@ export interface PollingRecord {
   observationMetadata: Readonly<Record<string, unknown>>;
 }
 
+export type PollingCheckpoint = unknown;
+
+export interface NormalizedPollingDiagnostic {
+  readonly classification: 'retryable' | 'terminal';
+  readonly httpStatus?: number;
+  readonly reason?: string;
+  readonly retryHintMs?: number;
+  readonly delaySource?: 'server' | 'vendor' | 'fallback';
+  readonly nextAttemptAt?: string;
+}
+
+export class PollingRetryError extends Error {
+  public override readonly name = 'PollingRetryError';
+
+  public constructor(
+    public readonly diagnostic: NormalizedPollingDiagnostic,
+    message = diagnostic.reason ?? 'Polling requires retry',
+    public readonly alreadyRecorded = false,
+  ) {
+    super(message);
+  }
+}
+
+export interface PollingPage {
+  readonly records: readonly PollingRecord[];
+  readonly nextCheckpoint?: PollingCheckpoint;
+  readonly diagnostics?: NormalizedPollingDiagnostic;
+}
+
 function isAsyncSyncPersistenceContributionPlanIterator(
   value: unknown,
 ): value is AsyncGenerator<
@@ -491,6 +520,9 @@ export interface AcquirePollingInput {
   syncRunId: string;
   failureName: string;
   loadRecords(): Promise<readonly PollingRecord[]>;
+  loadPage?(
+    checkpoint?: PollingCheckpoint,
+  ): Promise<PollingPage>;
   emptySnapshotMessage: string;
   allowEmptySnapshot?: boolean;
   preserveMappings?: boolean;

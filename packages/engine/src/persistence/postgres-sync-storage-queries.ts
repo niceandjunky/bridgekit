@@ -58,6 +58,16 @@ const postgresSyncStorageQueries = {
       ) VALUES (?, ?, ?, 0, 'RUNNING')
       ON CONFLICT(id) DO NOTHING
     `,
+  updatePollingRunsSetRetryById: `
+    UPDATE polling_runs
+    SET attempt_count = attempt_count + 1,
+        next_attempt_at = ?,
+        diagnostics = ?,
+        error_message = ?,
+        completed_at = NULL,
+        status = 'RUNNING'
+    WHERE id = ?
+  `,
     insertReconciliationRuns: `
       INSERT INTO reconciliation_runs (
         id, source_system_id, target_system_id, entity_id
@@ -534,12 +544,16 @@ const postgresSyncStorageQueries = {
   updatePollingRunsSetRecordCountById: `
       UPDATE polling_runs
       SET record_count = ?, status = 'SUCCESS', sync_run_id = ?,
-          completed_at = CURRENT_TIMESTAMP
+          completed_at = CURRENT_TIMESTAMP,
+          next_attempt_at = NULL, diagnostics = NULL, error_message = NULL
       WHERE id = ?
     `,
   updatePollingRunsSetStatusById: `
           UPDATE polling_runs
-          SET status = 'FAILED', error_message = ?,
+          SET attempt_count = attempt_count + 1,
+              diagnostics = ?,
+              next_attempt_at = NULL,
+              status = 'FAILED', error_message = ?,
               completed_at = CURRENT_TIMESTAMP
           WHERE id = ?
         `,

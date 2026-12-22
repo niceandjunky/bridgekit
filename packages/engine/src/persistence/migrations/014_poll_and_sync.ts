@@ -26,6 +26,10 @@ export function migratePollAndSync(db: Database.Database): void {
         entity_id TEXT,
         started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         completed_at TIMESTAMP,
+        checkpoint JSON,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TIMESTAMP,
+        diagnostics JSON,
         record_count INTEGER NOT NULL DEFAULT 0,
         error_message TEXT,
         status TEXT NOT NULL DEFAULT 'RUNNING',
@@ -33,7 +37,36 @@ export function migratePollAndSync(db: Database.Database): void {
         FOREIGN KEY (system_id) REFERENCES systems(id),
         FOREIGN KEY (entity_id) REFERENCES entities(id)
       );
+
+      CREATE TABLE IF NOT EXISTS polling_pages (
+        polling_run_id TEXT NOT NULL,
+        page_index INTEGER NOT NULL,
+        checkpoint_before JSON,
+        checkpoint_after JSON,
+        records JSON NOT NULL,
+        committed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (polling_run_id, page_index),
+        FOREIGN KEY (polling_run_id) REFERENCES polling_runs(id)
+      );
     `);
+
+    const pollingColumns = new Set(
+      db.prepare('PRAGMA table_info(polling_runs)')
+        .all() as Array<{ name: string }>,
+    );
+    const existingPollingColumns = new Set(
+      Array.from(pollingColumns, (column) => column.name),
+    );
+    for (const [name, definition] of [
+      ['checkpoint', 'JSON'],
+      ['attempt_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['next_attempt_at', 'TIMESTAMP'],
+      ['diagnostics', 'JSON'],
+    ] as const) {
+      if (!existingPollingColumns.has(name)) {
+        db.exec(`ALTER TABLE polling_runs ADD COLUMN ${name} ${definition}`);
+      }
+    }
 
     const legacySyncLogs = db.prepare(`
       SELECT 1

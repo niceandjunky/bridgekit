@@ -47,6 +47,12 @@ export async function pollHrEmployees(options: PollHrEmployeesOptions) {
   if ('hrEmployeeSource' in options) {
     return pollHrEmployeesFromSource(options);
   }
+  if ('hrPollingDriver' in options) {
+    return pollHrEmployeesFromSource(options);
+  }
+  if (!('hrDatabase' in options)) {
+    throw new Error('HR polling requires a source or database');
+  }
   const { hrDatabase, ...dependencies } = options;
   return pollHrEmployeesFromSource({
     ...dependencies,

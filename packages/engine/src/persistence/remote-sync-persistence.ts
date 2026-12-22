@@ -980,6 +980,19 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
       failPollingRun: async (pollingRunId, message) => {
         await storage.fail({ pollingRunId, errorMessage: message });
       },
+      retryPollingRun: async (
+        pollingRunId,
+        diagnostic,
+        message,
+        nextAttemptAt,
+      ) => {
+        await storage.retry({
+          pollingRunId,
+          diagnostic,
+          errorMessage: message,
+          nextAttemptAt,
+        });
+      },
       pollingResult: (kind, pollingRunId) =>
         this.pollingResult(kind, pollingRunId),
     });

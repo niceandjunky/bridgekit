@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-import { randomUUID } from 'crypto';
+import { createHash } from 'node:crypto';
 import type {
   PollingRecord,
+  PollingCheckpoint,
+  PollingPage,
   SyncPersistenceModule,
 } from '@niceandjunky/bridgekit-engine';
 
@@ -29,6 +31,9 @@ export interface PollEmployeeSnapshotOptions {
   allowEmptySnapshot?: boolean;
   preserveMappings?: boolean;
   mapRecords(rows: readonly Record<string, unknown>[]): PollingRecord[];
+  loadPage?(
+    checkpoint?: PollingCheckpoint,
+  ): Promise<PollingPage>;
 }
 
 export interface EmployeeSnapshotResult {
@@ -39,7 +44,9 @@ export interface EmployeeSnapshotResult {
 export async function pollEmployeeSnapshot(
   options: PollEmployeeSnapshotOptions,
 ): Promise<EmployeeSnapshotResult> {
-  const pollingRunId = randomUUID();
+  const pollingRunId = createHash('sha256')
+    .update(`${options.systemId}\u0000${options.entityId}\u0000${options.syncRunId}`)
+    .digest('hex');
   const published = await options.appDatabase.sync.acquirePolling({
     pollingRunId,
     system: {
@@ -68,6 +75,9 @@ export async function pollEmployeeSnapshot(
     const rows = await options.source.listEmployees();
       return options.mapRecords(rows);
     },
+    ...(options.loadPage === undefined
+      ? {}
+      : { loadPage: options.loadPage }),
   });
   return {
     pollingRunId: published.occurrenceId,

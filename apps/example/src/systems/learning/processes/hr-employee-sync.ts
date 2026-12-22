@@ -68,8 +68,8 @@ import {
   sourceVersionFromObservation,
 } from '@niceandjunky/bridgekit-engine';
 import {
-  DatabaseHrEmployeeSnapshotSource,
-} from '../../../drivers/sqlite/hr-employee-snapshot-source.js';
+  SqliteHrEmployeePollingDriver,
+} from '../../../drivers/sqlite/hr-employee-polling-driver.js';
 import type {
   SystemConnectionRuntimeContext,
 } from '@niceandjunky/bridgekit-engine';
@@ -80,6 +80,12 @@ import {
 import {
   hrManagerSystemRecordIdSchema,
 } from '../../hr/entities/employee.js';
+import type {
+  PollingDriver,
+} from '../../hr/sync/polling-driver.js';
+import {
+  createPollingDriverRegistry,
+} from '../../hr/sync/polling-driver.js';
 const materializationSchema = z.object({
   id: z.number().int().positive(),
   employeeId: z.string().trim().min(1).optional(),
@@ -137,7 +143,8 @@ export interface HrEmployeeSyncAction {
 
 export interface RunHrEmployeeSyncOptions {
   appDatabase: EmployeeSyncPersistence;
-  hrEmployeeSource: HrEmployeeSource;
+  hrEmployeeSource?: HrEmployeeSource;
+  hrPollingDriver?: PollingDriver;
   connectionType?: DatabaseConnectionType;
   processName?: string;
   syncRunId?: string;
@@ -169,6 +176,22 @@ export interface HrEmployeeSyncResult {
   status: 'COMPLETE' | 'PARTIAL';
 }
 
+function resolveSqliteHrPollingDriver(
+  session: import('@niceandjunky/bridgekit-engine')
+    .DatabaseAdapterSession,
+): PollingDriver {
+  return createPollingDriverRegistry([{
+    system: 'hr',
+    connectionType: 'sqlite',
+    driverId: 'sqlite',
+    create: () => new SqliteHrEmployeePollingDriver(session),
+  }]).resolve({
+    system: 'hr',
+    connectionType: 'sqlite',
+    driverId: 'sqlite',
+  });
+}
+
 export async function processSyncClaim(
   database: EmployeeSyncPersistence,
   connections: SystemConnections,
@@ -193,7 +216,7 @@ export async function processSyncClaim(
       const result = await runHrEmployeeSync({
         appDatabase: database,
         connectionType: connection.type,
-        hrEmployeeSource: new DatabaseHrEmployeeSnapshotSource(
+        hrPollingDriver: resolveSqliteHrPollingDriver(
           requireSystemDatabaseSession(sessions, 'hr', connection),
         ),
         syncRunId: claim.id,
@@ -228,7 +251,9 @@ export async function runHrEmployeeSync(
   const transactionId = options.triggerId ?? randomUUID();
   const polling = await pollHrEmployees({
     appDatabase: database,
-    hrEmployeeSource: options.hrEmployeeSource,
+    ...(options.hrPollingDriver === undefined
+      ? { hrEmployeeSource: options.hrEmployeeSource! }
+      : { hrPollingDriver: options.hrPollingDriver }),
     connectionType: options.connectionType,
     syncRunId,
     allowEmptySnapshot: options.allowEmptySnapshot,

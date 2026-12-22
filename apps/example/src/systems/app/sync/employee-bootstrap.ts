@@ -50,6 +50,9 @@ import {
   createHrEmployeeSyncActions,
   parseHrEmployeeSyncSource,
 } from '../../learning/processes/hr-employee-sync.js';
+import type {
+  PollingDriver,
+} from '../../hr/sync/polling-driver.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
 const ACTIVATION_SOURCE_SYSTEM = 'hr';
@@ -101,17 +104,20 @@ export type RunEmployeeBootstrapOptions =
   RunEmployeeBootstrapBaseOptions & (
     | {
         refreshSnapshot?: undefined;
-        hrEmployeeSource: HrEmployeeSource;
+        hrEmployeeSource?: HrEmployeeSource;
+        hrPollingDriver?: PollingDriver;
         learningEmployeeSource: EmployeeSnapshotSource;
       }
     | {
         refreshSnapshot: 'source';
-        hrEmployeeSource: HrEmployeeSource;
+        hrEmployeeSource?: HrEmployeeSource;
+        hrPollingDriver?: PollingDriver;
         learningEmployeeSource?: EmployeeSnapshotSource;
       }
     | {
         refreshSnapshot: 'target';
         hrEmployeeSource?: HrEmployeeSource;
+        hrPollingDriver?: PollingDriver;
         learningEmployeeSource: EmployeeSnapshotSource;
       }
   );
@@ -356,17 +362,23 @@ export async function runEmployeeBootstrap(
 
   try {
     const hrEmployeeSource = options.hrEmployeeSource;
+    const hrPollingDriver = options.hrPollingDriver;
     const learningEmployeeSource = options.learningEmployeeSource;
     let sourcePollingRunId: string;
     if (options.refreshSnapshot === 'target') {
       sourcePollingRunId = retainedSnapshots!.sourcePollingRunId;
     } else {
-      if (hrEmployeeSource === undefined) {
+      if (
+        hrEmployeeSource === undefined
+        && hrPollingDriver === undefined
+      ) {
         throwMissingRefreshSource('HR');
       }
       sourcePollingRunId = (await pollHrEmployees({
         appDatabase: database,
-        hrEmployeeSource,
+        ...(hrPollingDriver === undefined
+          ? { hrEmployeeSource: hrEmployeeSource! }
+          : { hrPollingDriver }),
         connectionType: options.sourceConnectionType,
         syncRunId,
         allowEmptySnapshot: options.allowEmptySnapshot,
