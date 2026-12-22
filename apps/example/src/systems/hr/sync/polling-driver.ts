@@ -7,7 +7,7 @@ export type PollingCheckpoint = unknown;
 export interface PollingDriverPage {
   readonly records: readonly Record<string, unknown>[];
   readonly nextCheckpoint?: PollingCheckpoint;
-  readonly diagnostics?: Readonly<Record<string, unknown>>;
+  readonly diagnostics?: NormalizedPollingDiagnostic;
 }
 
 export interface NormalizedPollingDiagnostic {

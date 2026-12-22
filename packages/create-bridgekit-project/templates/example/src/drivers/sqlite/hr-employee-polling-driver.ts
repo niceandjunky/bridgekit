@@ -5,7 +5,14 @@ import type {
 interface HrPollingDriverPage {
   readonly records: readonly Record<string, unknown>[];
   readonly nextCheckpoint?: unknown;
-  readonly diagnostics?: Readonly<Record<string, unknown>>;
+  readonly diagnostics?: {
+    readonly classification: 'retryable' | 'terminal';
+    readonly httpStatus?: number;
+    readonly reason?: string;
+    readonly retryHintMs?: number;
+    readonly delaySource?: 'server' | 'vendor' | 'fallback';
+    readonly nextAttemptAt?: string;
+  };
 }
 
 interface HrPollingDriver {

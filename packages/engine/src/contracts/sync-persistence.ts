@@ -31,10 +31,19 @@ export interface PollingRecord {
 
 export type PollingCheckpoint = unknown;
 
+export interface NormalizedPollingDiagnostic {
+  readonly classification: 'retryable' | 'terminal';
+  readonly httpStatus?: number;
+  readonly reason?: string;
+  readonly retryHintMs?: number;
+  readonly delaySource?: 'server' | 'vendor' | 'fallback';
+  readonly nextAttemptAt?: string;
+}
+
 export interface PollingPage {
   readonly records: readonly PollingRecord[];
   readonly nextCheckpoint?: PollingCheckpoint;
-  readonly diagnostics?: Readonly<Record<string, unknown>>;
+  readonly diagnostics?: NormalizedPollingDiagnostic;
 }
 
 function isAsyncSyncPersistenceContributionPlanIterator(

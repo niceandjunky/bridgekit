@@ -1734,21 +1734,30 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           WHERE id = ?
         `).get(pollingRunId) as { checkpoint: string | null } | undefined;
         const pages = this.#database.prepare(`
-          SELECT records
+          SELECT page_index, checkpoint_after, records
           FROM polling_pages
           WHERE polling_run_id = ?
           ORDER BY page_index ASC
-        `).all(pollingRunId) as Array<{ records: string }>;
+        `).all(pollingRunId) as Array<{
+          page_index: number;
+          checkpoint_after: string | null;
+          records: string;
+        }>;
         const records: PollingRecord[] = [];
         for (const page of pages) {
           const parsed = JSON.parse(page.records) as PollingRecord[];
           records.push(...parsed);
         }
+        const latest = pages.at(-1);
         return {
           checkpoint: run?.checkpoint === null || run?.checkpoint === undefined
             ? undefined
             : JSON.parse(run.checkpoint),
           records,
+          nextPageIndex: latest === undefined
+            ? 0
+            : latest.page_index + 1,
+          terminal: latest?.checkpoint_after === null,
         };
       },
       stagePollingPage: (
@@ -1780,7 +1789,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
           );
           this.#database.prepare(`
             UPDATE polling_runs
-            SET checkpoint = ?, attempt_count = attempt_count + 1
+            SET checkpoint = ?
             WHERE id = ?
           `).run(
             checkpointAfter === undefined

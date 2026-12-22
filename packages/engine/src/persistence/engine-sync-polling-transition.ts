@@ -79,6 +79,8 @@ export interface EnginePollingPersistenceEffects {
   ): EnginePollingPersistenceMethod<{
     checkpoint: unknown;
     records: readonly PollingRecord[];
+    nextPageIndex: number;
+    terminal: boolean;
   }>;
   stagePollingPage?(
     pollingRunId: string,
@@ -291,7 +293,12 @@ async function loadPollingPages(
     checkpoint?: unknown,
   ) => Promise<import('../contracts/sync-persistence.js').PollingPage>,
   progress:
-    | { checkpoint: unknown; records: readonly PollingRecord[] }
+    | {
+        checkpoint: unknown;
+        records: readonly PollingRecord[];
+        nextPageIndex: number;
+        terminal: boolean;
+      }
     | undefined,
   stage: (
     pageIndex: number,
@@ -301,9 +308,12 @@ async function loadPollingPages(
   ) => Promise<void>,
 ): Promise<readonly PollingRecord[]> {
   const records: PollingRecord[] = [...(progress?.records ?? [])];
+  if (progress?.terminal === true) {
+    return records;
+  }
   let checkpoint: unknown = progress?.checkpoint;
   const seenCheckpoints = new Set<string>();
-  let pageIndex = records.length === 0 ? 0 : 1;
+  let pageIndex = progress?.nextPageIndex ?? 0;
 
   while (true) {
     const page = await loadPage(checkpoint);
