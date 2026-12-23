@@ -106,6 +106,8 @@ const reviewedInitializerPackPaths = [
   'templates/example/src/cli/bootstrap-start-guidance.ts',
   'templates/example/src/cli/bootstrap.ts',
   'templates/example/src/cli/sync-schedule-command.ts',
+  'templates/example/src/drivers/core/hr-employee-polling-driver.test.ts',
+  'templates/example/src/drivers/core/hr-employee-polling-driver.ts',
   'templates/example/src/drivers/cornerstone/action-delivery-drivers.ts',
   'templates/example/src/drivers/cornerstone/learning-client.test.ts',
   'templates/example/src/drivers/cornerstone/learning-client.ts',
