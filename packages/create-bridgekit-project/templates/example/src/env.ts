@@ -190,10 +190,19 @@ export function validateSystemConfigs(
 
     const prefix = name.toUpperCase();
     const typeVar = `${prefix}_CONNECTION_TYPE`;
-    const configuredType = environment[typeVar];
+    const configuredType = environment[typeVar]?.trim().toLowerCase();
 
     if (!configuredType) {
       continue;
+    }
+    if (
+      name === 'hr'
+      && configuredType !== 'sqlite'
+      && configuredType !== 'api'
+    ) {
+      throw new Error(
+        `${typeVar} must be one of sqlite or api`,
+      );
     }
     if (
       configuredType !== 'sqlite'
@@ -248,7 +257,32 @@ export function validateSystemConfigs(
       apiUrl: z.string()
         .trim()
         .min(1, `${urlVar} is required for api system ${name}`)
-        .pipe(z.url(`${urlVar} must be a valid URL`)),
+        .transform((value, context) => {
+          const normalized = value.replace(/\/+$/, '');
+          try {
+            const parsed = new URL(normalized);
+            if (
+              !/^https?:\/\/[^/]+/iu.test(normalized)
+              ||
+              !['http:', 'https:'].includes(parsed.protocol)
+              || parsed.hostname.length === 0
+              || parsed.username.length > 0
+              || parsed.password.length > 0
+            ) {
+              throw new Error('invalid API URL');
+            }
+            return `${parsed.origin}` +
+              `${parsed.pathname.replace(/\/+$/, '')}` +
+              `${parsed.search}${parsed.hash}`;
+          } catch {
+            context.issues.push({
+              code: z.ZodIssueCode.custom,
+              message: `${urlVar} must be a valid HTTP(S) URL with a hostname`,
+              input: value,
+            });
+            return z.NEVER;
+          }
+        }),
       apiToken: z.string()
         .trim()
         .min(1, `${tokenVar} is required for api system ${name}`),
@@ -262,7 +296,7 @@ export function validateSystemConfigs(
         ? `${urlVar} is required for api system ${name}`
         : apiResult.error.issues[0]?.path[0] === 'apiToken'
           ? `${tokenVar} is required for api system ${name}`
-          : `${urlVar} must be a valid URL`;
+          : `${urlVar} must be a valid HTTP(S) URL with a hostname`;
       throw new Error(message);
     }
     systems[name] = {
@@ -282,7 +316,7 @@ function validateDatabaseConnection(
 ): DatabaseSystemConfig {
   const typeVariable = `${prefix}_CONNECTION_TYPE`;
   const connectionVariable = `${prefix}_CONNECTION_STRING`;
-  const configuredType = environment[typeVariable]?.trim();
+  const configuredType = environment[typeVariable]?.trim().toLowerCase();
   if (!configuredType) {
     throw new Error(`${typeVariable} is required`);
   }

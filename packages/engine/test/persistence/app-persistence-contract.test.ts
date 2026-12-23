@@ -571,6 +571,138 @@ describe.each(['postgres', 'mysql', 'mariadb'] as const)(
         ).resolves.toBe('canonical-entity-id');
         await persistence.close();
       });
+
+    it('resumes remote Polling from staged checkpoint evidence', async () => {
+      const observedCheckpoints: unknown[] = [];
+      const execute = vi.fn<AsyncAppPersistenceSession['execute']>(
+        async (sql) => {
+          const statement = String(sql);
+          if (
+            statement.includes('SELECT checkpoint, diagnostics, next_attempt_at')
+          ) {
+            return {
+              rows: [{
+                checkpoint: JSON.stringify({ afterId: 1 }),
+                diagnostics: null,
+                next_attempt_at: null,
+                attempt_count: 1,
+              }],
+              affectedRows: 0,
+            };
+          }
+          if (
+            statement.includes(
+              'SELECT page_index, checkpoint_after, records',
+            )
+          ) {
+            return {
+              rows: [{
+                page_index: 0,
+                checkpoint_after: JSON.stringify({ afterId: 1 }),
+                records: JSON.stringify([{
+                  id: 'record-1',
+                  externalId: '1',
+                  identifier: null,
+                  mappingExternalIdAliases: ['1'],
+                  identityProjection: {},
+                  transferProjection: {},
+                  sourceRepresentation: {},
+                  observationMetadata: {},
+                }]),
+              }],
+              affectedRows: 0,
+            };
+          }
+          if (
+            statement.includes('SELECT 1 AS present FROM polling_runs')
+          ) {
+            return {
+              rows: [{ present: 1 }],
+              affectedRows: 0,
+            };
+          }
+          return {
+            rows: driver === 'postgres'
+              ? postgresRows(sql)
+              : mysqlRows(sql),
+            affectedRows: 1,
+          };
+        },
+      );
+      const session: AsyncAppPersistenceSession = {
+        dialect: driver,
+        execute,
+        transaction: async (operation) => operation(session),
+        health: async () => ({ dialect: driver, healthy: true }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      const persistence = await openAsyncAppPersistence({
+        driver,
+        connection: `${driver}://bridgekit:secret@db/bridgekit`,
+        session,
+      });
+
+      await expect(persistence.sync.acquirePolling({
+        pollingRunId: 'polling-remote-resume',
+        system: {
+          id: 'system-source',
+          name: 'Source',
+          connectionType: 'api',
+        },
+        entity: {
+          id: 'entity-profile',
+          name: 'Profile',
+          schema: {},
+        },
+        syncRunId: 'sync-remote-resume',
+        failureName: 'Remote polling failed',
+        emptySnapshotMessage: 'Remote polling snapshot is empty',
+        loadRecords: async () => [],
+        loadPage: async (checkpoint) => {
+          observedCheckpoints.push(checkpoint);
+          if (
+            typeof checkpoint === 'object' &&
+            checkpoint !== null &&
+            'afterId' in checkpoint &&
+            checkpoint.afterId === 1
+          ) {
+            return {
+              records: [{
+                id: 'record-2',
+                externalId: '2',
+                identifier: null,
+                mappingExternalIdAliases: ['2'],
+                identityProjection: {},
+                transferProjection: {},
+                sourceRepresentation: {},
+                observationMetadata: {},
+              }],
+              nextCheckpoint: { afterId: 2 },
+            };
+          }
+          return {
+            records: [],
+            diagnostics: {
+              classification: 'retryable',
+              reason: 'retry from staged checkpoint',
+            },
+          };
+        },
+      })).rejects.toThrow('retry from staged checkpoint');
+
+      expect(observedCheckpoints).toEqual([
+        { afterId: 1 },
+        { afterId: 2 },
+      ]);
+      expect(execute.mock.calls.some(([sql]) =>
+        String(sql).includes('INSERT INTO polling_pages')
+      )).toBe(true);
+      expect(execute.mock.calls.some(([sql]) =>
+        String(sql).includes('UPDATE polling_runs') &&
+        String(sql).includes('attempt_count = attempt_count + 1')
+      )).toBe(true);
+      await persistence.close();
+    });
   },
 );
 

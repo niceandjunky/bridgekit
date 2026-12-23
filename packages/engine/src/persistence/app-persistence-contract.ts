@@ -84,6 +84,7 @@ export interface PendingAction {
   delivery_http_status: number | null;
   delivery_external_id: string | null;
   delivery_response_payload: string | null;
+  delivery_next_attempt_at: string | null;
 }
 
 export interface ActionLifecycleStatus {
@@ -111,6 +112,10 @@ export interface DeliveryAttemptRecord {
     responsePayload: unknown;
     externalId?: string;
   };
+  clearDeliveryResponsePayload?: boolean;
+  retryHintMs?: number;
+  delaySource?: 'server' | 'vendor' | 'fallback';
+  nextAttemptAt?: string;
 }
 
 export interface TarPersistenceEffects {

@@ -9,14 +9,9 @@ import type {
 } from '@niceandjunky/bridgekit-engine';
 import { HttpLearningEmployeeSource } from '../drivers/cornerstone/learning-employee-source.js';
 import {
-  SqliteHrEmployeePollingDriver,
-} from '../drivers/sqlite/hr-employee-polling-driver.js';
-import {
-  createPollingDriverRegistry,
-} from './hr/sync/polling-driver.js';
-import type {
-  PollingDriver,
-} from './hr/sync/polling-driver.js';
+  admitHrEmployeePollingDriver,
+  resolveHrEmployeePollingDriver,
+} from './hr/sync/hr-employee-polling-source.js';
 import {
   DatabaseLearningEmployeeSnapshotSource,
 } from '../drivers/sqlite/learning-employee-snapshot-source.js';
@@ -38,6 +33,11 @@ export async function processSyncBootstrap(
   runtimeContext?: SystemConnectionRuntimeContext,
 ): Promise<void> {
   if (processName !== PROCESS_NAME) return;
+  const mockOutbound = process.env.MOCK_OUTBOUND === 'true';
+  const admittedDriver = admitHrEmployeePollingDriver({
+      connections,
+      mockOutbound,
+    });
   await withSystemDatabaseSessions(
     connections,
     runtimeContext?.databaseSessions,
@@ -48,19 +48,17 @@ export async function processSyncBootstrap(
       const hr = connections.hr;
       const learning = connections.learning;
       if (hr === undefined || learning === undefined) return;
-      if (hr.type === 'api') {
-        throw new Error(
-          'hr-employees-learning Bootstrap requires a database HR source',
-        );
-      }
-
       await runEmployeeBootstrap({
         appDatabase: database,
-        sourceConnectionType: hr.type,
+        sourceConnectionType:
+          hr.type === 'sqlite' ? 'sqlite' : 'api',
         targetConnectionType: learning.type,
-        hrPollingDriver: resolveSqliteHrPollingDriver(
-          requireSystemDatabaseSession(sessions, 'hr', hr),
-        ),
+        hrPollingDriver: admittedDriver
+          ?? resolveHrEmployeePollingDriver({
+            connections,
+            databaseSessions: sessions,
+            mockOutbound,
+          }),
         learningEmployeeSource:
           learning.type === 'api'
             ? new HttpLearningEmployeeSource({
@@ -95,7 +93,15 @@ export function createSyncBootstrapRefreshProcess(
   return {
     processName: PROCESS_NAME,
     refresh: async (input) => {
-      if (options.mockOutbound === true) {
+      const mockOutbound = options.mockOutbound
+        ?? process.env.MOCK_OUTBOUND === 'true';
+      const admittedDriver = input.snapshot === 'source'
+        ? admitHrEmployeePollingDriver({
+          connections,
+          mockOutbound,
+        })
+        : undefined;
+      if (mockOutbound) {
         throw new Error(
           'External bootstrap refresh is disabled in Mock Outbound Mode',
         );
@@ -107,10 +113,12 @@ export function createSyncBootstrapRefreshProcess(
           const snapshotSources = input.snapshot === 'source'
             ? {
                 refreshSnapshot: 'source' as const,
-                hrPollingDriver: createHrEmployeeSource(
-                  connections,
-                  sessions,
-                ),
+                hrPollingDriver: admittedDriver
+                  ?? resolveHrEmployeePollingDriver({
+                    connections,
+                    databaseSessions: sessions,
+                    mockOutbound,
+                  }),
               }
             : {
                 refreshSnapshot: 'target' as const,
@@ -126,8 +134,12 @@ export function createSyncBootstrapRefreshProcess(
           const report = await runEmployeeBootstrap({
             appDatabase: context,
             ...(connections.hr !== undefined
-              && connections.hr.type !== 'api'
-              ? { sourceConnectionType: connections.hr.type }
+              ? {
+                  sourceConnectionType:
+                    connections.hr.type === 'sqlite'
+                      ? 'sqlite' as const
+                      : 'api' as const,
+                }
               : {}),
             ...(connections.learning !== undefined
               ? { targetConnectionType: connections.learning.type }
@@ -147,41 +159,6 @@ export function createSyncBootstrapRefreshProcess(
       );
     },
   };
-}
-
-function createHrEmployeeSource(
-  connections: SystemConnections,
-  sessions: Readonly<Record<string, DatabaseAdapterSession>>,
-): PollingDriver {
-  const hr = connections.hr;
-  if (hr === undefined) {
-    throw new Error(
-      'HR_CONNECTION_TYPE must configure the HR snapshot for source refresh',
-    );
-  }
-  if (hr.type === 'api') {
-    throw new Error(
-      'hr-employees-learning source refresh requires a database HR source',
-    );
-  }
-  return resolveSqliteHrPollingDriver(
-    requireSystemDatabaseSession(sessions, 'hr', hr),
-  );
-}
-
-function resolveSqliteHrPollingDriver(
-  session: DatabaseAdapterSession,
-): PollingDriver {
-  return createPollingDriverRegistry([{
-    system: 'hr',
-    connectionType: 'sqlite',
-    driverId: 'sqlite',
-    create: () => new SqliteHrEmployeePollingDriver(session),
-  }]).resolve({
-    system: 'hr',
-    connectionType: 'sqlite',
-    driverId: 'sqlite',
-  });
 }
 
 function createLearningEmployeeSource(

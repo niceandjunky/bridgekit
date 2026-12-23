@@ -2,6 +2,7 @@
 import type {
   DatabaseAdapterSession,
 } from '@niceandjunky/bridgekit-engine';
+
 interface HrPollingDriverPage {
   readonly records: readonly Record<string, unknown>[];
   readonly nextCheckpoint?: unknown;
@@ -112,13 +113,20 @@ export {
 };
 
 export function createSqliteHrEmployeePollingDriverContribution(
-  database: HrEmployeeDatabase,
+  database?: HrEmployeeDatabase,
 ): HrPollingDriverContribution {
   return {
     system: 'hr',
     connectionType: 'sqlite',
     driverId: 'sqlite',
-    create: () => new SqliteHrEmployeePollingDriver(database),
+    create: () => {
+      if (database === undefined) {
+        throw new Error(
+          'SQLite HR polling requires an HR database session',
+        );
+      }
+      return new SqliteHrEmployeePollingDriver(database);
+    },
   };
 }
 

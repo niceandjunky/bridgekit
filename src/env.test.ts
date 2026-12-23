@@ -125,14 +125,14 @@ describe('per-system environment configuration', () => {
     const systems = validateSystemConfigs({
       APP_CONNECTION_TYPE: 'sqlite',
       APP_CONNECTION_STRING: ':memory:',
-      HR_CONNECTION_TYPE: 'postgresql',
-      HR_CONNECTION_STRING:
+      LEARNING_CONNECTION_TYPE: 'postgresql',
+      LEARNING_CONNECTION_STRING:
         'postgresql://bridgekit:encoded%40secret@hr.example.test:5432/hr',
-      HR_TLS_ENABLED: 'true',
-      HR_POOL_MAX_CONNECTIONS: '4',
+      LEARNING_TLS_ENABLED: 'true',
+      LEARNING_POOL_MAX_CONNECTIONS: '4',
     });
 
-    expect(systems.hr).toEqual({
+    expect(systems.learning).toEqual({
       type: 'postgres',
       connectionString:
         'postgresql://bridgekit:encoded%40secret@hr.example.test:5432/hr',
@@ -152,23 +152,25 @@ describe('per-system environment configuration', () => {
     const baseEnvironment = {
       APP_CONNECTION_TYPE: 'sqlite',
       APP_CONNECTION_STRING: ':memory:',
-      HR_CONNECTION_TYPE: 'mysql',
-      HR_CONNECTION_STRING:
+      LEARNING_CONNECTION_TYPE: 'mysql',
+      LEARNING_CONNECTION_STRING:
         'mysql://bridgekit:secret@hr.example.test:3306/hr',
     };
 
     expect(() => validateSystemConfigs({
       ...baseEnvironment,
-      HR_API_URL: 'https://hr.example.test/api',
-    })).toThrow('HR_API_URL must be empty for mysql system hr');
+      LEARNING_API_URL: 'https://hr.example.test/api',
+    })).toThrow(
+      'LEARNING_API_URL must be empty for mysql system learning',
+    );
     expect(() => validateSystemConfigs({
       ...baseEnvironment,
-      HR_TLS_ENABLED: 'sometimes',
-    })).toThrow('HR_TLS_ENABLED must be true or false');
+      LEARNING_TLS_ENABLED: 'sometimes',
+    })).toThrow('LEARNING_TLS_ENABLED must be true or false');
     expect(() => validateSystemConfigs({
       ...baseEnvironment,
-      HR_POOL_MAX_CONNECTIONS: '0',
-    })).toThrow('HR_POOL_MAX_CONNECTIONS must be a positive integer');
+      LEARNING_POOL_MAX_CONNECTIONS: '0',
+    })).toThrow('LEARNING_POOL_MAX_CONNECTIONS must be a positive integer');
   });
 
   it('requires SQLite systems to leave API configuration empty', () => {
@@ -246,7 +248,7 @@ describe('per-system environment configuration', () => {
       APP_CONNECTION_STRING: ':memory:',
       HR_CONNECTION_TYPE: 'oracle',
     })).toThrow(
-      'HR_CONNECTION_TYPE must be one of sqlite, mysql, mariadb, postgres, postgresql, or api',
+      'HR_CONNECTION_TYPE must be one of sqlite or api',
     );
     expect(() => validateSystemConfigs({
       APP_CONNECTION_TYPE: 'sqlite',

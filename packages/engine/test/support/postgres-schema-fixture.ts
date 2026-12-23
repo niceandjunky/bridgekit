@@ -13,6 +13,7 @@ const tableColumns: Readonly<Record<string, readonly string[]>> = {
     'delivery_attempts', 'delivery_started_at', 'delivery_phase',
     'delivery_completed_at', 'delivery_http_status',
     'delivery_external_id', 'delivery_response_payload', 'delivery_error',
+    'delivery_next_attempt_at',
     'dependency_action_indexes', 'desire_entity_id', 'desire_internal_id',
     'desire_source_system_id', 'desire_source_external_id',
     'desire_target_system_id', 'desire_generation',
@@ -24,7 +25,7 @@ const tableColumns: Readonly<Record<string, readonly string[]>> = {
   action_delivery_attempts: [
     'id', 'action_id', 'attempt_number', 'phase', 'status', 'ambiguous',
     'http_status', 'response_payload', 'message', 'idempotency_key',
-    'created_at',
+    'created_at', 'retry_hint_ms', 'delay_source', 'next_attempt_at',
   ],
   dedup_cache: ['source_system', 'source_id', 'seen_at'],
   systems: ['id', 'name', 'type', 'enabled', 'created_at'],
@@ -37,6 +38,10 @@ const tableColumns: Readonly<Record<string, readonly string[]>> = {
     'id', 'system_id', 'entity_id', 'started_at', 'completed_at',
     'checkpoint', 'attempt_count', 'next_attempt_at', 'diagnostics',
     'record_count', 'error_message', 'status', 'sync_run_id',
+  ],
+  polling_pages: [
+    'polling_run_id', 'page_index', 'checkpoint_before',
+    'checkpoint_after', 'records', 'committed_at',
   ],
   reconciliation_runs: [
     'id', 'source_system_id', 'target_system_id', 'entity_id', 'started_at',
@@ -110,6 +115,7 @@ const indexNames = [
   'idx_mappings_lookup',
   'idx_polling_runs_system',
   'idx_polling_runs_snapshot_identity',
+  'idx_polling_pages_run',
   'idx_reconciliation_runs_entity',
   'idx_sync_logs_run',
   'idx_sync_logs_polling_run',
@@ -130,6 +136,7 @@ const foreignKeys = [
   ['mappings', 'system_id', 'systems'],
   ['polling_runs', 'system_id', 'systems'],
   ['polling_runs', 'entity_id', 'entities'],
+  ['polling_pages', 'polling_run_id', 'polling_runs'],
   ['reconciliation_runs', 'source_system_id', 'systems'],
   ['reconciliation_runs', 'target_system_id', 'systems'],
   ['reconciliation_runs', 'entity_id', 'entities'],
@@ -181,7 +188,7 @@ export function postgresSessionRows(
     if (statement.includes('WHERE version = ?')) return [];
     return [
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
-      15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
     ].map((version) => ({ version }));
   }
   return [];
@@ -245,7 +252,7 @@ export function mysqlSessionRows(
     if (statement.includes('WHERE version = ?')) return [];
     return [
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
-      15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
     ].map((version) => ({ version }));
   }
   if (statement.includes('GET_LOCK')) {

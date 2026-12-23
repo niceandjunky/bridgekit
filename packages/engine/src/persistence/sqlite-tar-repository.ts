@@ -210,7 +210,7 @@ export class SqliteTarRepository {
             status, idempotency_key, operation, target_id, mapping_intent,
             delivery_attempts, delivery_phase, delivery_completed_at,
             delivery_http_status, delivery_external_id, delivery_response_payload,
-            dependency_action_indexes
+            dependency_action_indexes, delivery_next_attempt_at
           FROM actions
           WHERE (status = 'PENDING')
             OR (
@@ -271,7 +271,7 @@ export class SqliteTarRepository {
           status, idempotency_key, operation, target_id, mapping_intent,
           delivery_attempts, delivery_phase, delivery_completed_at,
           delivery_http_status, delivery_external_id, delivery_response_payload,
-          dependency_action_indexes
+          dependency_action_indexes, delivery_next_attempt_at
         FROM actions
         WHERE id = ?
       `).get(actionId) as PendingAction | undefined;
@@ -289,8 +289,9 @@ export class SqliteTarRepository {
       db.prepare(`
         INSERT INTO action_delivery_attempts (
           id, action_id, attempt_number, phase, status, ambiguous,
-          http_status, response_payload, message, idempotency_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          http_status, response_payload, message, idempotency_key,
+          retry_hint_ms, delay_source, next_attempt_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         randomUUID(),
         record.actionId,
@@ -302,6 +303,9 @@ export class SqliteTarRepository {
         responsePayload,
         message,
         record.idempotencyKey ?? null,
+        record.retryHintMs ?? null,
+        record.delaySource ?? null,
+        record.nextAttemptAt ?? null,
       );
   }
 
@@ -318,8 +322,12 @@ export class SqliteTarRepository {
         delivery_completed_at = COALESCE(?, delivery_completed_at),
         delivery_http_status = COALESCE(?, delivery_http_status),
         delivery_external_id = COALESCE(?, delivery_external_id),
-        delivery_response_payload = COALESCE(?, delivery_response_payload),
-        delivery_error = ?
+        delivery_response_payload = CASE
+          WHEN ? = 1 THEN NULL
+          ELSE COALESCE(?, delivery_response_payload)
+        END,
+        delivery_error = ?,
+        delivery_next_attempt_at = ?
       WHERE id = ?
     `).run(
       record.nextActionStatus,
@@ -327,10 +335,12 @@ export class SqliteTarRepository {
       completed?.at ?? null,
       completed?.httpStatus ?? null,
       completed?.externalId ?? null,
+      record.clearDeliveryResponsePayload ? 1 : 0,
       completed
         ? JSON.stringify(completed.responsePayload)
         : null,
       record.message ?? null,
+      record.nextAttemptAt ?? null,
       record.actionId,
     );
   }

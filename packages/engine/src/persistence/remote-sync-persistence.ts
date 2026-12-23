@@ -954,6 +954,30 @@ implements AsyncPersistenceModule<SyncPersistenceModule> {
         storage.ensureEntities({ system, entity }),
       beginPollingRun: (pollingRunId, systemId, entityId) =>
         storage.begin({ pollingRunId, systemId, entityId }),
+      getPollingProgress: async (pollingRunId) => {
+        if (storage.loadProgress === undefined) {
+          throw new Error('Remote Polling progress storage is unavailable');
+        }
+        return storage.loadProgress({ pollingRunId });
+      },
+      stagePollingPage: async (
+        pollingRunId,
+        pageIndex,
+        checkpointBefore,
+        checkpointAfter,
+        records,
+      ) => {
+        if (storage.stagePage === undefined) {
+          throw new Error('Remote Polling page storage is unavailable');
+        }
+        await storage.stagePage({
+          pollingRunId,
+          pageIndex,
+          checkpointBefore,
+          checkpointAfter,
+          records,
+        });
+      },
       completePollingRun: async (
         pollingRunId,
         systemId,

@@ -28,6 +28,7 @@ import type {
   RecordActionOutcomeInput,
 } from '../persistence/index.js';
 import { getEngineTar } from '../persistence/index.js';
+import { calculateRetrySchedule } from '../retry-policy.js';
 
 export type { DeliveryRequest } from '../contracts/action-delivery-driver.js';
 export type DeliveryFn = (request: DeliveryRequest) => Promise<DeliveryOutcome>;
@@ -117,6 +118,7 @@ export class ActionDelivery {
         limit: this.batchSize - completed,
         maxAttempts: this.maxAttempts,
         excludeActionIds: [...attemptedActionIds],
+        now: this.now().toISOString(),
       });
       completed += actions.settledCount;
       if (actions.length === 0) break;
@@ -220,10 +222,13 @@ export class ActionDelivery {
         outcome.status === 'retryable_failure',
         `DELIVERY: ${outcome.message}`,
         transport.httpStatus,
-        transport.responsePayload,
+        null,
         'DELIVERY',
         outcome.ambiguous ?? false,
         idempotencyKey,
+        undefined,
+        undefined,
+        outcome.retryHint,
       );
     }
 
@@ -249,8 +254,11 @@ export class ActionDelivery {
         action,
         'DELIVERY: target response did not provide an external identifier',
         transport.httpStatus,
-        transport.responsePayload,
-        completed,
+        null,
+        {
+          ...completed,
+          responsePayload: null,
+        },
       );
     }
 
@@ -264,11 +272,14 @@ export class ActionDelivery {
         retryable,
         `MAPPING_PERSISTENCE: ${errorMessage(error)}`,
         transport.httpStatus,
-        transport.responsePayload,
+        null,
         'MAPPING_PERSISTENCE',
         false,
         idempotencyKey,
-        completed,
+        {
+          ...completed,
+          responsePayload: null,
+        },
         retryable
           ? {
               phase: 'MAPPING_PERSISTENCE',
@@ -302,7 +313,7 @@ export class ActionDelivery {
         action,
         `CONTRACT: durable mapping intent is invalid: ${errorMessage(error)}`,
         action.deliveryHttpStatus,
-        action.deliveryResponsePayload,
+        null,
       );
     }
     if (!intent || !action.deliveryExternalId) {
@@ -310,7 +321,7 @@ export class ActionDelivery {
         action,
         'MAPPING_PERSISTENCE: durable mapping state is incomplete',
         action.deliveryHttpStatus,
-        action.deliveryResponsePayload,
+        null,
       );
     }
 
@@ -334,7 +345,7 @@ export class ActionDelivery {
         retryable,
         `MAPPING_PERSISTENCE: ${errorMessage(error)}`,
         action.deliveryHttpStatus,
-        action.deliveryResponsePayload,
+        null,
         'MAPPING_PERSISTENCE',
       );
     }
@@ -451,6 +462,7 @@ export class ActionDelivery {
       phase: 'MAPPING_PERSISTENCE';
       completedExternalId: string;
     },
+    retryHint?: Readonly<{ retryAfterMs: number }>,
   ): Promise<boolean> {
     return this.recordActionOutcome(action, {
       phase,
@@ -461,6 +473,7 @@ export class ActionDelivery {
       message,
       ...(idempotencyKey ? { idempotencyKey } : {}),
       ...(nextState ? { nextPhase: nextState.phase } : {}),
+      ...(retryHint === undefined ? {} : { retryHint }),
       ...(completed
         ? {
             deliveryCompleted: {
@@ -502,10 +515,29 @@ export class ActionDelivery {
     action: ClaimedAction,
     outcome: Omit<RecordActionOutcomeInput, 'action' | 'maxAttempts'>,
   ): Promise<boolean> {
+    const retry = outcome.outcome === 'RETRY_PENDING'
+      ? calculateRetrySchedule({
+          hint: {
+            ...(outcome.retryHint === undefined
+              ? {}
+              : { retryHintMs: outcome.retryHint.retryAfterMs }),
+          },
+          attempt: action.deliveryAttempt,
+          now: this.now(),
+        })
+      : undefined;
     const recorded = await this.tar.recordActionOutcome({
       ...outcome,
       action,
       maxAttempts: this.maxAttempts,
+      clearDeliveryResponsePayload: outcome.outcome !== 'SUCCESS',
+      ...(retry === undefined
+        ? {}
+        : {
+            retryHintMs: retry.delayMs,
+            delaySource: retry.delaySource,
+            nextAttemptAt: retry.nextAttemptAt,
+          }),
     });
     return recorded.status === 'SUCCESS';
   }

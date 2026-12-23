@@ -20,7 +20,9 @@ import {
   type DesireObservationResult,
 } from '../contracts/desire-generation.js';
 import type {
+  NormalizedPollingDiagnostic,
   PersistedSyncLog,
+  PollingRecord,
   ReconciliationState,
   SyncBootstrapOutcome,
   SyncBootstrapReviewDecision,
@@ -65,6 +67,19 @@ interface RemotePollingEvidenceRow extends Record<string, unknown> {
   readonly polling_run_id: string;
 }
 
+interface RemotePollingProgressRow extends Record<string, unknown> {
+  readonly checkpoint: unknown;
+  readonly diagnostics: unknown;
+  readonly next_attempt_at: string | Date | null;
+  readonly attempt_count: number | string;
+}
+
+interface RemotePollingPageRow extends Record<string, unknown> {
+  readonly page_index: number | string;
+  readonly checkpoint_after: unknown;
+  readonly records: unknown;
+}
+
 interface RemoteSyncLogRow extends Record<string, unknown> {
   readonly id: string;
   readonly system_id: string;
@@ -92,6 +107,29 @@ interface RemoteBootstrapStorageRow extends Record<string, unknown> {
   readonly schedule_was_enabled: number | boolean | null;
   readonly delivery_status: 'PENDING' | 'SUCCESS' | 'FAILED' | null;
   readonly report: string | Record<string, unknown> | null;
+}
+
+function parseRemoteJsonValue<Result>(
+  value: unknown,
+  label: string,
+): Result {
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value) as Result;
+    } catch (error) {
+      throw new Error(`${label} is invalid JSON`, { cause: error });
+    }
+  }
+  return value as Result;
+}
+
+function parseOptionalRemoteJsonValue(value: unknown): unknown {
+  if (value === null || value === undefined) return undefined;
+  return parseRemoteJsonValue(value, 'Polling checkpoint');
+}
+
+function stringifyRemotePollingValue(value: unknown): string | null {
+  return value === undefined ? null : JSON.stringify(value);
 }
 
 function remoteBootstrapStorageRun(
@@ -1136,6 +1174,94 @@ export function createRemoteSyncStorageCapabilities(
           expectedRows: 1,
         }),
       }),
+      loadProgress: ({ pollingRunId }) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: 'loadProgress',
+          },
+          execute: async () => {
+            const run = (await read<RemotePollingProgressRow>(
+              'selectPollingProgress',
+              [pollingRunId],
+            )).rows[0];
+            const pages = (await read<RemotePollingPageRow>(
+              'selectPollingPages',
+              [pollingRunId],
+            )).rows;
+            const records = pages.flatMap((page) =>
+              parseRemoteJsonValue<readonly PollingRecord[]>(
+                page.records,
+                `Poll Run ${pollingRunId} page records`,
+              ));
+            const latest = pages.at(-1);
+            return {
+              checkpoint: latest === undefined
+                ? parseOptionalRemoteJsonValue(run?.checkpoint)
+                : parseOptionalRemoteJsonValue(latest.checkpoint_after),
+              records,
+              nextPageIndex: latest === undefined
+                ? 0
+                : normalizeSyncStorageNumber(latest.page_index) + 1,
+              terminal:
+                latest !== undefined && latest.checkpoint_after === null,
+              attemptCount: run === undefined
+                ? 0
+                : normalizeSyncStorageNumber(run.attempt_count),
+              ...(run?.diagnostics === null || run?.diagnostics === undefined
+                ? {}
+                : {
+                    diagnostic: parseRemoteJsonValue<
+                      NormalizedPollingDiagnostic
+                    >(
+                      run.diagnostics,
+                      `Poll Run ${pollingRunId} diagnostics`,
+                    ),
+                  }),
+              ...(run?.next_attempt_at === null ||
+                run?.next_attempt_at === undefined
+                ? {}
+                : {
+                    nextAttemptAt: normalizeSyncStorageTimestamp(
+                      run.next_attempt_at,
+                    ),
+                  }),
+            };
+          },
+        }),
+      stagePage: (effect) =>
+        runSyncStorageOperation({
+          operation: {
+            dialect,
+            capability: 'pollingReconciliation',
+            name: 'stagePage',
+          },
+          execute: async (operation) => {
+            const staged = await write(
+              'stagePollingPage',
+              [
+                effect.pollingRunId,
+                effect.pageIndex,
+                stringifyRemotePollingValue(effect.checkpointBefore),
+                stringifyRemotePollingValue(effect.checkpointAfter),
+                JSON.stringify(effect.records),
+              ],
+            );
+            await write(
+              'updatePollingCheckpoint',
+              [
+                stringifyRemotePollingValue(effect.checkpointAfter),
+                effect.pollingRunId,
+              ],
+            );
+            return syncStorageMutationOutcome({
+              operation,
+              affectedRows: staged.affectedRows,
+              expectedRows: 1,
+            });
+          },
+        }),
       loadPrerequisite: (input) => runSyncStorageOperation({
         operation: {
           dialect,

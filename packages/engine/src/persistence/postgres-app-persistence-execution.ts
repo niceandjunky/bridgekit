@@ -223,7 +223,7 @@ export function createPostgresAppPersistenceExecution(
           status, idempotency_key, operation, target_id, mapping_intent,
           delivery_attempts, delivery_phase, delivery_completed_at,
           delivery_http_status, delivery_external_id, delivery_response_payload,
-          dependency_action_indexes
+          dependency_action_indexes, delivery_next_attempt_at
         FROM actions
         WHERE status = 'PENDING'
           OR (
@@ -273,7 +273,7 @@ export function createPostgresAppPersistenceExecution(
           status, idempotency_key, operation, target_id, mapping_intent,
           delivery_attempts, delivery_phase, delivery_completed_at,
           delivery_http_status, delivery_external_id, delivery_response_payload,
-          dependency_action_indexes
+          dependency_action_indexes, delivery_next_attempt_at
         FROM actions
         WHERE id = $1
       `, [actionId])).rows[0];
@@ -881,8 +881,9 @@ async function insertDeliveryAttempt(
   await database.execute(`
     INSERT INTO action_delivery_attempts (
       id, action_id, attempt_number, phase, status, ambiguous,
-      http_status, response_payload, message, idempotency_key
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      http_status, response_payload, message, idempotency_key,
+      retry_hint_ms, delay_source, next_attempt_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
   `, [
     randomUUID(),
     record.actionId,
@@ -894,6 +895,9 @@ async function insertDeliveryAttempt(
     stringifyRemoteJson(record.responsePayload),
     record.message ?? null,
     record.idempotencyKey ?? null,
+    record.retryHintMs ?? null,
+    record.delaySource ?? null,
+    record.nextAttemptAt ?? null,
   ]);
 }
 
@@ -910,22 +914,26 @@ async function updateActionFromAttempt(
       delivery_completed_at = COALESCE($3, delivery_completed_at),
       delivery_http_status = COALESCE($4, delivery_http_status),
       delivery_external_id = COALESCE($5, delivery_external_id),
-      delivery_response_payload = COALESCE(
-        $6, delivery_response_payload
-      ),
-      delivery_error = $7,
+      delivery_response_payload = CASE
+        WHEN $6 THEN NULL
+        ELSE COALESCE($7, delivery_response_payload)
+      END,
+      delivery_error = $8,
+      delivery_next_attempt_at = $9,
       updated_at = CURRENT_TIMESTAMP
-    WHERE id = $8
+    WHERE id = $10
   `, [
     record.nextActionStatus,
     record.nextPhase ?? record.phase,
     completed?.at ?? null,
     completed?.httpStatus ?? null,
     completed?.externalId ?? null,
+    record.clearDeliveryResponsePayload === true,
     completed === undefined
       ? null
       : JSON.stringify(completed.responsePayload),
     record.message ?? null,
+    record.nextAttemptAt ?? null,
     record.actionId,
   ]);
 }

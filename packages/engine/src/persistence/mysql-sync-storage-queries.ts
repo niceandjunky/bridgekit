@@ -61,6 +61,16 @@ const mysqlSyncStorageQueries = {
       ) VALUES (?, ?, ?, 0, 'RUNNING')
       ON DUPLICATE KEY UPDATE id = id
     `,
+  stagePollingPage: `
+    INSERT INTO polling_pages (
+      polling_run_id, page_index, checkpoint_before, checkpoint_after,
+      records
+    ) VALUES (?, ?, ?, ?, ?)
+    ON DUPLICATE KEY UPDATE
+      checkpoint_before = VALUES(checkpoint_before),
+      checkpoint_after = VALUES(checkpoint_after),
+      records = VALUES(records)
+  `,
     failIncompleteReconciliationRun: `
         INSERT INTO reconciliation_runs (
           id, source_system_id, target_system_id, entity_id,

@@ -55,6 +55,7 @@ const MYSQL_APP_SCHEMA = [
       delivery_external_id VARCHAR(128) BINARY,
       delivery_response_payload LONGTEXT,
       delivery_error LONGTEXT,
+      delivery_next_attempt_at DATETIME(6),
       dependency_action_indexes LONGTEXT,
       desire_entity_id VARCHAR(128) BINARY,
       desire_internal_id VARCHAR(128) BINARY,
@@ -110,6 +111,9 @@ const MYSQL_APP_SCHEMA = [
       response_payload LONGTEXT,
       message LONGTEXT,
       idempotency_key VARCHAR(255) BINARY,
+      retry_hint_ms INTEGER,
+      delay_source VARCHAR(32),
+      next_attempt_at DATETIME(6),
       created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
       UNIQUE KEY uq_attempt_action_number (action_id, attempt_number),
       INDEX idx_action_delivery_attempts_action (action_id, attempt_number),
@@ -217,6 +221,20 @@ const MYSQL_APP_SCHEMA = [
       FOREIGN KEY (system_id) REFERENCES systems(id),
       FOREIGN KEY (entity_id) REFERENCES entities(id),
       CHECK (status IN ('RUNNING', 'SUCCESS', 'PARTIAL', 'FAILED'))
+    )
+  `,
+  `
+    CREATE TABLE IF NOT EXISTS polling_pages (
+      polling_run_id VARCHAR(128) BINARY NOT NULL,
+      page_index INTEGER NOT NULL,
+      checkpoint_before JSON,
+      checkpoint_after JSON,
+      records JSON NOT NULL,
+      committed_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+      PRIMARY KEY (polling_run_id, page_index),
+      INDEX idx_polling_pages_run (polling_run_id),
+      FOREIGN KEY (polling_run_id) REFERENCES polling_runs(id)
+        ON DELETE CASCADE
     )
   `,
   `
@@ -459,6 +477,46 @@ export async function migrateMysqlAppSchemaInTransaction(
 ): Promise<void> {
   for (const statement of MYSQL_APP_SCHEMA) {
     await database.execute(statement);
+  }
+  const retryDeadlineColumns = await database.execute<{ column_name: string }>(`
+    SELECT column_name AS column_name
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'actions'
+      AND column_name = 'delivery_next_attempt_at'
+  `);
+  if (retryDeadlineColumns.rows.length === 0) {
+    await database.execute(`
+      ALTER TABLE actions
+      ADD COLUMN delivery_next_attempt_at DATETIME(6)
+    `);
+  }
+  const retryMetadataColumns = await database.execute<{ column_name: string }>(`
+    SELECT column_name AS column_name
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'action_delivery_attempts'
+      AND column_name IN (?, ?, ?)
+  `, ['retry_hint_ms', 'delay_source', 'next_attempt_at']);
+  const retryMetadata = new Set(
+    retryMetadataColumns.rows.map(({ column_name }) => column_name),
+  );
+  if (!retryMetadata.has('retry_hint_ms')) {
+    await database.execute(
+      'ALTER TABLE action_delivery_attempts ADD COLUMN retry_hint_ms INTEGER',
+    );
+  }
+  if (!retryMetadata.has('delay_source')) {
+    await database.execute(
+      'ALTER TABLE action_delivery_attempts ' +
+        'ADD COLUMN delay_source VARCHAR(32)',
+    );
+  }
+  if (!retryMetadata.has('next_attempt_at')) {
+    await database.execute(
+      'ALTER TABLE action_delivery_attempts ' +
+        'ADD COLUMN next_attempt_at DATETIME(6)',
+    );
   }
   const triggerSourceIndex = await database.execute<{ index_name: string }>(`
     SELECT index_name AS index_name

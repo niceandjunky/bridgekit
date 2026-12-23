@@ -295,7 +295,7 @@ export function createMysqlAppPersistenceExecution(
           status, idempotency_key, operation, target_id, mapping_intent,
           delivery_attempts, delivery_phase, delivery_completed_at,
           delivery_http_status, delivery_external_id, delivery_response_payload,
-          dependency_action_indexes
+          dependency_action_indexes, delivery_next_attempt_at
         FROM actions
         WHERE status = 'PENDING'
           OR (
@@ -348,7 +348,7 @@ export function createMysqlAppPersistenceExecution(
           status, idempotency_key, operation, target_id, mapping_intent,
           delivery_attempts, delivery_phase, delivery_completed_at,
           delivery_http_status, delivery_external_id, delivery_response_payload,
-          dependency_action_indexes
+          dependency_action_indexes, delivery_next_attempt_at
         FROM actions
         WHERE id = ?
       `, [actionId])).rows[0];
@@ -1022,8 +1022,9 @@ async function insertDeliveryAttempt(
   await mysqlExecute(database, `
     INSERT INTO action_delivery_attempts (
       id, action_id, attempt_number, phase, status, ambiguous,
-      http_status, response_payload, message, idempotency_key
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      http_status, response_payload, message, idempotency_key,
+      retry_hint_ms, delay_source, next_attempt_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `, [
     randomUUID(),
     record.actionId,
@@ -1035,6 +1036,9 @@ async function insertDeliveryAttempt(
     stringifyRemoteJson(record.responsePayload),
     record.message ?? null,
     record.idempotencyKey ?? null,
+    record.retryHintMs ?? null,
+    record.delaySource ?? null,
+    record.nextAttemptAt ?? null,
   ]);
 }
 
@@ -1051,10 +1055,12 @@ async function updateActionFromAttempt(
       delivery_completed_at = COALESCE(?, delivery_completed_at),
       delivery_http_status = COALESCE(?, delivery_http_status),
       delivery_external_id = COALESCE(?, delivery_external_id),
-      delivery_response_payload = COALESCE(
-        ?, delivery_response_payload
-      ),
+      delivery_response_payload = CASE
+        WHEN ? THEN NULL
+        ELSE COALESCE(?, delivery_response_payload)
+      END,
       delivery_error = ?,
+      delivery_next_attempt_at = ?,
       updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
   `, [
@@ -1063,10 +1069,12 @@ async function updateActionFromAttempt(
     completed?.at ?? null,
     completed?.httpStatus ?? null,
     completed?.externalId ?? null,
+    record.clearDeliveryResponsePayload === true,
     completed === undefined
       ? null
       : JSON.stringify(completed.responsePayload),
     record.message ?? null,
+    record.nextAttemptAt ?? null,
     record.actionId,
   ]);
 }

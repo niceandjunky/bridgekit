@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import type {
+  SystemConnection,
+} from '@niceandjunky/bridgekit-engine';
+
 export type PollingConnectionType = 'sqlite' | 'api';
 
 export type PollingCheckpoint = unknown;
@@ -39,14 +43,25 @@ export interface PollingDriverSelection {
   readonly driverId: string;
 }
 
+export interface PollingDriverFactoryContext {
+  readonly connection: SystemConnection;
+  readonly mockOutbound: boolean;
+}
+
 export interface PollingDriverContribution
   extends PollingDriverSelection {
-  readonly create: () => PollingDriver;
+  readonly create: (context?: PollingDriverFactoryContext) => PollingDriver;
 }
 
 export interface PollingDriverRegistry {
-  resolve(selection: PollingDriverSelection): PollingDriver;
-  get(selection: PollingDriverSelection): PollingDriver | undefined;
+  resolve(
+    selection: PollingDriverSelection,
+    context?: PollingDriverFactoryContext,
+  ): PollingDriver;
+  get(
+    selection: PollingDriverSelection,
+    context?: PollingDriverFactoryContext,
+  ): PollingDriver | undefined;
 }
 
 export function createPollingDriverRegistry(
@@ -69,7 +84,7 @@ export function createPollingDriverRegistry(
   }
 
   return {
-    resolve(selection) {
+    resolve(selection, context) {
       const key = selectionKey(selection);
       const contribution = contributionsBySelection.get(key);
       if (contribution === undefined) {
@@ -79,12 +94,12 @@ export function createPollingDriverRegistry(
       }
       let driver = driversBySelection.get(key);
       if (driver === undefined) {
-        driver = contribution.create();
+        driver = contribution.create(context);
         driversBySelection.set(key, driver);
       }
       return driver;
     },
-    get(selection) {
+    get(selection, context) {
       const key = selectionKey(selection);
       if (!contributionsBySelection.has(key)) {
         return undefined;
@@ -95,7 +110,7 @@ export function createPollingDriverRegistry(
         if (contribution === undefined) {
           return undefined;
         }
-        driver = contribution.create();
+        driver = contribution.create(context);
         driversBySelection.set(key, driver);
       }
       return driver;

@@ -258,6 +258,16 @@ export interface SyncPollingStorageSnapshot {
   readonly entityId: string;
 }
 
+export interface SyncPollingProgressStorageSnapshot {
+  readonly checkpoint: unknown;
+  readonly records: readonly PollingRecord[];
+  readonly nextPageIndex: number;
+  readonly terminal: boolean;
+  readonly attemptCount: number;
+  readonly diagnostic?: NormalizedPollingDiagnostic;
+  readonly nextAttemptAt?: string;
+}
+
 export interface FailSyncPollingStorageEffect {
   readonly pollingRunId: string;
   readonly errorMessage: string;
@@ -908,6 +918,16 @@ export interface SyncStoragePollingReconciliationCapabilities {
   retry(
     effect: RetrySyncPollingStorageEffect,
   ): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
+  loadProgress?(input: {
+    readonly pollingRunId: string;
+  }): SyncStorageMaybePromise<SyncPollingProgressStorageSnapshot>;
+  stagePage?(effect: {
+    readonly pollingRunId: string;
+    readonly pageIndex: number;
+    readonly checkpointBefore: unknown;
+    readonly checkpointAfter: unknown;
+    readonly records: readonly PollingRecord[];
+  }): SyncStorageMaybePromise<SyncStorageMutationOutcome>;
   loadPrerequisite(
     input: LoadSyncPollingPrerequisiteStorageInput,
   ): SyncStorageMaybePromise<

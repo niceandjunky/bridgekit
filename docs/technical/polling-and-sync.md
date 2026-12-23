@@ -91,6 +91,13 @@ A Poll Run represents one complete source snapshot attempt. Only a completed
 Poll Run can publish records to reconciliation. Polling is unfiltered; pagination
 is a driver detail, not a partial-snapshot boundary.
 
+The Example HR source uses `HR_CONNECTION_TYPE` as its only selector. A trimmed
+`sqlite` selection resolves `HR_CONNECTION_STRING` from the process working
+directory; a trimmed `api` selection uses the normalized `HR_API_URL` and
+`HR_API_TOKEN` to compose the Core Software v2 Polling Driver. A blank selector
+leaves HR unconfigured. The Client does not infer a source branch from populated
+inactive variables.
+
 Completion does not imply stronger snapshot isolation than the selected Source
 System provides. The example Core Software v2 HR Driver performs an eventual
 keyset scan ordered by `id`: inserts with greater IDs can enter before the
@@ -309,6 +316,12 @@ Result; a later generation is delivered only if it remains desired.
 Terminal and exhausted runs retain their audit state; they do not silently
 become success. A future scheduled recurrence can proceed unless another active
 run or Bootstrap gate blocks it.
+
+Retryable Polling and Action Delivery attempts persist a UTC release deadline.
+Normalized server or vendor hints are authoritative up to the 24-hour cap;
+otherwise exponential fallback starts at one second with at most 20% jitter.
+An early worker claim observes the persisted deadline and does not call the
+selected Driver or transport.
 
 ## Concrete example: Employees from HR to Learning
 
