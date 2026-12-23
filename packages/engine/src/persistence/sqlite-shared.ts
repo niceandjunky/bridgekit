@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import type Database from 'better-sqlite3';
+import type {
+  PersistenceStatement,
+} from './app-persistence-contract.js';
 
 export type SqliteDatabase = Database.Database;
 export type SqliteStatement<
@@ -11,6 +14,11 @@ export type SqliteRow = Record<string, unknown>;
 export type SqliteNormalizer<Row extends SqliteRow, Value> = (
   row: Row,
 ) => Value;
+
+export interface SqlitePersistenceStorage {
+  prepare(sql: string): PersistenceStatement;
+  exec(sql: string): unknown;
+}
 
 export type SqliteOperation<Result> = () => Result;
 export type SqliteMaybePromise<Value> = Value | Promise<Value>;
