@@ -6,7 +6,7 @@ import type {
 } from './app-persistence-contract.js';
 import type {
   AsyncEntityPersistenceDatabase,
-} from './contracts/entity-persistence.js';
+} from '../contracts/index.js';
 import {
   createAsyncEntityPersistenceMigrationOperations,
   runAsyncEntityPersistenceMigrations,

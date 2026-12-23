@@ -4,7 +4,7 @@ import type {
 } from '../contracts/entity-persistence.js';
 import type {
   AsyncEntityPersistenceDatabase,
-} from './contracts/entity-persistence.js';
+} from '../contracts/index.js';
 import type {
   SyncPersistenceContributions,
   SyncPersistenceContributionsFactory,

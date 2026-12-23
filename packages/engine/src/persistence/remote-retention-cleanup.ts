@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   AsyncEntityPersistenceDatabase,
-} from './contracts/entity-persistence.js';
+} from '../contracts/index.js';
 
 export type RemoteTarRetentionDeleteOperation =
   | 'results'

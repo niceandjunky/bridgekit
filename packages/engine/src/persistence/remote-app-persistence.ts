@@ -5,7 +5,7 @@ import type {
 import type {
   AsyncEntityPersistenceDatabase,
   AsyncEntityPersistenceSession,
-} from './contracts/entity-persistence.js';
+} from '../contracts/index.js';
 import type {
   SyncPersistenceModule,
 } from '../contracts/sync-persistence.js';

@@ -83,7 +83,7 @@ export {
   mergeEntityPersistenceContributions,
   runAsyncEntityPersistenceMigrations,
   runInAsyncEntityPersistenceTransaction,
-} from './contracts/entity-persistence.js';
+} from './contracts/index.js';
 export type {
   AsyncEntityMigration,
   AsyncEntityMigrationInput,
@@ -102,7 +102,7 @@ export type {
   EntityMaterializer,
   EntityMaterializerInput,
   EntityRepositoryContribution,
-} from './contracts/entity-persistence.js';
+} from './contracts/index.js';
 
 export {
   defineHostContribution,
