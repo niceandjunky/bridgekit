@@ -45,6 +45,9 @@ import {
   migrateTriggerTtlDeduplication,
 } from './migrations/025_ttl_trigger_deduplication.js';
 import {
+  addActionRetryDeadlines,
+} from './migrations/026_action_retry_deadlines.js';
+import {
   compareSourceVersions,
   parseObservationMetadata,
   sourceVersionFromObservation,
@@ -1730,13 +1733,14 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
       },
       getPollingProgress: (pollingRunId) => {
         const run = this.#database.prepare(`
-          SELECT checkpoint, diagnostics, next_attempt_at
+          SELECT checkpoint, diagnostics, next_attempt_at, attempt_count
           FROM polling_runs
           WHERE id = ?
         `).get(pollingRunId) as {
           checkpoint: string | null;
           diagnostics: string | null;
           next_attempt_at: string | null;
+          attempt_count: number;
         } | undefined;
         const pages = this.#database.prepare(`
           SELECT page_index, checkpoint_after, records
@@ -1763,6 +1767,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
             ? 0
             : latest.page_index + 1,
           terminal: latest?.checkpoint_after === null,
+          attemptCount: run?.attempt_count ?? 0,
           ...(run?.diagnostics === null || run?.diagnostics === undefined
             ? {}
             : {
@@ -10710,6 +10715,11 @@ function runMigrations(
       version: 25,
       name: 'Use TTL cache for Trigger deduplication',
       fn: migrateTriggerTtlDeduplication,
+    },
+    {
+      version: 26,
+      name: 'Persist Action retry deadlines',
+      fn: addActionRetryDeadlines,
     },
   ];
 

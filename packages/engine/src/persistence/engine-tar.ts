@@ -70,6 +70,7 @@ export interface ClaimActionsInput {
   readonly limit: number;
   readonly maxAttempts: number;
   readonly excludeActionIds?: readonly string[];
+  readonly now?: string;
 }
 
 export interface ClaimedAction {
@@ -112,6 +113,10 @@ export interface RecordActionOutcomeInput {
     readonly responsePayload: unknown;
     readonly externalId?: string;
   };
+  readonly retryHint?: Readonly<{ retryAfterMs: number }>;
+  readonly nextAttemptAt?: string;
+  readonly retryHintMs?: number;
+  readonly delaySource?: 'server' | 'vendor' | 'fallback';
 }
 
 export interface RecordedActionOutcome {
@@ -122,6 +127,7 @@ export interface RecordedActionOutcome {
   readonly status: 'SUCCESS' | 'FAILED' | 'RETRY_PENDING';
   readonly httpStatus: number | null;
   readonly responsePayload: unknown;
+  readonly nextAttemptAt?: string;
 }
 
 export interface RecordWorkerFailureInput {
@@ -718,6 +724,14 @@ function claimActions(
                     storage.isActionEligibleForDelivery(candidate.id),
                     (eligible) => {
                       if (!eligible) return undefined;
+                      if (
+                        candidate.status === 'PENDING' &&
+                        candidate.delivery_next_attempt_at !== null &&
+                        Date.parse(candidate.delivery_next_attempt_at) >
+                          Date.parse(input.now ?? new Date().toISOString())
+                      ) {
+                        return undefined;
+                      }
                       if (candidate.status === 'PROCESSING') {
                         return chain(
                           settleStaleAction(
@@ -1054,6 +1068,11 @@ function actionOutcomeRecord(
         : 'PENDING' as const,
     nextPhase: input.nextPhase,
     deliveryCompleted: input.deliveryCompleted,
+    nextAttemptAt: input.outcome === 'RETRY_PENDING'
+      ? input.nextAttemptAt
+      : undefined,
+    retryHintMs: input.retryHintMs,
+    delaySource: input.delaySource,
   };
 }
 
@@ -1072,6 +1091,9 @@ function recordedActionOutcome(
     status: result.status as RecordedActionOutcome['status'],
     httpStatus: result.http_status,
     responsePayload: parseStoredJson(result.response_payload),
+    ...(input.nextAttemptAt === undefined
+      ? {}
+      : { nextAttemptAt: input.nextAttemptAt }),
   };
 }
 

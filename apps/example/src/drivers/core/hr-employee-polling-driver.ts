@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
   ApiDriver,
+  classifyHttpStatus,
   isSuccessHttpStatus,
   staticBearerAuthentication,
 } from '@niceandjunky/bridgekit-baseline';
 import { z } from 'zod';
+import type {
+  SystemConnection,
+} from '@niceandjunky/bridgekit-engine';
 
 const CORE_LIST_PATH = '/staff_members';
 const CORE_PAGE_SIZE = 100;
+
+interface PollingDriverFactoryContext {
+  readonly connection: SystemConnection;
+  readonly mockOutbound: boolean;
+}
 
 interface CorePollingDriverPage {
   readonly records: readonly Record<string, unknown>[];
@@ -91,9 +100,8 @@ class CoreHrEmployeePollingDriver {
       };
     }
     if (!isSuccessHttpStatus(response.httpStatus)) {
-      const classification = response.httpStatus === 408
-        || response.httpStatus === 429
-        || response.httpStatus >= 500
+      const classification =
+        classifyHttpStatus(response.httpStatus) === 'retryable_failure'
         ? 'retryable'
         : 'terminal';
       return {
@@ -226,16 +234,26 @@ export const coreHrEmployeePollingDriverContribution = {
   system: 'hr',
   connectionType: 'api',
   driverId: 'core-v2',
-  create: () => {
-    const baseUrl = process.env.HR_API_URL?.trim();
-    const token = process.env.HR_API_TOKEN?.trim();
+  create: (context?: PollingDriverFactoryContext) => {
+    const connection = context?.connection;
+    if (
+      connection !== undefined
+      && connection.type !== 'api'
+    ) {
+      throw new Error('Core HR polling requires an API System Connection');
+    }
+    const baseUrl = connection?.apiUrl
+      ?? process.env.HR_API_URL?.trim();
+    const token = connection?.apiToken
+      ?? process.env.HR_API_TOKEN?.trim();
     if (!baseUrl) {
       throw new Error('HR_API_URL is required for Core HR polling');
     }
     if (!token) {
       throw new Error('HR_API_TOKEN is required for Core HR polling');
     }
-    const mockOutbound = process.env.MOCK_OUTBOUND === 'true';
+    const mockOutbound = context?.mockOutbound
+      ?? process.env.MOCK_OUTBOUND === 'true';
     if (mockOutbound) {
       throw new Error('Core HR polling is unavailable in mock outbound mode');
     }

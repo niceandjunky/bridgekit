@@ -55,6 +55,7 @@ const MYSQL_APP_SCHEMA = [
       delivery_external_id VARCHAR(128) BINARY,
       delivery_response_payload LONGTEXT,
       delivery_error LONGTEXT,
+      delivery_next_attempt_at DATETIME(6),
       dependency_action_indexes LONGTEXT,
       desire_entity_id VARCHAR(128) BINARY,
       desire_internal_id VARCHAR(128) BINARY,
@@ -459,6 +460,19 @@ export async function migrateMysqlAppSchemaInTransaction(
 ): Promise<void> {
   for (const statement of MYSQL_APP_SCHEMA) {
     await database.execute(statement);
+  }
+  const retryDeadlineColumns = await database.execute<{ column_name: string }>(`
+    SELECT column_name AS column_name
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'actions'
+      AND column_name = 'delivery_next_attempt_at'
+  `);
+  if (retryDeadlineColumns.rows.length === 0) {
+    await database.execute(`
+      ALTER TABLE actions
+      ADD COLUMN delivery_next_attempt_at DATETIME(6)
+    `);
   }
   const triggerSourceIndex = await database.execute<{ index_name: string }>(`
     SELECT index_name AS index_name

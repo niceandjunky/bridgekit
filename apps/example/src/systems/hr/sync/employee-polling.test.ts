@@ -56,12 +56,13 @@ describe('polling processes', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     appDb.close();
   });
 
-  it.each(['sqlite', 'mysql', 'mariadb', 'postgres'] as const)(
+  it.each(['sqlite', 'api'] as const)(
     'persists the configured snapshot connection type for %s',
     async (connectionType) => {
       let persistedConnectionType: string | undefined;
@@ -272,6 +273,7 @@ describe('polling processes', () => {
         reason: 'rate limited',
         retryHintMs: 5_000,
         delaySource: 'server',
+        nextAttemptAt: expect.any(String),
       },
       error_message: 'HR employee polling failed: rate limited',
       checkpoint: { afterId: 1 },
@@ -432,6 +434,75 @@ describe('polling processes', () => {
     ).get(result.pollingRunId)).toEqual({
       status: 'SUCCESS',
       record_count: 1,
+    });
+  });
+
+  it('clamps authoritative Polling retry hints to a 24-hour deadline', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-23T12:00:00.000Z'));
+
+    await expect(pollHrEmployees({
+      appDatabase: appDb,
+      hrPollingDriver: {
+        pollPage: async () => ({
+          records: [],
+          diagnostics: {
+            classification: 'retryable',
+            reason: 'vendor requested a long delay',
+            retryHintMs: 48 * 60 * 60 * 1000,
+            delaySource: 'server',
+          },
+        }),
+      },
+      syncRunId: 'sync-clamped-hint',
+    })).rejects.toThrow('vendor requested a long delay');
+
+    expect(appDb.prepare(`
+      SELECT next_attempt_at, diagnostics
+      FROM polling_runs
+    `).get()).toEqual({
+      next_attempt_at: '2026-12-24T12:00:00.000Z',
+      diagnostics: JSON.stringify({
+        classification: 'retryable',
+        reason: 'vendor requested a long delay',
+        retryHintMs: 24 * 60 * 60 * 1000,
+        delaySource: 'server',
+        nextAttemptAt: '2026-12-24T12:00:00.000Z',
+      }),
+    });
+  });
+
+  it('uses bounded exponential fallback when a retry hint is absent', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-23T12:00:00.000Z'));
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+
+    await expect(pollHrEmployees({
+      appDatabase: appDb,
+      hrPollingDriver: {
+        pollPage: async () => ({
+          records: [],
+          diagnostics: {
+            classification: 'retryable',
+            reason: 'temporary failure without a hint',
+          },
+        }),
+      },
+      syncRunId: 'sync-fallback-hint',
+    })).rejects.toThrow('temporary failure without a hint');
+
+    expect(appDb.prepare(`
+      SELECT next_attempt_at, diagnostics
+      FROM polling_runs
+    `).get()).toEqual({
+      next_attempt_at: '2026-12-23T12:00:01.200Z',
+      diagnostics: JSON.stringify({
+        classification: 'retryable',
+        reason: 'temporary failure without a hint',
+        retryHintMs: 1200,
+        delaySource: 'fallback',
+        nextAttemptAt: '2026-12-23T12:00:01.200Z',
+      }),
     });
   });
 

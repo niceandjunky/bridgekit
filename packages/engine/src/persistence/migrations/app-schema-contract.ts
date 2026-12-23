@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 export const APP_SCHEMA_VERSIONS = [
   1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
-  15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+  15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
 ] as const;
 
 export const APP_SCHEMA_COLUMNS: Readonly<
@@ -20,6 +20,7 @@ export const APP_SCHEMA_COLUMNS: Readonly<
     'delivery_attempts', 'delivery_started_at', 'delivery_phase',
     'delivery_completed_at', 'delivery_http_status',
     'delivery_external_id', 'delivery_response_payload', 'delivery_error',
+    'delivery_next_attempt_at',
     'dependency_action_indexes', 'desire_entity_id', 'desire_internal_id',
     'desire_source_system_id', 'desire_source_external_id',
     'desire_target_system_id', 'desire_generation',

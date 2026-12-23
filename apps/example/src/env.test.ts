@@ -19,21 +19,21 @@ describe('Example environment defaults', () => {
       const systems = validateSystemConfigs({
         APP_CONNECTION_TYPE: 'sqlite',
         APP_CONNECTION_STRING: ':memory:',
-        HR_CONNECTION_TYPE: configuredType,
-        HR_CONNECTION_STRING:
+        LEARNING_CONNECTION_TYPE: configuredType,
+        LEARNING_CONNECTION_STRING:
           `${configuredType}://bridgekit:secret@database.example.test:5432/hr`,
-        HR_TLS_ENABLED: 'true',
-        HR_TLS_REJECT_UNAUTHORIZED: 'true',
-        HR_TLS_CA_FILE: '/run/secrets/hr-ca.pem',
-        HR_TLS_CERT_FILE: '/run/secrets/hr-cert.pem',
-        HR_TLS_KEY_FILE: '/run/secrets/hr-key.pem',
-        HR_TLS_SERVER_NAME: 'database.example.test',
-        HR_POOL_MAX_CONNECTIONS: '8',
-        HR_POOL_ACQUISITION_TIMEOUT_MS: '7000',
-        HR_POOL_IDLE_TIMEOUT_MS: '45000',
+        LEARNING_TLS_ENABLED: 'true',
+        LEARNING_TLS_REJECT_UNAUTHORIZED: 'true',
+        LEARNING_TLS_CA_FILE: '/run/secrets/hr-ca.pem',
+        LEARNING_TLS_CERT_FILE: '/run/secrets/hr-cert.pem',
+        LEARNING_TLS_KEY_FILE: '/run/secrets/hr-key.pem',
+        LEARNING_TLS_SERVER_NAME: 'database.example.test',
+        LEARNING_POOL_MAX_CONNECTIONS: '8',
+        LEARNING_POOL_ACQUISITION_TIMEOUT_MS: '7000',
+        LEARNING_POOL_IDLE_TIMEOUT_MS: '45000',
       }, bridgekitSystemRegistry);
 
-      expect(systems.hr).toEqual({
+      expect(systems.learning).toEqual({
         type: expectedType,
         connectionString:
           `${configuredType}://bridgekit:secret@database.example.test:5432/hr`,
@@ -53,4 +53,102 @@ describe('Example environment defaults', () => {
       });
     },
   );
+});
+
+describe('HR source selection', () => {
+  it('normalizes a trimmed SQLite selector and resolves its path from cwd', () => {
+    const systems = validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: ' SQLite ',
+      HR_CONNECTION_STRING: ' .data/hr.sqlite ',
+    }, bridgekitSystemRegistry);
+
+    expect(systems.hr).toEqual({
+      type: 'sqlite',
+      connectionString: `${process.cwd()}/.data/hr.sqlite`,
+    });
+  });
+
+  it('leaves a blank HR selector unconfigured without inferring a branch', () => {
+    const systems = validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: '   ',
+      HR_API_URL: 'https://core.example.test/api/v2',
+      HR_API_TOKEN: 'secret',
+    }, bridgekitSystemRegistry);
+
+    expect(systems.hr).toBeUndefined();
+  });
+
+  it('maps API selection to a normalized authentication-neutral connection', () => {
+    const systems = validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: ' API ',
+      HR_API_URL: ' https://core.example.test/api/v2/// ',
+      HR_API_TOKEN: ' fixture-secret ',
+    }, bridgekitSystemRegistry);
+
+    expect(systems.hr).toEqual({
+      type: 'api',
+      apiUrl: 'https://core.example.test/api/v2',
+      apiToken: 'fixture-secret',
+    });
+    expect(JSON.stringify(systems.hr)).toContain('fixture-secret');
+  });
+
+  it.each([
+    ['postgres', 'HR_CONNECTION_TYPE must be one of sqlite or api'],
+    ['mysql', 'HR_CONNECTION_TYPE must be one of sqlite or api'],
+  ])('rejects unsupported HR selector %s', (selector, message) => {
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: selector,
+      HR_CONNECTION_STRING: 'hr.sqlite',
+    }, bridgekitSystemRegistry)).toThrow(message);
+  });
+
+  it('rejects API variables on the SQLite HR branch', () => {
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: 'sqlite',
+      HR_CONNECTION_STRING: 'hr.sqlite',
+      HR_API_TOKEN: 'inactive-secret',
+    }, bridgekitSystemRegistry)).toThrow(
+      'HR_API_TOKEN must be empty for sqlite system hr',
+    );
+  });
+
+  it('rejects database variables on the API HR branch', () => {
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: 'api',
+      HR_API_URL: 'https://core.example.test/api/v2',
+      HR_API_TOKEN: 'fixture-secret',
+      HR_CONNECTION_STRING: 'hr.sqlite',
+    }, bridgekitSystemRegistry)).toThrow(
+      'HR_CONNECTION_STRING must be empty for api system hr',
+    );
+  });
+
+  it.each([
+    'file:///tmp/core',
+    'https:///missing-host',
+    'mailto:operator@example.test',
+  ])('rejects invalid Core endpoint %s', (apiUrl) => {
+    expect(() => validateSystemConfigs({
+      APP_CONNECTION_TYPE: 'sqlite',
+      APP_CONNECTION_STRING: ':memory:',
+      HR_CONNECTION_TYPE: 'api',
+      HR_API_URL: apiUrl,
+      HR_API_TOKEN: 'fixture-secret',
+    }, bridgekitSystemRegistry)).toThrow(
+      'HR_API_URL must be a valid HTTP(S) URL with a hostname',
+    );
+  });
 });

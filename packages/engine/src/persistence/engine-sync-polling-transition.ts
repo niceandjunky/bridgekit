@@ -13,6 +13,7 @@ import type {
   SyncPollingEvidenceStorageSnapshot,
   SyncPollingPublicationStorageSnapshot,
 } from './sync-storage-capabilities.js';
+import { calculateRetrySchedule } from '../retry-policy.js';
 
 export type EnginePollingEvidenceRecord =
   SyncPollingEvidenceStorageSnapshot;
@@ -83,6 +84,7 @@ export interface EnginePollingPersistenceEffects {
     records: readonly PollingRecord[];
     nextPageIndex: number;
     terminal: boolean;
+    attemptCount: number;
     diagnostic?: NormalizedPollingDiagnostic;
     nextAttemptAt?: string;
   }>;
@@ -146,6 +148,7 @@ export async function acquireEnginePolling(
   effects: EnginePollingPersistenceEffects,
 ): Promise<SyncPersistencePollingResult> {
   let pollingRunIdToFail: string | undefined;
+  let retryAttempt = 1;
   try {
     const completed = await effects.getCompletedPollingRun(
       input.system.id,
@@ -194,6 +197,7 @@ export async function acquireEnginePolling(
     const progress = await effects.getPollingProgress?.(
       input.pollingRunId,
     );
+    retryAttempt = (progress?.attemptCount ?? 0) + 1;
     if (
       progress?.nextAttemptAt !== undefined
       && progress.diagnostic?.classification === 'retryable'
@@ -275,11 +279,15 @@ export async function acquireEnginePolling(
       try {
         if (error instanceof PollingRetryError) {
           if (!error.alreadyRecorded) {
+            const retry = normalizedPollingRetry(
+              error.diagnostic,
+              retryAttempt,
+            );
             await effects.retryPollingRun(
               pollingRunIdToFail,
-              error.diagnostic,
+              retry,
               failure,
-              pollingNextAttemptAt(error.diagnostic),
+              retry.nextAttemptAt ?? null,
             );
           }
         } else {
@@ -379,22 +387,18 @@ async function loadPollingPages(
   }
 }
 
-function pollingNextAttemptAt(
+function normalizedPollingRetry(
   diagnostic: NormalizedPollingDiagnostic,
-): string | null {
-  if (diagnostic.nextAttemptAt !== undefined) {
-    const timestamp = Date.parse(diagnostic.nextAttemptAt);
-    if (Number.isNaN(timestamp)) {
-      throw new Error('Polling retry nextAttemptAt is invalid');
-    }
-    return new Date(timestamp).toISOString();
-  }
-  if (
-    diagnostic.retryHintMs !== undefined
-    && Number.isFinite(diagnostic.retryHintMs)
-    && diagnostic.retryHintMs >= 0
-  ) {
-    return new Date(Date.now() + diagnostic.retryHintMs).toISOString();
-  }
-  return null;
+  attempt: number,
+): NormalizedPollingDiagnostic {
+  const schedule = calculateRetrySchedule({
+    hint: diagnostic,
+    attempt,
+  });
+  return {
+    ...diagnostic,
+    retryHintMs: schedule.delayMs,
+    delaySource: schedule.delaySource,
+    nextAttemptAt: schedule.nextAttemptAt,
+  };
 }

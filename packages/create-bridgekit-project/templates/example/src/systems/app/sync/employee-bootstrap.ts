@@ -33,7 +33,6 @@ import {
 import type {
   ActionDeliveryConnectionType,
   ActivateBootstrapReviewInput,
-  DatabaseConnectionType,
   SyncBootstrapActivationContribution,
   SyncBootstrapActivationContributionEffects,
   SyncBootstrapActivationPlan,
@@ -51,6 +50,7 @@ import {
   parseHrEmployeeSyncSource,
 } from '../../learning/processes/hr-employee-sync.js';
 import type {
+  PollingConnectionType,
   PollingDriver,
 } from '../../hr/sync/polling-driver.js';
 
@@ -90,7 +90,7 @@ type EmployeeBootstrapPersistence =
 
 interface RunEmployeeBootstrapBaseOptions {
   appDatabase: EmployeeBootstrapPersistence;
-  sourceConnectionType?: DatabaseConnectionType;
+  sourceConnectionType?: PollingConnectionType;
   targetConnectionType?: ActionDeliveryConnectionType;
   deferBootstrapLifecycle?: boolean;
   contractRegistry?: ContractRegistry;

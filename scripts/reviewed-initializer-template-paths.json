@@ -65,6 +65,8 @@
   "templates/example/src/systems/hr/entities/employee.ts",
   "templates/example/src/systems/hr/events/employee.ts",
   "templates/example/src/systems/hr/sync/employee-polling.ts",
+  "templates/example/src/systems/hr/sync/hr-employee-polling-source.test.ts",
+  "templates/example/src/systems/hr/sync/hr-employee-polling-source.ts",
   "templates/example/src/systems/hr/sync/polling-driver.test.ts",
   "templates/example/src/systems/hr/sync/polling-driver.ts",
   "templates/example/src/systems/learning/entities/employee.ts",

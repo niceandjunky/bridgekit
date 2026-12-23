@@ -210,7 +210,7 @@ export class SqliteTarRepository {
             status, idempotency_key, operation, target_id, mapping_intent,
             delivery_attempts, delivery_phase, delivery_completed_at,
             delivery_http_status, delivery_external_id, delivery_response_payload,
-            dependency_action_indexes
+            dependency_action_indexes, delivery_next_attempt_at
           FROM actions
           WHERE (status = 'PENDING')
             OR (
@@ -271,7 +271,7 @@ export class SqliteTarRepository {
           status, idempotency_key, operation, target_id, mapping_intent,
           delivery_attempts, delivery_phase, delivery_completed_at,
           delivery_http_status, delivery_external_id, delivery_response_payload,
-          dependency_action_indexes
+          dependency_action_indexes, delivery_next_attempt_at
         FROM actions
         WHERE id = ?
       `).get(actionId) as PendingAction | undefined;
@@ -319,7 +319,8 @@ export class SqliteTarRepository {
         delivery_http_status = COALESCE(?, delivery_http_status),
         delivery_external_id = COALESCE(?, delivery_external_id),
         delivery_response_payload = COALESCE(?, delivery_response_payload),
-        delivery_error = ?
+        delivery_error = ?,
+        delivery_next_attempt_at = ?
       WHERE id = ?
     `).run(
       record.nextActionStatus,
@@ -331,6 +332,7 @@ export class SqliteTarRepository {
         ? JSON.stringify(completed.responsePayload)
         : null,
       record.message ?? null,
+      record.nextAttemptAt ?? null,
       record.actionId,
     );
   }

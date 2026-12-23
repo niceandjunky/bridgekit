@@ -56,7 +56,6 @@ import {
   type EmployeeRepository,
 } from '../../app/entity-persistence.js';
 import type {
-  DatabaseConnectionType,
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
 import type {
@@ -67,25 +66,22 @@ import {
   parseObservationMetadata,
   sourceVersionFromObservation,
 } from '@niceandjunky/bridgekit-engine';
-import {
-  SqliteHrEmployeePollingDriver,
-} from '../../../drivers/sqlite/hr-employee-polling-driver.js';
 import type {
   SystemConnectionRuntimeContext,
 } from '@niceandjunky/bridgekit-engine';
 import {
-  requireSystemDatabaseSession,
   withSystemDatabaseSessions,
 } from '../../system-database-sessions.js';
 import {
   hrManagerSystemRecordIdSchema,
 } from '../../hr/entities/employee.js';
 import type {
+  PollingConnectionType,
   PollingDriver,
 } from '../../hr/sync/polling-driver.js';
 import {
-  createPollingDriverRegistry,
-} from '../../hr/sync/polling-driver.js';
+  resolveHrEmployeePollingDriver,
+} from '../../hr/sync/hr-employee-polling-source.js';
 const materializationSchema = z.object({
   id: z.number().int().positive(),
   employeeId: z.string().trim().min(1).optional(),
@@ -145,7 +141,7 @@ export interface RunHrEmployeeSyncOptions {
   appDatabase: EmployeeSyncPersistence;
   hrEmployeeSource?: HrEmployeeSource;
   hrPollingDriver?: PollingDriver;
-  connectionType?: DatabaseConnectionType;
+  connectionType?: PollingConnectionType;
   processName?: string;
   syncRunId?: string;
   triggerId?: string;
@@ -176,22 +172,6 @@ export interface HrEmployeeSyncResult {
   status: 'COMPLETE' | 'PARTIAL';
 }
 
-function resolveSqliteHrPollingDriver(
-  session: import('@niceandjunky/bridgekit-engine')
-    .DatabaseAdapterSession,
-): PollingDriver {
-  return createPollingDriverRegistry([{
-    system: 'hr',
-    connectionType: 'sqlite',
-    driverId: 'sqlite',
-    create: () => new SqliteHrEmployeePollingDriver(session),
-  }]).resolve({
-    system: 'hr',
-    connectionType: 'sqlite',
-    driverId: 'sqlite',
-  });
-}
-
 export async function processSyncClaim(
   database: EmployeeSyncPersistence,
   connections: SystemConnections,
@@ -203,10 +183,12 @@ export async function processSyncClaim(
   if (connection === undefined) {
     throw new Error('hr-employees-learning requires an HR connection');
   }
-  if (connection.type === 'api') {
-    throw new Error(
-      'hr-employees-learning normal reconciliation requires a database HR source',
-    );
+  const mockOutbound = process.env.MOCK_OUTBOUND === 'true';
+  if (connection.type !== 'sqlite') {
+    resolveHrEmployeePollingDriver({
+      connections,
+      mockOutbound,
+    });
   }
   signal.throwIfAborted();
   return withSystemDatabaseSessions(
@@ -215,10 +197,13 @@ export async function processSyncClaim(
     async (sessions) => {
       const result = await runHrEmployeeSync({
         appDatabase: database,
-        connectionType: connection.type,
-        hrPollingDriver: resolveSqliteHrPollingDriver(
-          requireSystemDatabaseSession(sessions, 'hr', connection),
-        ),
+        connectionType:
+          connection.type === 'sqlite' ? 'sqlite' : 'api',
+        hrPollingDriver: resolveHrEmployeePollingDriver({
+          connections,
+          databaseSessions: sessions,
+          mockOutbound,
+        }),
         syncRunId: claim.id,
         triggerId: claim.triggerId,
         processName: claim.processName,

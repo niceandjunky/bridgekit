@@ -35,6 +35,9 @@ export function normalizeRemotePendingAction(
       stringifyRemoteJson(row.delivery_response_payload),
     dependency_action_indexes:
       stringifyRemoteJson(row.dependency_action_indexes),
+    delivery_next_attempt_at: row.delivery_next_attempt_at === null
+      ? null
+      : normalizeRemoteTimestamp(row.delivery_next_attempt_at),
   };
 }
 

@@ -51,6 +51,7 @@ const POSTGRES_APP_SCHEMA = `
     delivery_external_id TEXT,
     delivery_response_payload TEXT,
     delivery_error TEXT,
+    delivery_next_attempt_at TIMESTAMPTZ,
     dependency_action_indexes TEXT,
     desire_entity_id TEXT,
     desire_internal_id TEXT,
@@ -413,6 +414,10 @@ export async function migratePostgresAppSchemaInTransaction(
   transaction: AsyncEntityPersistenceDatabase,
 ): Promise<void> {
   await transaction.execute(POSTGRES_APP_SCHEMA);
+  await transaction.execute(`
+    ALTER TABLE actions
+      ADD COLUMN IF NOT EXISTS delivery_next_attempt_at TIMESTAMPTZ
+  `);
   await transaction.execute(
     `ALTER TABLE triggers
        DROP CONSTRAINT IF EXISTS triggers_source_system_source_id_key`,

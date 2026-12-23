@@ -295,7 +295,7 @@ export function createMysqlAppPersistenceExecution(
           status, idempotency_key, operation, target_id, mapping_intent,
           delivery_attempts, delivery_phase, delivery_completed_at,
           delivery_http_status, delivery_external_id, delivery_response_payload,
-          dependency_action_indexes
+          dependency_action_indexes, delivery_next_attempt_at
         FROM actions
         WHERE status = 'PENDING'
           OR (
@@ -348,7 +348,7 @@ export function createMysqlAppPersistenceExecution(
           status, idempotency_key, operation, target_id, mapping_intent,
           delivery_attempts, delivery_phase, delivery_completed_at,
           delivery_http_status, delivery_external_id, delivery_response_payload,
-          dependency_action_indexes
+          dependency_action_indexes, delivery_next_attempt_at
         FROM actions
         WHERE id = ?
       `, [actionId])).rows[0];
@@ -1055,6 +1055,7 @@ async function updateActionFromAttempt(
         ?, delivery_response_payload
       ),
       delivery_error = ?,
+      delivery_next_attempt_at = ?,
       updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
   `, [
@@ -1067,6 +1068,7 @@ async function updateActionFromAttempt(
       ? null
       : JSON.stringify(completed.responsePayload),
     record.message ?? null,
+    record.nextAttemptAt ?? null,
     record.actionId,
   ]);
 }

@@ -76,7 +76,7 @@ describe('Example template generation', () => {
     expect(environment).toMatch(/^MOCK_OUTBOUND=true$/mu);
     expect(environment).toMatch(/^HR_CONNECTION_TYPE=$/mu);
     expect(environment).toMatch(/^LEARNING_CONNECTION_TYPE=$/mu);
-    for (const prefix of ['APP', 'HR', 'LEARNING']) {
+    for (const prefix of ['APP', 'LEARNING']) {
       expect(environment).toMatch(
         new RegExp(`^${prefix}_TLS_ENABLED=$`, 'mu'),
       );
@@ -84,6 +84,8 @@ describe('Example template generation', () => {
         new RegExp(`^${prefix}_POOL_MAX_CONNECTIONS=$`, 'mu'),
       );
     }
+    expect(environment).not.toMatch(/^HR_TLS_ENABLED=/mu);
+    expect(environment).not.toMatch(/^HR_POOL_MAX_CONNECTIONS=/mu);
     expect(readFileSync(path.join(targetDirectory, 'README.md'), 'utf8'))
       .toContain('# Acme Learning Bridge');
 
