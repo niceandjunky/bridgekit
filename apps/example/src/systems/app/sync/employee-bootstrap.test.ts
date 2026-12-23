@@ -24,6 +24,9 @@ import {
   runEmployeeBootstrap,
 } from './employee-bootstrap.js';
 import { processSyncBootstrap } from '../../bootstrap-process.js';
+import {
+  pollHrEmployees,
+} from '../../hr/sync/employee-polling.js';
 
 describe('employee Sync Bootstrap', () => {
   const databases: DatabaseConnection[] = [];
@@ -79,6 +82,40 @@ describe('employee Sync Bootstrap', () => {
       syncRunId: inspection.syncRunId,
     };
   }
+
+  it('runs Bootstrap through a ready HR polling source', async () => {
+    const database = await createDatabase();
+    const poll = vi.fn(async (context) => pollHrEmployees({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          employeeId: 'EMP-READY',
+          firstName: 'Ready',
+          lastName: 'Source',
+          email: 'ready@example.com',
+        }],
+      },
+      ...context,
+    }));
+
+    await runEmployeeBootstrap({
+      appDatabase: database,
+      hrEmployeePollingSource: { poll },
+      learningEmployeeSource: {
+        listEmployees: () => [],
+      },
+      syncRunId: 'bootstrap-ready-source',
+      allowEmptySnapshot: true,
+      preserveMappings: true,
+    });
+
+    expect(poll).toHaveBeenCalledWith({
+      syncRunId: 'bootstrap-ready-source',
+      allowEmptySnapshot: true,
+      preserveMappings: true,
+    });
+  });
 
   it('executes startup and completion through the Sync command module', async () => {
     const database = await createDatabase();

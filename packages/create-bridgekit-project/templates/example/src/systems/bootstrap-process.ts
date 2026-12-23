@@ -9,8 +9,8 @@ import type {
 } from '@niceandjunky/bridgekit-engine';
 import { HttpLearningEmployeeSource } from '../drivers/cornerstone/learning-employee-source.js';
 import {
-  admitHrEmployeePollingDriver,
-  resolveHrEmployeePollingDriver,
+  admitHrEmployeePollingSource,
+  createHrEmployeePollingSource,
 } from './hr/sync/hr-employee-polling-source.js';
 import {
   DatabaseLearningEmployeeSnapshotSource,
@@ -34,10 +34,11 @@ export async function processSyncBootstrap(
 ): Promise<void> {
   if (processName !== PROCESS_NAME) return;
   const mockOutbound = process.env.MOCK_OUTBOUND === 'true';
-  const admittedDriver = admitHrEmployeePollingDriver({
-      connections,
-      mockOutbound,
-    });
+  const admittedSource = admitHrEmployeePollingSource({
+    appDatabase: database,
+    connections,
+    mockOutbound,
+  });
   await withSystemDatabaseSessions(
     connections,
     runtimeContext?.databaseSessions,
@@ -50,11 +51,10 @@ export async function processSyncBootstrap(
       if (hr === undefined || learning === undefined) return;
       await runEmployeeBootstrap({
         appDatabase: database,
-        sourceConnectionType:
-          hr.type === 'sqlite' ? 'sqlite' : 'api',
         targetConnectionType: learning.type,
-        hrPollingDriver: admittedDriver
-          ?? resolveHrEmployeePollingDriver({
+        hrEmployeePollingSource: admittedSource
+          ?? createHrEmployeePollingSource({
+            appDatabase: database,
             connections,
             databaseSessions: sessions,
             mockOutbound,
@@ -95,8 +95,9 @@ export function createSyncBootstrapRefreshProcess(
     refresh: async (input) => {
       const mockOutbound = options.mockOutbound
         ?? process.env.MOCK_OUTBOUND === 'true';
-      const admittedDriver = input.snapshot === 'source'
-        ? admitHrEmployeePollingDriver({
+      const admittedSource = input.snapshot === 'source'
+        ? admitHrEmployeePollingSource({
+          appDatabase: context,
           connections,
           mockOutbound,
         })
@@ -113,8 +114,9 @@ export function createSyncBootstrapRefreshProcess(
           const snapshotSources = input.snapshot === 'source'
             ? {
                 refreshSnapshot: 'source' as const,
-                hrPollingDriver: admittedDriver
-                  ?? resolveHrEmployeePollingDriver({
+                hrEmployeePollingSource: admittedSource
+                  ?? createHrEmployeePollingSource({
+                    appDatabase: context,
                     connections,
                     databaseSessions: sessions,
                     mockOutbound,
@@ -133,14 +135,6 @@ export function createSyncBootstrapRefreshProcess(
           });
           const report = await runEmployeeBootstrap({
             appDatabase: context,
-            ...(connections.hr !== undefined
-              ? {
-                  sourceConnectionType:
-                    connections.hr.type === 'sqlite'
-                      ? 'sqlite' as const
-                      : 'api' as const,
-                }
-              : {}),
             ...(connections.learning !== undefined
               ? { targetConnectionType: connections.learning.type }
               : {}),

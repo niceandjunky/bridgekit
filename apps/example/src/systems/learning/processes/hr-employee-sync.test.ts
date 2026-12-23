@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
@@ -21,6 +21,9 @@ import {
   processHrEmployeeSyncClaim,
   runHrEmployeeSync,
 } from './hr-employee-sync.js';
+import {
+  pollHrEmployees,
+} from '../../hr/sync/employee-polling.js';
 import {
   SyncScheduleService,
 } from '../../../../../../packages/engine/src/sync/schedule.js';
@@ -108,6 +111,42 @@ describe('HR Employee bootstrap activation', () => {
     for (const database of databases.splice(0)) {
       if (database.open) database.close();
     }
+  });
+
+  it('runs scheduled reconciliation through a ready HR polling source', async () => {
+    const database = await initializeDatabase(
+      ':memory:',
+      getPersonEmployeeRegistry(),
+      personEmployeeEntityPersistence,
+    );
+    databases.push(database);
+    const poll = vi.fn(async (context) => pollHrEmployees({
+      appDatabase: database,
+      hrEmployeeSource: {
+        listEmployees: () => [{
+          id: 1,
+          employeeId: 'EMP-READY',
+          firstName: 'Ready',
+          lastName: 'Source',
+          email: 'ready@example.com',
+        }],
+      },
+      ...context,
+    }));
+
+    const result = await runHrEmployeeSync({
+      appDatabase: database,
+      hrEmployeePollingSource: { poll },
+      syncRunId: 'sync-ready-source',
+      preserveMappings: true,
+    });
+
+    expect(poll).toHaveBeenCalledWith({
+      syncRunId: 'sync-ready-source',
+      preserveMappings: true,
+      allowEmptySnapshot: undefined,
+    });
+    expect(result.status).toBe('COMPLETE');
   });
 
   it('persists Sync Process lifecycle through the Sync command module', async () => {

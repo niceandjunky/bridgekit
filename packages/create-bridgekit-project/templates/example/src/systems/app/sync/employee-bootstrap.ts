@@ -16,7 +16,6 @@ import type {
 } from '@niceandjunky/bridgekit-engine';
 import type { ContractRegistry } from '@niceandjunky/bridgekit-engine';
 import {
-  pollHrEmployees,
   type HrEmployeeSource,
 } from '../../hr/sync/employee-polling.js';
 import {
@@ -53,6 +52,12 @@ import type {
   PollingConnectionType,
   PollingDriver,
 } from '../../hr/sync/polling-driver.js';
+import type {
+  HrEmployeePollingSource,
+} from '../../hr/sync/hr-employee-polling-source.js';
+import {
+  pollHrEmployeeLifecycle,
+} from '../../hr/sync/hr-employee-polling-source.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
 const ACTIVATION_SOURCE_SYSTEM = 'hr';
@@ -98,6 +103,7 @@ interface RunEmployeeBootstrapBaseOptions {
   bootstrapRunId?: string;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
+  preserveMappings?: boolean;
 }
 
 export type RunEmployeeBootstrapOptions =
@@ -106,18 +112,21 @@ export type RunEmployeeBootstrapOptions =
         refreshSnapshot?: undefined;
         hrEmployeeSource?: HrEmployeeSource;
         hrPollingDriver?: PollingDriver;
+        hrEmployeePollingSource?: HrEmployeePollingSource;
         learningEmployeeSource: EmployeeSnapshotSource;
       }
     | {
         refreshSnapshot: 'source';
         hrEmployeeSource?: HrEmployeeSource;
         hrPollingDriver?: PollingDriver;
+        hrEmployeePollingSource?: HrEmployeePollingSource;
         learningEmployeeSource?: EmployeeSnapshotSource;
       }
     | {
         refreshSnapshot: 'target';
         hrEmployeeSource?: HrEmployeeSource;
         hrPollingDriver?: PollingDriver;
+        hrEmployeePollingSource?: HrEmployeePollingSource;
         learningEmployeeSource: EmployeeSnapshotSource;
       }
   );
@@ -363,6 +372,7 @@ export async function runEmployeeBootstrap(
   try {
     const hrEmployeeSource = options.hrEmployeeSource;
     const hrPollingDriver = options.hrPollingDriver;
+    const hrEmployeePollingSource = options.hrEmployeePollingSource;
     const learningEmployeeSource = options.learningEmployeeSource;
     let sourcePollingRunId: string;
     if (options.refreshSnapshot === 'target') {
@@ -371,19 +381,25 @@ export async function runEmployeeBootstrap(
       if (
         hrEmployeeSource === undefined
         && hrPollingDriver === undefined
+        && hrEmployeePollingSource === undefined
       ) {
         throwMissingRefreshSource('HR');
       }
-      sourcePollingRunId = (await pollHrEmployees({
+      const pollingContext = {
+        syncRunId,
+        allowEmptySnapshot: options.allowEmptySnapshot,
+        preserveMappings: options.preserveMappings ?? true,
+      };
+      const polling = await pollHrEmployeeLifecycle({
         appDatabase: database,
+        hrEmployeePollingSource,
         ...(hrPollingDriver === undefined
           ? { hrEmployeeSource: hrEmployeeSource! }
           : { hrPollingDriver }),
         connectionType: options.sourceConnectionType,
-        syncRunId,
-        allowEmptySnapshot: options.allowEmptySnapshot,
-        preserveMappings: true,
-      })).pollingRunId;
+        ...pollingContext,
+      });
+      sourcePollingRunId = polling.pollingRunId;
     }
     let targetPollingRunId: string;
     if (options.refreshSnapshot === 'source') {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createHrEmployeePollingSource,
   resolveHrEmployeePollingDriver,
 } from './hr-employee-polling-source.js';
 import {
@@ -14,6 +15,21 @@ import type {
   AsyncSyncPersistenceConnection,
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
+import {
+  openSyncPersistence,
+} from '@niceandjunky/bridgekit-engine';
+import {
+  createDatabaseAdapter as createBaselineDatabaseAdapter,
+} from '@niceandjunky/bridgekit-baseline';
+import { mkdtempSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  personEmployeeEntityPersistence,
+} from '../../app/entity-persistence.js';
+import {
+  getPersonEmployeeRegistry,
+} from '../../contracts/person-employee.registry.js';
 
 const coreConnections: SystemConnections = {
   hr: {
@@ -47,6 +63,187 @@ describe('HR Employee polling source composition', () => {
       'Core HR polling is unavailable in Mock Outbound Mode',
     );
     expect(fetchRequest).not.toHaveBeenCalled();
+  });
+
+  it('returns a ready source that maps rows and publishes Engine polling', async () => {
+    const acquirePolling = vi.fn(async (input) => {
+      const page = await input.loadPage?.();
+      expect(page).toMatchObject({
+        records: [
+          expect.objectContaining({
+            externalId: '7',
+            transferProjection: {
+              employeeId: 'emp-7',
+              email: 'seven@example.com',
+              firstName: 'Seven',
+              lastName: 'Example',
+              department: undefined,
+              startDate: undefined,
+              managerId: undefined,
+            },
+          }),
+        ],
+      });
+      return {
+        kind: 'BEGIN_POLLING',
+        occurrenceType: 'POLLING_RUN',
+        occurrenceId: 'polling-run',
+        state: 'RUNNING',
+        revision: 'revision-1',
+        recordCount: 1,
+      };
+    });
+    const source = createHrEmployeePollingSource({
+      appDatabase: {
+        sync: {
+          acquirePolling,
+        },
+      },
+      connections: {
+        hr: {
+          type: 'sqlite',
+          connectionString: ':memory:',
+        },
+      },
+      databaseSessions: {
+        hr: {
+          dialect: 'sqlite',
+          execute: vi.fn(async (sql: string) => ({
+            rows: sql.includes('LIMIT 100')
+              ? [{
+                  id: 7,
+                  employee_id: 'EMP-7',
+                  email: 'seven@example.com',
+                  first_name: 'Seven',
+                  last_name: 'Example',
+                }]
+              : [],
+            affectedRows: 1,
+          })),
+          health: vi.fn(),
+          close: vi.fn(),
+        } as never,
+      },
+    });
+
+    await expect(source.poll({
+      syncRunId: 'sync-ready-source',
+      preserveMappings: true,
+    })).resolves.toEqual({
+      syncRunId: 'sync-ready-source',
+      pollingRunId: 'polling-run',
+      recordCount: 1,
+      status: 'SUCCESS',
+    });
+    expect(acquirePolling).toHaveBeenCalledOnce();
+  });
+
+  it('publishes a real SQLite Poll Run with complete Sync Logs', async () => {
+    const directory = mkdtempSync(
+      path.join(tmpdir(), 'bridgekit-template-polling-source-'),
+    );
+    const appDatabasePath = path.join(directory, 'app.db');
+    let appPersistence:
+      | Awaited<ReturnType<typeof openSyncPersistence>>
+      | undefined;
+    let appSession:
+      | Awaited<ReturnType<typeof createBaselineDatabaseAdapter>>
+      | undefined;
+    let hrSession:
+      | Awaited<ReturnType<typeof createBaselineDatabaseAdapter>>
+      | undefined;
+    try {
+      appPersistence = await openSyncPersistence({
+        driver: 'sqlite',
+        connection: appDatabasePath,
+        entityPersistence: personEmployeeEntityPersistence,
+      },
+        getPersonEmployeeRegistry(),
+      );
+      appSession = await createBaselineDatabaseAdapter({
+        type: 'sqlite',
+        connectionString: appDatabasePath,
+      });
+      hrSession = await createBaselineDatabaseAdapter({
+        type: 'sqlite',
+        connectionString: ':memory:',
+      });
+      await hrSession.execute(`
+        CREATE TABLE employees (
+          id INTEGER PRIMARY KEY,
+          employee_id TEXT,
+          email TEXT,
+          first_name TEXT,
+          last_name TEXT
+        )
+      `);
+      await hrSession.execute(
+        `INSERT INTO employees (
+          id, employee_id, email, first_name, last_name
+        ) VALUES (?, ?, ?, ?, ?)`,
+        [1, 'EMP-1', 'one@example.com', 'One', 'Employee'],
+      );
+      const source = createHrEmployeePollingSource({
+        appDatabase: { sync: appPersistence },
+        connections: {
+          hr: {
+            type: 'sqlite',
+            connectionString: ':memory:',
+          },
+        },
+        databaseSessions: { hr: hrSession },
+      });
+
+      const result = await source.poll({
+        syncRunId: 'sync-sqlite-composition',
+      });
+
+      expect(result).toMatchObject({
+        syncRunId: 'sync-sqlite-composition',
+        recordCount: 1,
+        status: 'SUCCESS',
+      });
+      expect((await appSession.execute(
+        `
+        SELECT status, record_count
+        FROM polling_runs
+        WHERE id = ?
+      `,
+        [result.pollingRunId],
+      )).rows[0]).toEqual({
+        status: 'SUCCESS',
+        record_count: 1,
+      });
+      expect((await appSession.execute(`
+        SELECT
+          external_id,
+          identifier,
+          sync_run_id,
+          polling_run_id,
+          reconciliation_state
+        FROM sync_logs
+      `)).rows[0]).toEqual({
+        external_id: '1',
+        identifier: 'one@example.com',
+        sync_run_id: 'sync-sqlite-composition',
+        polling_run_id: result.pollingRunId,
+        reconciliation_state: 'UNMAPPED',
+      });
+    } finally {
+      try {
+        await hrSession?.close();
+      } finally {
+        try {
+          await appSession?.close();
+        } finally {
+          try {
+            await appPersistence?.close();
+          } finally {
+            rmSync(directory, { recursive: true, force: true });
+          }
+        }
+      }
+    }
   });
 
   it('constructs Core from the validated System Connection, not environment fallback', async () => {
