@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   AsyncEntityPersistenceDatabase,
-} from '../contracts/index.js';
+} from './contracts/entity-persistence.js';
 import type {
   RemoteAppPersistenceExecutionHost,
 } from './remote-app-persistence-execution-contract.js';

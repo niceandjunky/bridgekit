@@ -5,7 +5,7 @@ import type {
 import type {
   AsyncEntityPersistenceDatabase,
   AsyncEntityPersistenceSession,
-} from '../contracts/index.js';
+} from './contracts/entity-persistence.js';
 import type {
   ActionLifecycleStatus,
   ActionDefinition,

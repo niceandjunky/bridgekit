@@ -2,7 +2,7 @@
 import type {
   AsyncEntityPersistenceDatabase,
   AsyncEntityPersistenceSession,
-} from '../../contracts/index.js';
+} from '../contracts/entity-persistence.js';
 import {
   APP_SCHEMA_COLUMNS,
   APP_SCHEMA_FOREIGN_KEYS,
