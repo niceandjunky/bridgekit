@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  createHrEmployeePollingSource,
   resolveHrEmployeePollingDriver,
 } from './hr-employee-polling-source.js';
+import {
+  pollHrEmployees,
+} from './employee-polling.js';
 import {
   createSyncBootstrapRefreshProcess,
   processSyncBootstrap,
@@ -39,7 +41,7 @@ const coreConnections: SystemConnections = {
   },
 };
 
-describe('HR Employee polling source composition', () => {
+describe('HR Employee Polling Driver composition', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -65,7 +67,7 @@ describe('HR Employee polling source composition', () => {
     expect(fetchRequest).not.toHaveBeenCalled();
   });
 
-  it('returns a ready source that maps rows and publishes Engine polling', async () => {
+  it('returns a ready Driver that maps rows and publishes Engine polling', async () => {
     const acquirePolling = vi.fn(async (input) => {
       const page = await input.loadPage?.();
       expect(page).toMatchObject({
@@ -93,12 +95,7 @@ describe('HR Employee polling source composition', () => {
         recordCount: 1,
       };
     });
-    const source = createHrEmployeePollingSource({
-      appDatabase: {
-        sync: {
-          acquirePolling,
-        },
-      },
+    const driver = resolveHrEmployeePollingDriver({
       connections: {
         hr: {
           type: 'sqlite',
@@ -126,7 +123,13 @@ describe('HR Employee polling source composition', () => {
       },
     });
 
-    await expect(source.poll({
+    await expect(pollHrEmployees({
+      appDatabase: {
+        sync: {
+          acquirePolling,
+        },
+      },
+      hrPollingDriver: driver,
       syncRunId: 'sync-ready-source',
       preserveMappings: true,
     })).resolves.toEqual({
@@ -183,8 +186,7 @@ describe('HR Employee polling source composition', () => {
         ) VALUES (?, ?, ?, ?, ?)`,
         [1, 'EMP-1', 'one@example.com', 'One', 'Employee'],
       );
-      const source = createHrEmployeePollingSource({
-        appDatabase: { sync: appPersistence },
+      const driver = resolveHrEmployeePollingDriver({
         connections: {
           hr: {
             type: 'sqlite',
@@ -194,7 +196,9 @@ describe('HR Employee polling source composition', () => {
         databaseSessions: { hr: hrSession },
       });
 
-      const result = await source.poll({
+      const result = await pollHrEmployees({
+        appDatabase: { sync: appPersistence },
+        hrPollingDriver: driver,
         syncRunId: 'sync-sqlite-composition',
       });
 

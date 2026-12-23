@@ -23,9 +23,6 @@ import {
   runHrEmployeeSync,
 } from './hr-employee-sync.js';
 import {
-  pollHrEmployees,
-} from '../../hr/sync/employee-polling.js';
-import {
   SyncScheduleService,
 } from '../../../../../../packages/engine/src/sync/schedule.js';
 import {
@@ -114,39 +111,31 @@ describe('HR Employee bootstrap activation', () => {
     }
   });
 
-  it('runs scheduled reconciliation through a ready HR polling source', async () => {
+  it('runs scheduled reconciliation through a ready HR Polling Driver', async () => {
     const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
     );
     databases.push(database);
-    const poll = vi.fn(async (context) => pollHrEmployees({
-      appDatabase: database,
-      hrPollingDriver: createHrEmployeePollingDriverFixture({
-        listEmployees: () => [{
-          id: 1,
-          employeeId: 'EMP-READY',
-          firstName: 'Ready',
-          lastName: 'Source',
-          email: 'ready@example.com',
-        }],
-      }),
-      ...context,
+    const pollPage = vi.fn(async () => ({
+      records: [{
+        id: 1,
+        employeeId: 'EMP-READY',
+        firstName: 'Ready',
+        lastName: 'Source',
+        email: 'ready@example.com',
+      }],
     }));
 
     const result = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeePollingSource: { poll },
+      hrPollingDriver: { pollPage },
       syncRunId: 'sync-ready-source',
       preserveMappings: true,
     });
 
-    expect(poll).toHaveBeenCalledWith({
-      syncRunId: 'sync-ready-source',
-      preserveMappings: true,
-      allowEmptySnapshot: undefined,
-    });
+    expect(pollPage).toHaveBeenCalledOnce();
     expect(result.status).toBe('COMPLETE');
   });
 

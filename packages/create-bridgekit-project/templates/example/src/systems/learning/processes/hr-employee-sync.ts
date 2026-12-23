@@ -76,11 +76,12 @@ import type {
   PollingDriver,
 } from '../../hr/sync/polling-driver.js';
 import {
-  admitHrEmployeePollingSource,
-  createHrEmployeePollingSource,
-  pollHrEmployeeLifecycle,
-  type HrEmployeePollingSource,
+  admitHrEmployeePollingDriver,
+  resolveHrEmployeePollingDriver,
 } from '../../hr/sync/hr-employee-polling-source.js';
+import {
+  pollHrEmployees,
+} from '../../hr/sync/employee-polling.js';
 const materializationSchema = z.object({
   id: z.number().int().positive(),
   employeeId: z.string().trim().min(1).optional(),
@@ -138,8 +139,7 @@ export interface HrEmployeeSyncAction {
 
 export interface RunHrEmployeeSyncOptions {
   appDatabase: EmployeeSyncPersistence;
-  hrPollingDriver?: PollingDriver;
-  hrEmployeePollingSource?: HrEmployeePollingSource;
+  hrPollingDriver: PollingDriver;
   connectionType?: PollingConnectionType;
   processName?: string;
   syncRunId?: string;
@@ -184,8 +184,7 @@ export async function processSyncClaim(
     throw new Error('hr-employees-learning requires an HR connection');
   }
   const mockOutbound = process.env.MOCK_OUTBOUND === 'true';
-  const admittedSource = admitHrEmployeePollingSource({
-    appDatabase: database,
+  const admittedDriver = admitHrEmployeePollingDriver({
     connections,
     mockOutbound,
   });
@@ -196,9 +195,8 @@ export async function processSyncClaim(
     async (sessions) => {
       const result = await runHrEmployeeSync({
         appDatabase: database,
-        hrEmployeePollingSource: admittedSource
-          ?? createHrEmployeePollingSource({
-            appDatabase: database,
+        hrPollingDriver: admittedDriver
+          ?? resolveHrEmployeePollingDriver({
             connections,
             databaseSessions: sessions,
             mockOutbound,
@@ -238,12 +236,9 @@ export async function runHrEmployeeSync(
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: options.preserveMappings ?? true,
   };
-  const polling = await pollHrEmployeeLifecycle({
+  const polling = await pollHrEmployees({
     appDatabase: database,
-    hrEmployeePollingSource: options.hrEmployeePollingSource,
-    ...(options.hrPollingDriver === undefined
-      ? {}
-      : { hrPollingDriver: options.hrPollingDriver }),
+    hrPollingDriver: options.hrPollingDriver,
     connectionType: options.connectionType,
     ...pollingContext,
   });

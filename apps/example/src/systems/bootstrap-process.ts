@@ -9,8 +9,8 @@ import type {
 } from '@niceandjunky/bridgekit-engine';
 import { HttpLearningEmployeeSource } from '../drivers/cornerstone/learning-employee-source.js';
 import {
-  admitHrEmployeePollingSource,
-  createHrEmployeePollingSource,
+  admitHrEmployeePollingDriver,
+  resolveHrEmployeePollingDriver,
 } from './hr/sync/hr-employee-polling-source.js';
 import {
   DatabaseLearningEmployeeSnapshotSource,
@@ -34,8 +34,7 @@ export async function processSyncBootstrap(
 ): Promise<void> {
   if (processName !== PROCESS_NAME) return;
   const mockOutbound = process.env.MOCK_OUTBOUND === 'true';
-  const admittedSource = admitHrEmployeePollingSource({
-    appDatabase: database,
+  const admittedDriver = admitHrEmployeePollingDriver({
     connections,
     mockOutbound,
   });
@@ -52,9 +51,8 @@ export async function processSyncBootstrap(
       await runEmployeeBootstrap({
         appDatabase: database,
         targetConnectionType: learning.type,
-        hrEmployeePollingSource: admittedSource
-          ?? createHrEmployeePollingSource({
-            appDatabase: database,
+        hrPollingDriver: admittedDriver
+          ?? resolveHrEmployeePollingDriver({
             connections,
             databaseSessions: sessions,
             mockOutbound,
@@ -95,9 +93,8 @@ export function createSyncBootstrapRefreshProcess(
     refresh: async (input) => {
       const mockOutbound = options.mockOutbound
         ?? process.env.MOCK_OUTBOUND === 'true';
-      const admittedSource = input.snapshot === 'source'
-        ? admitHrEmployeePollingSource({
-          appDatabase: context,
+      const admittedDriver = input.snapshot === 'source'
+        ? admitHrEmployeePollingDriver({
           connections,
           mockOutbound,
         })
@@ -114,9 +111,8 @@ export function createSyncBootstrapRefreshProcess(
           const snapshotSources = input.snapshot === 'source'
             ? {
                 refreshSnapshot: 'source' as const,
-                hrEmployeePollingSource: admittedSource
-                  ?? createHrEmployeePollingSource({
-                    appDatabase: context,
+                hrPollingDriver: admittedDriver
+                  ?? resolveHrEmployeePollingDriver({
                     connections,
                     databaseSessions: sessions,
                     mockOutbound,
