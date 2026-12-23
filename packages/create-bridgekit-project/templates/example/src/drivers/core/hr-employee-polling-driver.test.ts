@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import {
   coreHrEmployeePollingDriverContribution,
 } from '../../index.js';
@@ -9,6 +16,10 @@ import {
 import * as coreModule from './hr-employee-polling-driver.js';
 
 describe('Core HR Employee Polling Driver contribution', () => {
+  beforeEach(() => {
+    vi.stubEnv('MOCK_OUTBOUND', 'false');
+  });
+
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -71,7 +82,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     vi.stubGlobal('fetch', fetchRequest);
     const registry = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ], { mockOutbound: false });
+    ]);
     const driver = registry.resolve({
       system: 'hr',
       connectionType: 'api',
@@ -178,7 +189,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
       ));
       const driver = createPollingDriverRegistry([
         coreHrEmployeePollingDriverContribution,
-      ], { mockOutbound: false }).resolve({
+      ]).resolve({
         system: 'hr',
         connectionType: 'api',
         driverId: 'core-v2',
@@ -209,7 +220,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     ));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ], { mockOutbound: false }).resolve({
+    ]).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',
@@ -263,7 +274,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
       ));
       const driver = createPollingDriverRegistry([
         coreHrEmployeePollingDriverContribution,
-      ], { mockOutbound: false }).resolve({
+      ]).resolve({
         system: 'hr',
         connectionType: 'api',
         driverId: 'core-v2',
@@ -302,7 +313,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     ));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ], { mockOutbound: false }).resolve({
+    ]).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',
@@ -336,7 +347,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     ));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ], { mockOutbound: false }).resolve({
+    ]).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',
@@ -425,7 +436,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     ));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ], { mockOutbound: false }).resolve({
+    ]).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',
@@ -448,7 +459,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     vi.stubGlobal('fetch', fetchRequest);
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ], { mockOutbound: false }).resolve({
+    ]).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',
@@ -500,7 +511,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
       })));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ], { mockOutbound: false }).resolve({
+    ]).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',

@@ -19,11 +19,7 @@ describe('Polling Driver registry', () => {
       driverId: 'sqlite',
       create: factory,
     };
-    const factoryContext = { transport: 'fixture' };
-    const registry = createPollingDriverRegistry(
-      [contribution],
-      factoryContext,
-    );
+    const registry = createPollingDriverRegistry([contribution]);
 
     expect(registry.resolve({
       system: 'hr',
@@ -35,7 +31,6 @@ describe('Polling Driver registry', () => {
       driverId: 'sqlite',
     }));
     expect(factory).toHaveBeenCalledOnce();
-    expect(factory).toHaveBeenCalledWith(factoryContext);
   });
 
   it('rejects duplicate and missing exact selections', () => {

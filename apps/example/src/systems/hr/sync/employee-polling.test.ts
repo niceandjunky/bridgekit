@@ -151,6 +151,7 @@ describe('polling processes', () => {
   });
 
   it('publishes only a complete Core Polling Driver scan', async () => {
+    vi.stubEnv('MOCK_OUTBOUND', 'false');
     vi.stubEnv('HR_API_URL', 'https://tenant.core-software.co.uk/api/v2');
     vi.stubEnv('HR_API_TOKEN', 'fixture-secret');
     vi.stubGlobal('fetch', vi.fn<typeof fetch>()
@@ -180,7 +181,7 @@ describe('polling processes', () => {
       }), { status: 200 })));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ], { mockOutbound: false }).resolve({
+    ]).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',
