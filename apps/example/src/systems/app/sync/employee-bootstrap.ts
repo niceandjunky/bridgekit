@@ -16,9 +16,6 @@ import type {
 } from '@niceandjunky/bridgekit-engine';
 import type { ContractRegistry } from '@niceandjunky/bridgekit-engine';
 import {
-  type HrEmployeeSource,
-} from '../../hr/sync/employee-polling.js';
-import {
   pollEmployeeSnapshot,
   type EmployeeSnapshotSource,
 } from './employee-snapshot.js';
@@ -110,21 +107,18 @@ export type RunEmployeeBootstrapOptions =
   RunEmployeeBootstrapBaseOptions & (
     | {
         refreshSnapshot?: undefined;
-        hrEmployeeSource?: HrEmployeeSource;
         hrPollingDriver?: PollingDriver;
         hrEmployeePollingSource?: HrEmployeePollingSource;
         learningEmployeeSource: EmployeeSnapshotSource;
       }
     | {
         refreshSnapshot: 'source';
-        hrEmployeeSource?: HrEmployeeSource;
         hrPollingDriver?: PollingDriver;
         hrEmployeePollingSource?: HrEmployeePollingSource;
         learningEmployeeSource?: EmployeeSnapshotSource;
       }
     | {
         refreshSnapshot: 'target';
-        hrEmployeeSource?: HrEmployeeSource;
         hrPollingDriver?: PollingDriver;
         hrEmployeePollingSource?: HrEmployeePollingSource;
         learningEmployeeSource: EmployeeSnapshotSource;
@@ -370,7 +364,6 @@ export async function runEmployeeBootstrap(
   }
 
   try {
-    const hrEmployeeSource = options.hrEmployeeSource;
     const hrPollingDriver = options.hrPollingDriver;
     const hrEmployeePollingSource = options.hrEmployeePollingSource;
     const learningEmployeeSource = options.learningEmployeeSource;
@@ -379,8 +372,7 @@ export async function runEmployeeBootstrap(
       sourcePollingRunId = retainedSnapshots!.sourcePollingRunId;
     } else {
       if (
-        hrEmployeeSource === undefined
-        && hrPollingDriver === undefined
+        hrPollingDriver === undefined
         && hrEmployeePollingSource === undefined
       ) {
         throwMissingRefreshSource('HR');
@@ -393,9 +385,7 @@ export async function runEmployeeBootstrap(
       const polling = await pollHrEmployeeLifecycle({
         appDatabase: database,
         hrEmployeePollingSource,
-        ...(hrPollingDriver === undefined
-          ? { hrEmployeeSource: hrEmployeeSource! }
-          : { hrPollingDriver }),
+        ...(hrPollingDriver === undefined ? {} : { hrPollingDriver }),
         connectionType: options.sourceConnectionType,
         ...pollingContext,
       });

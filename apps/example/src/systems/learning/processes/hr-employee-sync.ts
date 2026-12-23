@@ -34,9 +34,6 @@ import type {
 import {
   markSyncLogsStateEffect,
 } from '../../app/sync/effects.js';
-import {
-  type HrEmployeeSource,
-} from '../../hr/sync/employee-polling.js';
 import type {
   EmployeeSnapshotPersistence,
 } from '../../app/sync/employee-snapshot.js';
@@ -141,7 +138,6 @@ export interface HrEmployeeSyncAction {
 
 export interface RunHrEmployeeSyncOptions {
   appDatabase: EmployeeSyncPersistence;
-  hrEmployeeSource?: HrEmployeeSource;
   hrPollingDriver?: PollingDriver;
   hrEmployeePollingSource?: HrEmployeePollingSource;
   connectionType?: PollingConnectionType;
@@ -246,7 +242,7 @@ export async function runHrEmployeeSync(
     appDatabase: database,
     hrEmployeePollingSource: options.hrEmployeePollingSource,
     ...(options.hrPollingDriver === undefined
-      ? { hrEmployeeSource: options.hrEmployeeSource! }
+      ? {}
       : { hrPollingDriver: options.hrPollingDriver }),
     connectionType: options.connectionType,
     ...pollingContext,

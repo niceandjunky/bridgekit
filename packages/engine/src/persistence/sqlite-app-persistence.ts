@@ -9325,6 +9325,10 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
         | undefined;
       if (completedSnapshot !== undefined) {
         this.database.prepare(`
+          DELETE FROM polling_pages
+          WHERE polling_run_id = ?
+        `).run(pollingRunId);
+        this.database.prepare(`
           DELETE FROM polling_runs
           WHERE id = ?
         `).run(pollingRunId);

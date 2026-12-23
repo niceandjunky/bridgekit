@@ -1750,7 +1750,6 @@ describe('architecture boundaries', () => {
       'systems/',
       'drivers/cornerstone/',
       'drivers/sqlite/hr-employee-snapshot-source.ts',
-      'drivers/sqlite/hr-employee-source.ts',
       'drivers/sqlite/learning-employee-snapshot-source.ts',
     ];
     const rootClientModules = modules

@@ -51,10 +51,11 @@ export interface CreateHrEmployeePollingSourceOptions
   readonly appDatabase: EmployeeSnapshotPersistence;
 }
 
-export interface PollHrEmployeeLifecycleOptions
-  extends PollHrEmployeesOptions {
+export type PollHrEmployeeLifecycleOptions =
+  Omit<PollHrEmployeesOptions, 'hrPollingDriver'> & {
+  readonly hrPollingDriver?: PollingDriver;
   readonly hrEmployeePollingSource?: HrEmployeePollingSource;
-}
+};
 
 export async function pollHrEmployeeLifecycle(
   options: PollHrEmployeeLifecycleOptions,
@@ -66,7 +67,13 @@ export async function pollHrEmployeeLifecycle(
       preserveMappings: options.preserveMappings,
     });
   }
-  return pollHrEmployees(options);
+  if (options.hrPollingDriver === undefined) {
+    throw new Error('HR polling requires hrPollingDriver');
+  }
+  return pollHrEmployees({
+    ...options,
+    hrPollingDriver: options.hrPollingDriver,
+  });
 }
 
 export function createHrEmployeePollingSource(

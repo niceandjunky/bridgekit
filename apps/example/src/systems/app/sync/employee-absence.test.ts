@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { createHrEmployeePollingDriverFixture } from '../../../../test/fixtures/hr-employee-polling-driver.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DatabaseConnection } from '../../../../../../packages/engine/src/persistence/database.js';
 import {
@@ -54,7 +55,7 @@ describe('Employee absence planning', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 210,
           employeeId: 'EMP-210',
@@ -62,7 +63,7 @@ describe('Employee absence planning', () => {
           lastName: 'Only',
           email: 'source-only@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [],
       },
@@ -85,9 +86,9 @@ describe('Employee absence planning', () => {
 
     await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [],
-      },
+      }),
       syncRunId: 'normal-sync-source-only-absence',
       allowEmptySnapshot: true,
     });
@@ -124,7 +125,7 @@ describe('Employee absence planning', () => {
       databases.push(database);
       const report = await runEmployeeBootstrap({
         appDatabase: database,
-        hrEmployeeSource: {
+        hrPollingDriver: createHrEmployeePollingDriverFixture({
           listEmployees: () => [{
             id: 211,
             employeeId: 'EMP-211',
@@ -132,7 +133,7 @@ describe('Employee absence planning', () => {
             lastName: 'Employee',
             email: 'protected@example.com',
           }],
-        },
+        }),
         learningEmployeeSource: {
           listEmployees: () => [{
             id: 'learning-211',
@@ -154,9 +155,9 @@ describe('Employee absence planning', () => {
 
       await expect(runHrEmployeeSync({
         appDatabase: database,
-        hrEmployeeSource: {
+        hrPollingDriver: createHrEmployeePollingDriverFixture({
           listEmployees,
-        },
+        }),
         syncRunId: `rejected-${_name}-snapshot`,
       })).rejects.toThrow();
 
