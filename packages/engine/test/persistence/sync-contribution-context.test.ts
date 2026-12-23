@@ -216,6 +216,58 @@ describe('Sync persistence contribution context', () => {
       }
     });
 
+  it('preserves the polling progress parsing error as the public cause',
+    async () => {
+      const database = initializeDatabase(':memory:');
+      try {
+        database.exec(`
+          INSERT INTO systems (id, name, type)
+          VALUES ('source', 'Source', 'api');
+          INSERT INTO entities (id, name, zod_schema)
+          VALUES ('record', 'Record', '{}');
+          INSERT INTO polling_runs (
+            id, system_id, entity_id, sync_run_id, record_count, status
+          ) VALUES (
+            'corrupt-progress',
+            'source',
+            'record',
+            'sync-run',
+            0,
+            'RUNNING'
+          );
+          INSERT INTO polling_pages (
+            polling_run_id, page_index, checkpoint_before,
+            checkpoint_after, records
+          ) VALUES (
+            'corrupt-progress',
+            0,
+            NULL,
+            '{"page":1}',
+            'not-json'
+          );
+        `);
+
+        const error = await database.sync.acquirePolling({
+          pollingRunId: 'corrupt-progress',
+          system: { id: 'source', name: 'Source', connectionType: 'api' },
+          entity: { id: 'record', name: 'Record', schema: {} },
+          syncRunId: 'sync-run',
+          failureName: 'Polling failed',
+          emptySnapshotMessage: 'Polling was empty',
+          loadRecords: async () => [],
+        }).then(
+          () => undefined,
+          (reason: unknown) => reason,
+        );
+
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error & { cause?: unknown }).cause)
+          .toBeInstanceOf(SyntaxError);
+      } finally {
+        database.close();
+      }
+    });
+
   it('persists a snapshot contribution failure as Poll Run failure', async () => {
     const database = initializeDatabase(':memory:');
     try {

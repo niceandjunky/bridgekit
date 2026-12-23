@@ -7,6 +7,7 @@ import type {
 import type {
   BeginSyncBootstrapInput,
   CompleteSyncProcessInput,
+  NormalizedPollingDiagnostic,
   PersistedSyncBootstrapRun,
   PersistedSyncBootstrapSnapshots,
   PersistedSyncLog,
@@ -58,6 +59,7 @@ import { hasSqlitePersistenceOperations } from './sqlite-shared.js';
 export interface SqliteSyncPersistenceStorage
   extends SqlitePersistenceStorage {
   readonly tarStorage: SqliteTarStorage;
+  transaction<Result>(operation: () => Result): () => Result;
   ensurePollingEntities(
     system: PollingSystemRegistration,
     entity: PollingEntityRegistration,
@@ -163,6 +165,7 @@ export interface SqliteSyncPersistenceStorage
   >;
   recordSyncProcess(input: RecordSyncProcessInput): void;
   completeSyncProcess(input: CompleteSyncProcessInput): void;
+  advanceSyncBootstrapIfReady(bootstrapRunId: string): void;
   failReconciliationRun(runId: string, message: string): void;
   getLatestCompletePollingRunId(
     systemId: string,
@@ -1043,6 +1046,92 @@ export function createSqliteSyncStorageCapabilities(
           expectedRows: 1,
         }),
       }),
+      loadProgress: ({ pollingRunId }) => {
+        const run = persistence.prepare(`
+          SELECT checkpoint, diagnostics, next_attempt_at, attempt_count
+          FROM polling_runs
+          WHERE id = ?
+        `).get<{
+          checkpoint: string | null;
+          diagnostics: string | null;
+          next_attempt_at: string | null;
+          attempt_count: number;
+        }>(pollingRunId);
+        const pages = persistence.prepare(`
+          SELECT page_index, checkpoint_after, records
+          FROM polling_pages
+          WHERE polling_run_id = ?
+          ORDER BY page_index ASC
+        `).all<{
+          page_index: number;
+          checkpoint_after: string | null;
+          records: string;
+        }>(pollingRunId);
+        const records = pages.flatMap((page) =>
+          JSON.parse(page.records) as PollingRecord[]
+        );
+        const latest = pages.at(-1);
+        return {
+          checkpoint: run?.checkpoint === null || run?.checkpoint === undefined
+            ? undefined
+            : JSON.parse(run.checkpoint),
+          records,
+          nextPageIndex: latest === undefined
+            ? 0
+            : latest.page_index + 1,
+          terminal: latest?.checkpoint_after === null,
+          attemptCount: run?.attempt_count ?? 0,
+          ...(run?.diagnostics === null || run?.diagnostics === undefined
+            ? {}
+            : {
+                diagnostic: JSON.parse(
+                  run.diagnostics,
+                ) as NormalizedPollingDiagnostic,
+              }),
+          ...(run?.next_attempt_at === null ||
+            run?.next_attempt_at === undefined
+            ? {}
+            : { nextAttemptAt: run.next_attempt_at }),
+        };
+      },
+      stagePage: (effect) => {
+        const affectedRows = persistence.transaction(() => {
+          const staged = persistence.prepare(`
+            INSERT OR REPLACE INTO polling_pages (
+              polling_run_id,
+              page_index,
+              checkpoint_before,
+              checkpoint_after,
+              records
+            ) VALUES (?, ?, ?, ?, ?)
+          `).run(
+            effect.pollingRunId,
+            effect.pageIndex,
+            effect.checkpointBefore === undefined
+              ? null
+              : JSON.stringify(effect.checkpointBefore),
+            effect.checkpointAfter === undefined
+              ? null
+              : JSON.stringify(effect.checkpointAfter),
+            JSON.stringify(effect.records),
+          );
+          persistence.prepare(`
+            UPDATE polling_runs
+            SET checkpoint = ?
+            WHERE id = ?
+          `).run(
+            effect.checkpointAfter === undefined
+              ? null
+              : JSON.stringify(effect.checkpointAfter),
+            effect.pollingRunId,
+          );
+          return staged.changes;
+        })();
+        return {
+          kind: 'APPLIED' as const,
+          affectedRows,
+        };
+      },
       loadPrerequisite: (input) => runSyncStorageOperation({
         operation: {
           dialect: 'sqlite',

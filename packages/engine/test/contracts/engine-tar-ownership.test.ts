@@ -141,7 +141,7 @@ describe('Engine TAR ownership', () => {
       ), 'utf8');
       const sqlite = readFileSync(join(
         process.cwd(),
-        'packages/engine/src/persistence/sqlite-app-persistence.ts',
+        'packages/engine/src/persistence/sqlite-sync-persistence.ts',
       ), 'utf8');
       const remoteActivation = activationRegion(
         remote,
