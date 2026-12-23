@@ -17,6 +17,13 @@ import {
   type PollingDriver,
   type PollingDriverFactoryContext,
 } from './polling-driver.js';
+import {
+  pollHrEmployees,
+  type PollHrEmployeesResult,
+} from './employee-polling.js';
+import type {
+  EmployeeSnapshotPersistence,
+} from '../../app/sync/employee-snapshot.js';
 
 export interface ResolveHrEmployeePollingDriverOptions {
   readonly connections: SystemConnections;
@@ -24,6 +31,60 @@ export interface ResolveHrEmployeePollingDriverOptions {
     Record<string, DatabaseAdapterSession>
   >;
   readonly mockOutbound?: boolean;
+}
+
+export interface HrEmployeePollingContext {
+  readonly syncRunId?: string;
+  readonly allowEmptySnapshot?: boolean;
+  readonly preserveMappings?: boolean;
+}
+
+export interface HrEmployeePollingSource {
+  poll(
+    context: HrEmployeePollingContext,
+  ): Promise<PollHrEmployeesResult>;
+}
+
+export interface CreateHrEmployeePollingSourceOptions
+  extends ResolveHrEmployeePollingDriverOptions {
+  readonly appDatabase: EmployeeSnapshotPersistence;
+}
+
+export function createHrEmployeePollingSource(
+  options: CreateHrEmployeePollingSourceOptions,
+): HrEmployeePollingSource {
+  return createHrEmployeePollingSourceFromDriver(
+    options,
+    resolveHrEmployeePollingDriver(options),
+  );
+}
+
+export function admitHrEmployeePollingSource(
+  options: Omit<
+    CreateHrEmployeePollingSourceOptions,
+    'databaseSessions'
+  >,
+): HrEmployeePollingSource | undefined {
+  const driver = admitHrEmployeePollingDriver(options);
+  return driver === undefined
+    ? undefined
+    : createHrEmployeePollingSourceFromDriver(options, driver);
+}
+
+function createHrEmployeePollingSourceFromDriver(
+  options: CreateHrEmployeePollingSourceOptions
+    | Omit<CreateHrEmployeePollingSourceOptions, 'databaseSessions'>,
+  driver: PollingDriver,
+): HrEmployeePollingSource {
+  const connection = options.connections.hr;
+  return {
+    poll: (context) => pollHrEmployees({
+      appDatabase: options.appDatabase,
+      hrPollingDriver: driver,
+      connectionType: connection?.type === 'api' ? 'api' : 'sqlite',
+      ...context,
+    }),
+  };
 }
 
 export function admitHrEmployeePollingDriver(

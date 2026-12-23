@@ -80,8 +80,9 @@ import type {
   PollingDriver,
 } from '../../hr/sync/polling-driver.js';
 import {
-  admitHrEmployeePollingDriver,
-  resolveHrEmployeePollingDriver,
+  admitHrEmployeePollingSource,
+  createHrEmployeePollingSource,
+  type HrEmployeePollingSource,
 } from '../../hr/sync/hr-employee-polling-source.js';
 const materializationSchema = z.object({
   id: z.number().int().positive(),
@@ -142,11 +143,13 @@ export interface RunHrEmployeeSyncOptions {
   appDatabase: EmployeeSyncPersistence;
   hrEmployeeSource?: HrEmployeeSource;
   hrPollingDriver?: PollingDriver;
+  hrEmployeePollingSource?: HrEmployeePollingSource;
   connectionType?: PollingConnectionType;
   processName?: string;
   syncRunId?: string;
   triggerId?: string;
   allowEmptySnapshot?: boolean;
+  preserveMappings?: boolean;
 }
 
 export interface EmployeeSyncPersistence extends EmployeeSnapshotPersistence {
@@ -185,7 +188,8 @@ export async function processSyncClaim(
     throw new Error('hr-employees-learning requires an HR connection');
   }
   const mockOutbound = process.env.MOCK_OUTBOUND === 'true';
-  const admittedDriver = admitHrEmployeePollingDriver({
+  const admittedSource = admitHrEmployeePollingSource({
+    appDatabase: database,
     connections,
     mockOutbound,
   });
@@ -196,10 +200,9 @@ export async function processSyncClaim(
     async (sessions) => {
       const result = await runHrEmployeeSync({
         appDatabase: database,
-        connectionType:
-          connection.type === 'sqlite' ? 'sqlite' : 'api',
-        hrPollingDriver: admittedDriver
-          ?? resolveHrEmployeePollingDriver({
+        hrEmployeePollingSource: admittedSource
+          ?? createHrEmployeePollingSource({
+            appDatabase: database,
             connections,
             databaseSessions: sessions,
             mockOutbound,
@@ -234,16 +237,21 @@ export async function runHrEmployeeSync(
   const database = options.appDatabase;
   const syncRunId = options.syncRunId ?? randomUUID();
   const transactionId = options.triggerId ?? randomUUID();
-  const polling = await pollHrEmployees({
-    appDatabase: database,
-    ...(options.hrPollingDriver === undefined
-      ? { hrEmployeeSource: options.hrEmployeeSource! }
-      : { hrPollingDriver: options.hrPollingDriver }),
-    connectionType: options.connectionType,
+  const pollingContext = {
     syncRunId,
     allowEmptySnapshot: options.allowEmptySnapshot,
-    preserveMappings: true,
-  });
+    preserveMappings: options.preserveMappings ?? true,
+  };
+  const polling = options.hrEmployeePollingSource === undefined
+    ? await pollHrEmployees({
+        appDatabase: database,
+        ...(options.hrPollingDriver === undefined
+          ? { hrEmployeeSource: options.hrEmployeeSource! }
+          : { hrPollingDriver: options.hrPollingDriver }),
+        connectionType: options.connectionType,
+        ...pollingContext,
+      })
+    : await options.hrEmployeePollingSource.poll(pollingContext);
   const aggregate = await database.sync.applyProcessContribution<
     z.infer<typeof hrEmployeeSyncContributionInputSchema>,
     HrEmployeeSyncContributionInvariant
