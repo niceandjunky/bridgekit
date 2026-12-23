@@ -12,6 +12,8 @@ const TEMPLATE_ROOT =
 const TEMPLATE_SOURCE_ROOT = `${TEMPLATE_ROOT}/src`;
 const PRIVATE_SOURCE_DIGEST_PATH =
   'scripts/template-private-source-digests.json';
+const REVIEWED_TEMPLATE_PATHS =
+  'scripts/reviewed-initializer-template-paths.json';
 const REQUIRED_TEMPLATE_FILES = [
   '.env.example',
   'gitignore',
@@ -198,6 +200,57 @@ function auditRequiredFiles(repositoryRoot) {
   return failures;
 }
 
+function auditReviewedTemplatePaths(repositoryRoot) {
+  const manifestPath = path.join(repositoryRoot, REVIEWED_TEMPLATE_PATHS);
+  if (!existsSync(manifestPath)) {
+    return [`missing reviewed template manifest: ${REVIEWED_TEMPLATE_PATHS}`];
+  }
+
+  let reviewedPaths;
+  try {
+    reviewedPaths = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return [`invalid reviewed template manifest: ${REVIEWED_TEMPLATE_PATHS}`];
+    }
+    throw error;
+  }
+
+  if (
+    !Array.isArray(reviewedPaths)
+    || reviewedPaths.some((filePath) =>
+      typeof filePath !== 'string'
+      || !filePath.startsWith('templates/')
+    )
+    || new Set(reviewedPaths).size !== reviewedPaths.length
+  ) {
+    return [`invalid reviewed template manifest: ${REVIEWED_TEMPLATE_PATHS}`];
+  }
+
+  const reviewedPathSet = new Set(reviewedPaths);
+  const actualPaths = [
+    ...walkFiles(path.join(
+      repositoryRoot,
+      'packages/create-bridgekit-project/templates',
+    )),
+  ]
+    .map((filePath) => relative(
+      path.join(repositoryRoot, 'packages/create-bridgekit-project'),
+      filePath,
+    ))
+    .sort();
+  const actualPathSet = new Set(actualPaths);
+
+  return [
+    ...reviewedPaths
+      .filter((filePath) => !actualPathSet.has(filePath))
+      .map((filePath) => `reviewed template file missing: ${filePath}`),
+    ...actualPaths
+      .filter((filePath) => !reviewedPathSet.has(filePath))
+      .map((filePath) => `unreviewed template file: ${filePath}`),
+  ];
+}
+
 function auditPackageManifest(repositoryRoot) {
   const relativePath = 'package.json';
   const manifestPath = path.join(repositoryRoot, TEMPLATE_ROOT, relativePath);
@@ -283,6 +336,7 @@ function auditTemplate() {
     ...auditMirrors(repositoryRoot),
     ...auditPrivateVerificationSources(repositoryRoot),
     ...auditRequiredFiles(repositoryRoot),
+    ...auditReviewedTemplatePaths(repositoryRoot),
     ...auditPackageManifest(repositoryRoot),
     ...auditSanitation(repositoryRoot),
   ];
