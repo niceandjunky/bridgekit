@@ -73,12 +73,35 @@ describe('Engine TAR ownership', () => {
 
     const persistence = readFileSync(path.join(
       packageRoot,
-      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-sync-persistence-storage.ts',
     ), 'utf8');
     expect(persistence).toContain('createSqliteTarStorage');
     expect(persistence).toContain('this.tarStorage.tar');
 
     assertNoComposedTarLifecycle(storagePath);
+  });
+
+  it('keeps the SQLite entry module free of concrete persistence SQL', () => {
+    const facadeSource = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/sqlite-app-persistence.ts',
+    ), 'utf8');
+    expect(facadeSource).not.toMatch(
+      /\b(?:SELECT|INSERT INTO|UPDATE|DELETE FROM)\b/u,
+    );
+
+    for (const relativePath of [
+      'src/persistence/sqlite-schema.ts',
+      'src/persistence/sqlite-tar-storage.ts',
+      'src/persistence/sqlite-sync-storage.ts',
+      'src/persistence/sqlite-sync-persistence-storage.ts',
+      'src/persistence/sqlite-bootstrap-storage.ts',
+    ]) {
+      expect(readFileSync(
+        path.join(packageRoot, relativePath),
+        'utf8',
+      )).toMatch(/\b(?:SELECT|INSERT INTO|UPDATE|DELETE FROM)\b/u);
+    }
   });
 
   it('removes the legacy TAR forwarding boundary', () => {
@@ -142,6 +165,7 @@ describe('Engine TAR ownership', () => {
 
     for (const relativePath of [
       'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-sync-persistence-storage.ts',
       'src/persistence/sqlite-tar-repository.ts',
       'src/persistence/remote-app-persistence.ts',
       'src/persistence/remote-app-persistence-execution-contract.ts',
@@ -185,6 +209,7 @@ describe('Engine TAR ownership', () => {
       'src/persistence/remote-app-persistence-execution-contract.ts',
       'src/persistence/remote-app-persistence.ts',
       'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-sync-persistence-storage.ts',
       'src/persistence/sqlite-tar-repository.ts',
       'src/persistence/sqlite-tar-storage.ts',
     ];
@@ -218,7 +243,7 @@ describe('Engine remaining persistence ownership', () => {
       ],
     );
     assertAllFunctionsCall(
-      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-sync-persistence-storage.ts',
       [
         ['replaceMapping', 'getSyncEngineIdentityState'],
         ['archiveMapping', 'getSyncEngineIdentityState'],
@@ -314,7 +339,7 @@ describe('Engine remaining persistence ownership', () => {
     );
 
     assertFunctionCalls(
-      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-sync-persistence-storage.ts',
       [
         ['archiveSupersededReconciliationMappings', [
           'selectEngineSupersededMappingIds',
@@ -322,7 +347,7 @@ describe('Engine remaining persistence ownership', () => {
       ],
     );
     for (const relativePath of [
-      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-sync-persistence-storage.ts',
       'src/persistence/remote-app-persistence.ts',
     ]) {
       assertFunctionsDelegateEngineRetention(
@@ -398,6 +423,7 @@ describe('Engine remaining persistence ownership', () => {
 
     for (const relativePath of [
       'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-sync-persistence-storage.ts',
       'src/persistence/remote-sync-cleanup.ts',
       'src/persistence/mysql-app-persistence-execution.ts',
       'src/persistence/postgres-app-persistence-execution.ts',
@@ -501,6 +527,7 @@ describe('Engine remaining persistence ownership', () => {
 
     const dialectAdapters = [
       'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-sync-persistence-storage.ts',
       'src/persistence/remote-sync-persistence.ts',
       'src/persistence/remote-sync-cleanup.ts',
       'src/persistence/mysql-app-persistence-execution.ts',
@@ -520,7 +547,10 @@ describe('Engine remaining persistence ownership', () => {
       }
     }
     expect(readFileSync(
-      path.join(packageRoot, 'src/persistence/sqlite-app-persistence.ts'),
+      path.join(
+        packageRoot,
+        'src/persistence/sqlite-sync-persistence-storage.ts',
+      ),
       'utf8',
     )).not.toMatch(/executeEngineMapping(?:Replacement|Archival)\(/u);
     expect(readFileSync(
