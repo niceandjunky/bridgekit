@@ -37,7 +37,7 @@ export interface PollHrEmployeesOptions {
   appDatabase: EmployeeSnapshotPersistence;
   hrEmployeeSource?: HrEmployeeSource;
   hrPollingDriver?: PollingDriver;
-  connectionType?: DatabaseConnectionType;
+  connectionType?: DatabaseConnectionType | 'api';
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
   preserveMappings?: boolean;

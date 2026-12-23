@@ -91,6 +91,13 @@ A Poll Run represents one complete source snapshot attempt. Only a completed
 Poll Run can publish records to reconciliation. Polling is unfiltered; pagination
 is a driver detail, not a partial-snapshot boundary.
 
+Completion does not imply stronger snapshot isolation than the selected Source
+System provides. The example Core Software v2 HR Driver performs an eventual
+keyset scan ordered by `id`: inserts with greater IDs can enter before the
+terminal empty probe, while updates or deletions after a page was staged may
+remain stale until a later Poll Run. A full page is never terminal; the Driver
+must complete the empty probe before the Engine can publish the scan.
+
 Sync Log rows retain one generic record's polling identity, normalized identity
 projection, transfer projection, reconciliation state, and source representation
 needed by the process. Raw payloads are not operator output.

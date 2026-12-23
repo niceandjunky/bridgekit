@@ -167,6 +167,11 @@ npm run build
 npm run package:smoke
 ```
 
+When changing the initializer's Blank or Example template tree, run
+`npm run template:check` immediately. It checks mirror integrity and the
+reviewed template inventory; then run `npm run test:package` before proposing
+the package change to confirm the actual packed contents.
+
 The `Package Release` workflow can be dispatched manually only as a
 non-publishing dry run. Publication is triggered only by publishing a reviewed
 GitHub Release whose tag exactly matches `v<package version>`. It publishes

@@ -120,6 +120,23 @@ function createFixture(): string {
     'packages/create-bridgekit-project/templates/example/NOTICE',
     'Bridgekit\n',
   );
+  writeFixtureFile(
+    repositoryRoot,
+    'scripts/reviewed-initializer-template-paths.json',
+    JSON.stringify([
+      'templates/example/.env.example',
+      'templates/example/LICENSE',
+      'templates/example/NOTICE',
+      'templates/example/README.md',
+      'templates/example/gitignore',
+      'templates/example/package.json',
+      'templates/example/src/example.test.ts',
+      'templates/example/src/example.ts',
+      'templates/example/src/server.ts',
+      'templates/example/tsconfig.json',
+      'templates/example/vitest.config.ts',
+    ]),
+  );
 
   execFileSync('git', ['init', '--quiet'], { cwd: repositoryRoot });
   execFileSync('git', ['add', '.'], { cwd: repositoryRoot });
@@ -210,6 +227,22 @@ describe('template source CLI', () => {
     expect(output).toContain('monorepo or private Engine import: src/private.ts');
     expect(output).toContain(
       'monorepo-only package configuration: package.json',
+    );
+  });
+
+  it('rejects template files absent from the reviewed package inventory', () => {
+    const repositoryRoot = createFixture();
+    writeFixtureFile(
+      repositoryRoot,
+      'packages/create-bridgekit-project/templates/example/src/new.ts',
+      'export const value = 1;\n',
+    );
+
+    const result = runTemplateSourceCheck(repositoryRoot);
+
+    expect(result.status).toBe(1);
+    expect(`${result.stdout}${result.stderr}`).toContain(
+      'unreviewed template file: templates/example/src/new.ts',
     );
   });
 
