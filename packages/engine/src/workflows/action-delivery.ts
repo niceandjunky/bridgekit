@@ -530,6 +530,7 @@ export class ActionDelivery {
       ...outcome,
       action,
       maxAttempts: this.maxAttempts,
+      clearDeliveryResponsePayload: outcome.outcome !== 'SUCCESS',
       ...(retry === undefined
         ? {}
         : {

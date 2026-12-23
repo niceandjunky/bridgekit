@@ -112,6 +112,7 @@ export interface DeliveryAttemptRecord {
     responsePayload: unknown;
     externalId?: string;
   };
+  clearDeliveryResponsePayload?: boolean;
   retryHintMs?: number;
   delaySource?: 'server' | 'vendor' | 'fallback';
   nextAttemptAt?: string;

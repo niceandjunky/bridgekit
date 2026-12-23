@@ -1055,9 +1055,10 @@ async function updateActionFromAttempt(
       delivery_completed_at = COALESCE(?, delivery_completed_at),
       delivery_http_status = COALESCE(?, delivery_http_status),
       delivery_external_id = COALESCE(?, delivery_external_id),
-      delivery_response_payload = COALESCE(
-        ?, delivery_response_payload
-      ),
+      delivery_response_payload = CASE
+        WHEN ? THEN NULL
+        ELSE COALESCE(?, delivery_response_payload)
+      END,
       delivery_error = ?,
       delivery_next_attempt_at = ?,
       updated_at = CURRENT_TIMESTAMP
@@ -1068,6 +1069,7 @@ async function updateActionFromAttempt(
     completed?.at ?? null,
     completed?.httpStatus ?? null,
     completed?.externalId ?? null,
+    record.clearDeliveryResponsePayload === true,
     completed === undefined
       ? null
       : JSON.stringify(completed.responsePayload),

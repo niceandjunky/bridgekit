@@ -1251,6 +1251,13 @@ describe('ActionDelivery', () => {
     `).get(transactionId)).toEqual({
       response_payload: null,
     });
+    expect(db.prepare(`
+      SELECT delivery_response_payload
+      FROM actions
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      delivery_response_payload: null,
+    });
 
     clock.set('2026-12-24T12:00:00.000Z');
     await delivery.processPending();

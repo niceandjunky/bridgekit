@@ -117,6 +117,7 @@ export interface RecordActionOutcomeInput {
   readonly nextAttemptAt?: string;
   readonly retryHintMs?: number;
   readonly delaySource?: 'server' | 'vendor' | 'fallback';
+  readonly clearDeliveryResponsePayload?: boolean;
 }
 
 export interface RecordedActionOutcome {
@@ -1039,8 +1040,9 @@ function settleStaleAction(
       outcome: 'RETRY_PENDING',
       ambiguous,
       httpStatus: claimed.deliveryHttpStatus,
-      responsePayload: claimed.deliveryResponsePayload,
       message,
+      responsePayload: null,
+      clearDeliveryResponsePayload: true,
     }),
     () => undefined,
   );
@@ -1058,7 +1060,9 @@ function actionOutcomeRecord(
     status: input.outcome,
     ambiguous: input.ambiguous,
     httpStatus: input.httpStatus,
-    responsePayload: input.responsePayload,
+    responsePayload: input.clearDeliveryResponsePayload === true
+      ? null
+      : input.responsePayload,
     message: input.message,
     idempotencyKey: input.idempotencyKey ?? input.action.idempotencyKey,
     nextActionStatus: input.outcome === 'SUCCESS'
@@ -1068,6 +1072,7 @@ function actionOutcomeRecord(
         : 'PENDING' as const,
     nextPhase: input.nextPhase,
     deliveryCompleted: input.deliveryCompleted,
+    clearDeliveryResponsePayload: input.clearDeliveryResponsePayload,
     nextAttemptAt: input.outcome === 'RETRY_PENDING'
       ? input.nextAttemptAt
       : undefined,

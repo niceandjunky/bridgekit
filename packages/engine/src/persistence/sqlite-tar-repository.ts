@@ -322,7 +322,10 @@ export class SqliteTarRepository {
         delivery_completed_at = COALESCE(?, delivery_completed_at),
         delivery_http_status = COALESCE(?, delivery_http_status),
         delivery_external_id = COALESCE(?, delivery_external_id),
-        delivery_response_payload = COALESCE(?, delivery_response_payload),
+        delivery_response_payload = CASE
+          WHEN ? = 1 THEN NULL
+          ELSE COALESCE(?, delivery_response_payload)
+        END,
         delivery_error = ?,
         delivery_next_attempt_at = ?
       WHERE id = ?
@@ -332,6 +335,7 @@ export class SqliteTarRepository {
       completed?.at ?? null,
       completed?.httpStatus ?? null,
       completed?.externalId ?? null,
+      record.clearDeliveryResponsePayload ? 1 : 0,
       completed
         ? JSON.stringify(completed.responsePayload)
         : null,

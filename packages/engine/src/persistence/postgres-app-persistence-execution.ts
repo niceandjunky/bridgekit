@@ -914,19 +914,21 @@ async function updateActionFromAttempt(
       delivery_completed_at = COALESCE($3, delivery_completed_at),
       delivery_http_status = COALESCE($4, delivery_http_status),
       delivery_external_id = COALESCE($5, delivery_external_id),
-      delivery_response_payload = COALESCE(
-        $6, delivery_response_payload
-      ),
-      delivery_error = $7,
-      delivery_next_attempt_at = $8,
+      delivery_response_payload = CASE
+        WHEN $6 THEN NULL
+        ELSE COALESCE($7, delivery_response_payload)
+      END,
+      delivery_error = $8,
+      delivery_next_attempt_at = $9,
       updated_at = CURRENT_TIMESTAMP
-    WHERE id = $9
+    WHERE id = $10
   `, [
     record.nextActionStatus,
     record.nextPhase ?? record.phase,
     completed?.at ?? null,
     completed?.httpStatus ?? null,
     completed?.externalId ?? null,
+    record.clearDeliveryResponsePayload === true,
     completed === undefined
       ? null
       : JSON.stringify(completed.responsePayload),
