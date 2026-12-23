@@ -146,7 +146,7 @@ export function initializeSqliteSchema(
 
 /**
  * Migration 1: Create triggers table
- * 
+ *
  * Stores authoritative Trigger objects.
  * Schema matches ADR-0002 requirements.
  */
@@ -180,7 +180,7 @@ function createTriggersTable(db: SqliteDatabase): void {
 
 /**
  * Migration 2: Create dedup_cache table
- * 
+ *
  * Stores recently seen event IDs for deduplication.
  * 24-hour TTL is enforced by the application layer.
  * Schema matches ADR-0002 requirements.
@@ -204,7 +204,7 @@ function createDedupCacheTable(db: SqliteDatabase): void {
 
 /**
  * Migration 3: Create actions table
- * 
+ *
  * Stores Action objects from the TAR logging chain.
  * TAR sequence: Trigger -> Action -> Result
  */
@@ -237,7 +237,7 @@ function createActionsTable(db: SqliteDatabase): void {
 
 /**
  * Migration 4: Create results table
- * 
+ *
  * Stores Result objects from the TAR logging chain.
  * TAR sequence: Trigger -> Action -> Result
  */
@@ -271,11 +271,11 @@ function createResultsTable(db: SqliteDatabase): void {
 
 /**
  * Migration 5: Update triggers table with shipped_to_core_at column
- * 
+ *
  * Adds the shipped_to_core_at column to the triggers table to track
  * when triggers are shipped to Core MCP. This replaces the previously
  * named logged_to_core_at column for consistency with the Core MCP API.
- * 
+ *
  * This migration is idempotent and safe to run on existing databases.
  */
 function updateTriggersTableMigration(db: SqliteDatabase): void {
