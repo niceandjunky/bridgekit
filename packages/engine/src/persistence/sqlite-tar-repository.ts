@@ -21,7 +21,7 @@ import {
   type TarPersistence,
 } from './app-persistence-contract.js';
 
-interface SqliteTarDatabase {
+export interface SqliteTarDatabase {
   prepare(sql: string): PersistenceStatement;
 }
 

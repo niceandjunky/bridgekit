@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { DesireActionIdentity } from '../contracts/desire-generation.js';
-import type {
-  PersistenceStatement,
-  TarPersistence,
-} from './app-persistence-contract.js';
-import { SqliteTarRepository } from './sqlite-tar-repository.js';
+import type { TarPersistence } from './app-persistence-contract.js';
+import {
+  SqliteTarRepository,
+  type SqliteTarDatabase,
+} from './sqlite-tar-repository.js';
 import {
   parseSyncStorageJsonObject,
   runSyncStorageOperation,
@@ -12,10 +12,6 @@ import {
   syncStorageSnapshot,
   type SyncStorageTarMaterializationCapabilities,
 } from './sync-storage-capabilities.js';
-
-interface SqliteTarDatabase {
-  prepare(sql: string): PersistenceStatement;
-}
 
 export interface SqliteTarStorage {
   readonly tar: TarPersistence;
