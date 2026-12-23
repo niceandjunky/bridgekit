@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { createHrEmployeePollingDriverFixture } from '../../../../test/fixtures/hr-employee-polling-driver.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -21,9 +22,6 @@ import {
   processHrEmployeeSyncClaim,
   runHrEmployeeSync,
 } from './hr-employee-sync.js';
-import {
-  pollHrEmployees,
-} from '../../hr/sync/employee-polling.js';
 import {
   SyncScheduleService,
 } from '../../../../../../packages/engine/src/sync/schedule.js';
@@ -113,39 +111,31 @@ describe('HR Employee bootstrap activation', () => {
     }
   });
 
-  it('runs scheduled reconciliation through a ready HR polling source', async () => {
+  it('runs scheduled reconciliation through a ready HR Polling Driver', async () => {
     const database = await initializeDatabase(
       ':memory:',
       getPersonEmployeeRegistry(),
       personEmployeeEntityPersistence,
     );
     databases.push(database);
-    const poll = vi.fn(async (context) => pollHrEmployees({
-      appDatabase: database,
-      hrEmployeeSource: {
-        listEmployees: () => [{
-          id: 1,
-          employeeId: 'EMP-READY',
-          firstName: 'Ready',
-          lastName: 'Source',
-          email: 'ready@example.com',
-        }],
-      },
-      ...context,
+    const pollPage = vi.fn(async () => ({
+      records: [{
+        id: 1,
+        employeeId: 'EMP-READY',
+        firstName: 'Ready',
+        lastName: 'Source',
+        email: 'ready@example.com',
+      }],
     }));
 
     const result = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeePollingSource: { poll },
+      hrPollingDriver: { pollPage },
       syncRunId: 'sync-ready-source',
       preserveMappings: true,
     });
 
-    expect(poll).toHaveBeenCalledWith({
-      syncRunId: 'sync-ready-source',
-      preserveMappings: true,
-      allowEmptySnapshot: undefined,
-    });
+    expect(pollPage).toHaveBeenCalledOnce();
     expect(result.status).toBe('COMPLETE');
   });
 
@@ -197,7 +187,7 @@ describe('HR Employee bootstrap activation', () => {
 
     const result = await runHrEmployeeSync({
       appDatabase: commandOnlyDatabase,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 1,
           employeeId: 'EMP-COMMAND',
@@ -205,7 +195,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'Employee',
           email: 'command@example.com',
         }],
-      },
+      }),
       syncRunId: 'sync-command',
     });
     await processPendingTriggers(commandOnlyDatabase);
@@ -235,7 +225,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const newer = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 301,
           employeeId: 'EMP-301',
@@ -244,14 +234,14 @@ describe('HR Employee bootstrap activation', () => {
           email: 'current@example.com',
           updatedAt: '2026-11-30T06:00:00.000Z',
         }],
-      },
+      }),
       syncRunId: 'generation-newer',
     });
     await processPendingTriggers(database);
 
     const older = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 301,
           employeeId: 'EMP-301-STALE',
@@ -260,7 +250,7 @@ describe('HR Employee bootstrap activation', () => {
           email: 'stale@example.com',
           updatedAt: '2026-11-29T06:00:00.000Z',
         }],
-      },
+      }),
       syncRunId: 'generation-older',
     });
     await processPendingTriggers(database);
@@ -300,7 +290,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const versioned = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 302,
           employeeId: 'EMP-302',
@@ -309,14 +299,14 @@ describe('HR Employee bootstrap activation', () => {
           email: 'versioned@example.com',
           updatedAt: '2026-11-30T06:00:00.000Z',
         }],
-      },
+      }),
       syncRunId: 'complete-snapshot-versioned',
     });
     await processPendingTriggers(database);
 
     const snapshot = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 302,
           employeeId: 'EMP-302',
@@ -324,7 +314,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'Authority',
           email: 'snapshot@example.com',
         }],
-      },
+      }),
       syncRunId: 'complete-snapshot-fallback',
     });
     await processPendingTriggers(database);
@@ -370,7 +360,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 42,
           employeeId: 'EMP-42',
@@ -378,7 +368,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'Lovelace',
           email: 'ada@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [],
       },
@@ -461,7 +451,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           {
             id: 1,
@@ -480,7 +470,7 @@ describe('HR Employee bootstrap activation', () => {
             department: 'Engineering',
           },
         ],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [
           {
@@ -544,7 +534,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 10,
           employeeId: 'EMP-10',
@@ -552,7 +542,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'Morgan',
           email: 'casey@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-10',
@@ -613,7 +603,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 77,
           employeeId: 'EMP-77',
@@ -621,7 +611,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'Employee',
           email: 'rollback@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [],
       },
@@ -667,7 +657,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 91,
           employeeId: 'EMP-91-NEW',
@@ -675,7 +665,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'Stable',
           email: 'identity@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-91',
@@ -742,7 +732,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           {
             id: 102,
@@ -760,7 +750,7 @@ describe('HR Employee bootstrap activation', () => {
             email: 'manager@example.com',
           },
         ],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [],
       },
@@ -864,7 +854,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 201,
           employeeId: 'EMP-201',
@@ -872,7 +862,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'Lovelace',
           email: 'ada.before@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-201',
@@ -894,7 +884,7 @@ describe('HR Employee bootstrap activation', () => {
 
     const result = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 201,
           employeeId: 'EMP-201',
@@ -902,7 +892,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'Lovelace',
           email: 'ada.after@example.com',
         }],
-      },
+      }),
       syncRunId: 'normal-sync-201',
     });
 
@@ -944,7 +934,7 @@ describe('HR Employee bootstrap activation', () => {
 
     const result = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           {
             id: 211,
@@ -962,7 +952,7 @@ describe('HR Employee bootstrap activation', () => {
             managerId: 999,
           },
         ],
-      },
+      }),
       syncRunId: 'normal-sync-missing-manager',
     });
 
@@ -1009,7 +999,7 @@ describe('HR Employee bootstrap activation', () => {
 
     const result = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           {
             id: 219,
@@ -1033,7 +1023,7 @@ describe('HR Employee bootstrap activation', () => {
             managerId: 220,
           },
         ],
-      },
+      }),
       syncRunId: 'normal-sync-reviewed-manager',
     });
 
@@ -1076,7 +1066,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           {
             id: 213,
@@ -1094,7 +1084,7 @@ describe('HR Employee bootstrap activation', () => {
             managerId: 213,
           },
         ],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [
           {
@@ -1126,7 +1116,7 @@ describe('HR Employee bootstrap activation', () => {
 
     const result = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           {
             id: 213,
@@ -1144,7 +1134,7 @@ describe('HR Employee bootstrap activation', () => {
             managerId: '   ',
           },
         ],
-      },
+      }),
       syncRunId: 'normal-sync-clear-manager',
     });
 
@@ -1174,7 +1164,7 @@ describe('HR Employee bootstrap activation', () => {
 
     await expect(runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           {
             id: 217,
@@ -1193,7 +1183,7 @@ describe('HR Employee bootstrap activation', () => {
             managerId: 217,
           },
         ],
-      },
+      }),
       syncRunId: 'normal-sync-manager-cycle',
     })).rejects.toThrow('Employee manager relationships must be acyclic');
     expect(database.prepare(`
@@ -1210,9 +1200,9 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'retained-learning-202',
@@ -1244,7 +1234,7 @@ describe('HR Employee bootstrap activation', () => {
 
     const result = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 202,
           employeeId: 'EMP-202',
@@ -1252,7 +1242,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'Hopper',
           email: 'grace@example.com',
         }],
-      },
+      }),
       syncRunId: 'normal-sync-202',
     });
 
@@ -1284,9 +1274,9 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'retained-learning-205',
@@ -1318,7 +1308,7 @@ describe('HR Employee bootstrap activation', () => {
 
     const result = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           {
             id: 203,
@@ -1341,7 +1331,7 @@ describe('HR Employee bootstrap activation', () => {
             email: 'changed@example.com',
           },
         ],
-      },
+      }),
       syncRunId: 'normal-sync-mixed',
     });
 
@@ -1405,7 +1395,7 @@ describe('HR Employee bootstrap activation', () => {
       appDatabase: database,
       bootstrapRunId: waiting.bootstrapRunId,
       syncRunId: waiting.syncRunId,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 206,
           employeeId: 'EMP-206',
@@ -1413,7 +1403,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'Employee',
           email: 'before@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-206',
@@ -1536,7 +1526,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 207,
           employeeId: 'EMP-207',
@@ -1544,7 +1534,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'MissingTarget',
           email: 'mapped@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [],
       },
@@ -1564,7 +1554,7 @@ describe('HR Employee bootstrap activation', () => {
 
     const result = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 207,
           employeeId: 'EMP-207',
@@ -1572,7 +1562,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'MissingTarget',
           email: 'mapped@example.com',
         }],
-      },
+      }),
       syncRunId: 'normal-sync-missing-target',
     });
 
@@ -1604,7 +1594,7 @@ describe('HR Employee bootstrap activation', () => {
     databases.push(database);
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 208,
           employeeId: 'EMP-208',
@@ -1612,7 +1602,7 @@ describe('HR Employee bootstrap activation', () => {
           lastName: 'Employee',
           email: 'absent@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-208',
@@ -1634,9 +1624,9 @@ describe('HR Employee bootstrap activation', () => {
 
     const result = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [],
-      },
+      }),
       syncRunId: 'normal-sync-absence',
       allowEmptySnapshot: true,
     });
@@ -1688,9 +1678,9 @@ describe('HR Employee bootstrap activation', () => {
     };
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [hrEmployee],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-209',
@@ -1717,9 +1707,9 @@ describe('HR Employee bootstrap activation', () => {
 
     const absence = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [],
-      },
+      }),
       syncRunId: 'normal-sync-returning-absence',
       allowEmptySnapshot: true,
     });
@@ -1744,14 +1734,14 @@ describe('HR Employee bootstrap activation', () => {
 
     const result = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           ...hrEmployee,
           employeeId: 'EMP-209-CHANGED',
           firstName: 'Returned',
           email: 'returned@example.com',
         }],
-      },
+      }),
       syncRunId: 'normal-sync-returning-present',
     });
     expect(result).toMatchObject({

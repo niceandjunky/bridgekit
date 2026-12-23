@@ -22,6 +22,9 @@ import {
 } from '../../apps/example/src/systems/app/processes.js';
 import { InMemoryLearningClient } from '../../apps/example/src/drivers/cornerstone/learning-client.js';
 import {
+  SqliteHrEmployeePollingDriver,
+} from '../../apps/example/src/drivers/sqlite/hr-employee-polling-driver.js';
+import {
   ActionDeliveryDriverRegistry,
 } from '@niceandjunky/bridgekit-engine';
 import { AppClientError, AppDatabaseClient } from '../../packages/engine/src/workflows/app-client.js';
@@ -308,7 +311,7 @@ describe('pluggable architecture integration', () => {
     hrDatabase = seedHrDatabase(employees);
     await pollHrEmployees({
       appDatabase: database,
-      hrDatabase,
+      hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDatabase),
       syncRunId: 'hr-poll-categorization',
     });
 
@@ -413,7 +416,7 @@ describe('pluggable architecture integration', () => {
     hrDatabase = seedHrDatabase([employee]);
     await pollHrEmployees({
       appDatabase: database,
-      hrDatabase,
+      hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDatabase),
       syncRunId: 'hr-poll-complete',
     });
     seedLearningSnapshot(database, 'complete-learning', employee);
@@ -464,7 +467,7 @@ describe('pluggable architecture integration', () => {
     ]);
     await pollHrEmployees({
       appDatabase: database,
-      hrDatabase,
+      hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDatabase),
       syncRunId: 'hr-poll-normalisation',
     });
     seedLearningSnapshot(database, 'normalised-learning', {
@@ -527,7 +530,7 @@ describe('pluggable architecture integration', () => {
     ]);
     await pollHrEmployees({
       appDatabase: database,
-      hrDatabase,
+      hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDatabase),
       syncRunId: 'hr-poll-authority',
     });
     seedLearningSnapshot(database, 'authority-learning', {
@@ -635,7 +638,7 @@ describe('pluggable architecture integration', () => {
     ]);
     await pollHrEmployees({
       appDatabase: database,
-      hrDatabase,
+      hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDatabase),
       syncRunId: 'hr-poll-duplicate-bootstrap',
     });
     seedLearningSnapshot(database, 'duplicate-learning', {
@@ -683,7 +686,7 @@ describe('pluggable architecture integration', () => {
     hrDatabase = seedHrDatabase([manager]);
     await pollHrEmployees({
       appDatabase: database,
-      hrDatabase,
+      hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDatabase),
       syncRunId: 'hr-poll-1',
     });
     seedLearningSnapshot(database, 'learning-manager-9', manager);

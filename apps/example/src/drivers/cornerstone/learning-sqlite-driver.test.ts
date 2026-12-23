@@ -16,9 +16,6 @@ import {
   DatabaseHrEmployeeSnapshotSource,
 } from '../sqlite/hr-employee-snapshot-source.js';
 import {
-  DatabaseHrEmployeeSource,
-} from '../sqlite/hr-employee-source.js';
-import {
   DatabaseLearningEmployeeSnapshotSource,
 } from '../sqlite/learning-employee-snapshot-source.js';
 import type {
@@ -175,7 +172,6 @@ describe('LearningSqliteDriver', () => {
   );
 
   it.each([
-    DatabaseHrEmployeeSource,
     DatabaseHrEmployeeSnapshotSource,
     DatabaseLearningEmployeeSnapshotSource,
   ])('reads Client-owned employee snapshots through a Database Session', async (

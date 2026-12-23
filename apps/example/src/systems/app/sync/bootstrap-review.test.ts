@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { createHrEmployeePollingDriverFixture } from '../../../../test/fixtures/hr-employee-polling-driver.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DatabaseConnection } from '../../../../../../packages/engine/src/persistence/database.js';
 import {
@@ -81,7 +82,7 @@ describe('bootstrap review', () => {
     const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 1,
           employeeId: 'EMP-1',
@@ -89,7 +90,7 @@ describe('bootstrap review', () => {
           lastName: 'Lovelace',
           email: 'hr@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-42',
@@ -161,7 +162,7 @@ describe('bootstrap review', () => {
     const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 8,
           employeeId: 'EMP-8',
@@ -169,7 +170,7 @@ describe('bootstrap review', () => {
           lastName: 'Hopper',
           email: 'source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-8',
@@ -224,9 +225,9 @@ describe('bootstrap review', () => {
     const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-only-3',
@@ -300,11 +301,11 @@ describe('bootstrap review', () => {
       appDatabase: database,
       bootstrapRunId: report.bootstrapRunId,
       syncRunId: report.syncRunId,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => {
           throw new Error('completed source snapshot should be reused');
         },
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => {
           throw new Error('completed target snapshot should be reused');
@@ -331,7 +332,7 @@ describe('bootstrap review', () => {
       appDatabase: database,
       bootstrapRunId: 'refreshable-bootstrap',
       syncRunId: 'refresh-initial',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 9,
           employeeId: 'EMP-9',
@@ -340,7 +341,7 @@ describe('bootstrap review', () => {
           email: 'hr@example.com',
           department: 'Sales',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [
           {
@@ -388,7 +389,7 @@ describe('bootstrap review', () => {
       processName: 'unrelated-bootstrap-process',
       bootstrapRunId: 'unrelated-bootstrap',
       syncRunId: 'unrelated-sync',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 90,
           employeeId: 'EMP-90',
@@ -396,7 +397,7 @@ describe('bootstrap review', () => {
           lastName: 'Source',
           email: 'unrelated-source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'unrelated-learning',
@@ -419,7 +420,7 @@ describe('bootstrap review', () => {
       bootstrapRunId: initial.bootstrapRunId,
       syncRunId: 'refresh-source',
       refreshSnapshot: 'source',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 9,
           employeeId: 'EMP-9',
@@ -428,7 +429,7 @@ describe('bootstrap review', () => {
           email: 'hr@example.com',
           department: 'Engineering',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => {
           throw new Error('Learning should not be repolled');
@@ -490,7 +491,7 @@ describe('bootstrap review', () => {
       appDatabase: database,
       bootstrapRunId: 'target-id-collision-bootstrap',
       syncRunId: 'target-id-collision-initial',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 9,
           employeeId: 'EMP-9',
@@ -499,7 +500,7 @@ describe('bootstrap review', () => {
           email: 'another@example.com',
           department: 'Finance',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 9,
@@ -535,7 +536,7 @@ describe('bootstrap review', () => {
       bootstrapRunId: initial.bootstrapRunId,
       syncRunId: 'target-id-collision-refreshed',
       refreshSnapshot: 'source',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           {
             id: 9,
@@ -554,7 +555,7 @@ describe('bootstrap review', () => {
             department: 'Engineering',
           },
         ],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => {
           throw new Error('Learning should not be repolled');
@@ -678,7 +679,7 @@ describe('bootstrap review', () => {
       appDatabase: database,
       bootstrapRunId: 'target-refresh-bootstrap',
       syncRunId: 'target-refresh-initial',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 10,
           employeeId: 'EMP-10',
@@ -686,7 +687,7 @@ describe('bootstrap review', () => {
           lastName: 'Lee',
           email: 'source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-10',
@@ -718,11 +719,11 @@ describe('bootstrap review', () => {
       bootstrapRunId: initial.bootstrapRunId,
       syncRunId: 'refresh-target',
       refreshSnapshot: 'target',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => {
           throw new Error('HR should not be repolled');
         },
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-10',
@@ -755,7 +756,7 @@ describe('bootstrap review', () => {
       appDatabase: database,
       bootstrapRunId: 'exact-retry-bootstrap',
       syncRunId: 'exact-retry-snapshots',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 12,
           employeeId: 'EMP-12',
@@ -763,7 +764,7 @@ describe('bootstrap review', () => {
           lastName: 'Retry',
           email: 'source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-12',
@@ -793,11 +794,11 @@ describe('bootstrap review', () => {
 
     const retried = await runEmployeeBootstrap({
       ...options,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => {
           throw new Error('completed HR snapshot should be reused');
         },
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => {
           throw new Error('completed Learning snapshot should be reused');
@@ -825,7 +826,7 @@ describe('bootstrap review', () => {
       appDatabase: database,
       bootstrapRunId: 'historical-reviewable-run',
       syncRunId: 'historical-reviewable-sync',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 121,
           employeeId: 'EMP-121',
@@ -833,7 +834,7 @@ describe('bootstrap review', () => {
           lastName: 'Review',
           email: 'historical-source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'historical-learning-121',
@@ -859,7 +860,7 @@ describe('bootstrap review', () => {
       appDatabase: database,
       bootstrapRunId: 'current-reviewable-run',
       syncRunId: 'current-reviewable-sync',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 122,
           employeeId: 'EMP-122',
@@ -867,7 +868,7 @@ describe('bootstrap review', () => {
           lastName: 'Review',
           email: 'current-source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'current-learning-122',
@@ -901,7 +902,7 @@ describe('bootstrap review', () => {
     const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 13,
           employeeId: 'EMP-13',
@@ -909,7 +910,7 @@ describe('bootstrap review', () => {
           lastName: 'Candidate',
           email: 'source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [
           {
@@ -961,7 +962,7 @@ describe('bootstrap review', () => {
       bootstrapRunId: report.bootstrapRunId,
       syncRunId: 'multi-candidate-refresh',
       refreshSnapshot: 'source',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 13,
           employeeId: 'EMP-13',
@@ -970,7 +971,7 @@ describe('bootstrap review', () => {
           email: 'source@example.com',
           department: 'Engineering',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => {
           throw new Error('target should not be repolled');
@@ -1071,7 +1072,7 @@ describe('bootstrap review', () => {
     const database = await createDatabase();
     const report = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 11,
           employeeId: 'EMP-11',
@@ -1079,7 +1080,7 @@ describe('bootstrap review', () => {
           lastName: 'Lovelace',
           email: 'source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [
           {

@@ -38,7 +38,6 @@
   "templates/example/src/drivers/sqlite/hr-employee-polling-driver.test.ts",
   "templates/example/src/drivers/sqlite/hr-employee-polling-driver.ts",
   "templates/example/src/drivers/sqlite/hr-employee-snapshot-source.ts",
-  "templates/example/src/drivers/sqlite/hr-employee-source.ts",
   "templates/example/src/drivers/sqlite/learning-employee-snapshot-source.ts",
   "templates/example/src/env.test.ts",
   "templates/example/src/env.ts",

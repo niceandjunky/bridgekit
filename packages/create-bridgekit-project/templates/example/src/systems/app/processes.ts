@@ -1,28 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-import {
-  SqliteHrEmployeeSource,
-} from '../../drivers/sqlite/hr-employee-source.js';
-import {
-  pollHrEmployees as pollHrEmployeesFromSource,
-  type PollHrEmployeesOptions as SourcePollOptions,
-} from '../hr/sync/employee-polling.js';
-
-export interface HrDatabase {
-  prepare(sql: string): {
-    all(...params: unknown[]): unknown[];
-  };
-}
-
-export type PollHrEmployeesOptions =
-  | SourcePollOptions
-  | (Omit<SourcePollOptions, 'hrEmployeeSource'> & {
-    hrDatabase: HrDatabase;
-  });
-
 export {
   EmployeeSchema,
+  pollHrEmployees,
   type Employee,
-  type HrEmployeeSource,
+  type PollHrEmployeesOptions,
   type PollHrEmployeesResult,
 } from '../hr/sync/employee-polling.js';
 export {
@@ -42,20 +23,3 @@ export {
   type EmployeeBootstrapProcess,
   type RunEmployeeBootstrapOptions,
 } from './sync/employee-bootstrap.js';
-
-export async function pollHrEmployees(options: PollHrEmployeesOptions) {
-  if ('hrEmployeeSource' in options) {
-    return pollHrEmployeesFromSource(options);
-  }
-  if ('hrPollingDriver' in options) {
-    return pollHrEmployeesFromSource(options);
-  }
-  if (!('hrDatabase' in options)) {
-    throw new Error('HR polling requires a source or database');
-  }
-  const { hrDatabase, ...dependencies } = options;
-  return pollHrEmployeesFromSource({
-    ...dependencies,
-    hrEmployeeSource: new SqliteHrEmployeeSource(hrDatabase),
-  });
-}

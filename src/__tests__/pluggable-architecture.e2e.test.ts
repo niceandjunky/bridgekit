@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { createHrEmployeePollingDriverFixture } from '../../apps/example/test/fixtures/hr-employee-polling-driver.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, rmdir } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
@@ -199,9 +200,9 @@ async function configureIdentityMappings(
   const report = await runEmployeeBootstrap({
     appDatabase: database,
     ...authorized,
-    hrEmployeeSource: {
+    hrPollingDriver: createHrEmployeePollingDriverFixture({
       listEmployees: () => hrEmployees,
-    },
+    }),
     learningEmployeeSource: {
       listEmployees: () => learningEmployees,
     },
@@ -651,9 +652,9 @@ describe('pluggable architecture runtime e2e', () => {
     const bootstrap = await runEmployeeBootstrap({
       appDatabase: database,
       ...authorized,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [lifecycleManager],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: async () => {
           const response = await fetch(`${learning.baseUrl}/employees`);
@@ -681,9 +682,9 @@ describe('pluggable architecture runtime e2e', () => {
   ): Promise<void> {
     const creation = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [lifecycleManager, lifecycleEmployee],
-      },
+      }),
     });
     expect(creation.status).toBe('COMPLETE');
     await waitFor(() => {
@@ -1665,7 +1666,7 @@ describe('pluggable architecture runtime e2e', () => {
     try {
       const report = await runEmployeeBootstrap({
         appDatabase: database,
-        hrEmployeeSource: { listEmployees: () => [hr] },
+        hrPollingDriver: createHrEmployeePollingDriverFixture({ listEmployees: () => [hr] }),
         learningEmployeeSource: { listEmployees: () => [learning] },
         contractRegistry: getPersonEmployeeRegistry(),
       });
@@ -1687,13 +1688,13 @@ describe('pluggable architecture runtime e2e', () => {
     const releaseBootstrapPolling = deferred();
     const interruptedBootstrap = runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: async () => {
           bootstrapPollingStarted.resolve();
           await releaseBootstrapPolling.promise;
           return [lifecycleManager];
         },
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: async () => {
           const response = await fetch(`${learning.baseUrl}/employees`);
@@ -1714,9 +1715,9 @@ describe('pluggable architecture runtime e2e', () => {
     database = runtimeDatabase();
     const bootstrap = await runEmployeeBootstrap({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [lifecycleManager],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: async () => {
           const response = await fetch(`${learning.baseUrl}/employees`);
@@ -1745,7 +1746,7 @@ describe('pluggable architecture runtime e2e', () => {
     const database = await activateLifecycle(activeRuntime, learning);
     await expect(runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: { listEmployees: () => [] },
+      hrPollingDriver: createHrEmployeePollingDriverFixture({ listEmployees: () => [] }),
     })).rejects.toThrow('empty');
     expect(database.prepare(`
       SELECT COUNT(*) AS count
@@ -1768,9 +1769,9 @@ describe('pluggable architecture runtime e2e', () => {
     let database = await activateLifecycle(initialRuntime, learning);
     const creation = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [lifecycleManager, lifecycleEmployee],
-      },
+      }),
     });
     await deliveryStarted.promise;
     database.prepare(`
@@ -1834,7 +1835,7 @@ describe('pluggable architecture runtime e2e', () => {
     await createLifecycleEmployee(database);
     const update = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           lifecycleManager,
           {
@@ -1843,7 +1844,7 @@ describe('pluggable architecture runtime e2e', () => {
             department: 'Platform',
           },
         ],
-      },
+      }),
     });
     expect(update.status).toBe('COMPLETE');
     await waitFor(() => {
@@ -1879,7 +1880,7 @@ describe('pluggable architecture runtime e2e', () => {
     await createLifecycleEmployee(database);
     const review = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           lifecycleManager,
           lifecycleEmployee,
@@ -1889,7 +1890,7 @@ describe('pluggable architecture runtime e2e', () => {
             employeeId: 'employee-conflict',
           },
         ],
-      },
+      }),
     });
     expect(review.status).toBe('PARTIAL');
     expect(database.prepare(`
@@ -1919,9 +1920,9 @@ describe('pluggable architecture runtime e2e', () => {
     await createLifecycleEmployee(database);
     const deactivation = await runHrEmployeeSync({
       appDatabase: database,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [lifecycleManager],
-      },
+      }),
     });
     await waitFor(() => {
       const row = database.prepare(`
@@ -2056,9 +2057,9 @@ describe('pluggable architecture runtime e2e', () => {
           resumedClaims.push(claim.id);
           const processed = await runHrEmployeeSync({
             appDatabase: recoveredDatabase,
-            hrEmployeeSource: {
+            hrPollingDriver: createHrEmployeePollingDriverFixture({
               listEmployees: () => [recoveredEmployee],
-            },
+            }),
             syncRunId: claim.id,
             triggerId: claim.triggerId,
           });

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { createHrEmployeePollingDriverFixture } from '../../test/fixtures/hr-employee-polling-driver.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -882,7 +883,7 @@ describe('Bootstrap CLI', () => {
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
       bootstrapRunId: 'cli-review-approval',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 21,
           employeeId: 'EMP-21',
@@ -890,7 +891,7 @@ describe('Bootstrap CLI', () => {
           lastName: 'Lovelace',
           email: 'source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-21',
@@ -1117,7 +1118,7 @@ describe('Bootstrap CLI', () => {
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
       bootstrapRunId: 'cli-apply',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 21,
           employeeId: 'EMP-21',
@@ -1125,7 +1126,7 @@ describe('Bootstrap CLI', () => {
           lastName: 'Lovelace',
           email: 'source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-21',
@@ -1356,7 +1357,7 @@ describe('Bootstrap CLI', () => {
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
       bootstrapRunId: 'cli-review-rejection',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 22,
           employeeId: 'EMP-22',
@@ -1364,7 +1365,7 @@ describe('Bootstrap CLI', () => {
           lastName: 'Hopper',
           email: 'source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [
           {
@@ -1426,9 +1427,9 @@ describe('Bootstrap CLI', () => {
       contractRegistry: getPersonEmployeeRegistry(),
       bootstrapRunId: 'cli-review-classification',
       allowEmptySnapshot: true,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-only-23',
@@ -1476,7 +1477,7 @@ describe('Bootstrap CLI', () => {
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
       bootstrapRunId: 'cli-review-stale',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 24,
           employeeId: 'EMP-24',
@@ -1485,7 +1486,7 @@ describe('Bootstrap CLI', () => {
           email: 'source@example.com',
           department: 'Sales',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-24',
@@ -1507,7 +1508,7 @@ describe('Bootstrap CLI', () => {
       bootstrapRunId: initial.bootstrapRunId,
       syncRunId: 'cli-review-stale-refresh',
       refreshSnapshot: 'source',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 24,
           employeeId: 'EMP-24',
@@ -1516,7 +1517,7 @@ describe('Bootstrap CLI', () => {
           email: 'source@example.com',
           department: 'Engineering',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => {
           throw new Error('target should not be repolled');
@@ -1556,7 +1557,7 @@ describe('Bootstrap CLI', () => {
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
       bootstrapRunId: 'cli-review-stale-revision',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 25,
           employeeId: 'EMP-25',
@@ -1564,7 +1565,7 @@ describe('Bootstrap CLI', () => {
           lastName: 'Lovelace',
           email: 'source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-25',
@@ -1649,7 +1650,7 @@ describe('Bootstrap CLI', () => {
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
       bootstrapRunId: 'cli-review-required-fields',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 25,
           employeeId: 'EMP-25',
@@ -1657,7 +1658,7 @@ describe('Bootstrap CLI', () => {
           lastName: 'Review',
           email: 'source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-25',
@@ -1720,7 +1721,7 @@ describe('Bootstrap CLI', () => {
       appDatabase: database,
       contractRegistry: getPersonEmployeeRegistry(),
       bootstrapRunId: 'cli-review-invalid-pairing',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 26,
           employeeId: 'EMP-26',
@@ -1728,7 +1729,7 @@ describe('Bootstrap CLI', () => {
           lastName: 'Pairing',
           email: 'source@example.com',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [{
           id: 'learning-generated-26',
@@ -1806,7 +1807,7 @@ describe('Bootstrap CLI', () => {
       contractRegistry: getPersonEmployeeRegistry(),
       bootstrapRunId: 'cli-refresh',
       syncRunId: 'cli-refresh-initial',
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 9,
           employeeId: 'EMP-9',
@@ -1815,7 +1816,7 @@ describe('Bootstrap CLI', () => {
           email: 'hr@example.com',
           department: 'Sales',
         }],
-      },
+      }),
       learningEmployeeSource: {
         listEmployees: () => [
           {

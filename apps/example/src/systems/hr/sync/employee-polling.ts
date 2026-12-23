@@ -25,16 +25,9 @@ import type {
 export const EmployeeSchema = hrEmployeeRecordSchema;
 export type Employee = HrEmployeeRecord;
 
-export interface HrEmployeeSource {
-  listEmployees():
-    | readonly Record<string, unknown>[]
-    | Promise<readonly Record<string, unknown>[]>;
-}
-
 export interface PollHrEmployeesOptions {
   appDatabase: EmployeeSnapshotPersistence;
-  hrEmployeeSource?: HrEmployeeSource;
-  hrPollingDriver?: PollingDriver;
+  hrPollingDriver: PollingDriver;
   connectionType?: PollingConnectionType;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;
@@ -86,15 +79,14 @@ function getMappingExternalIdAliases(employee: HrEmployeeRecord): string[] {
 export async function pollHrEmployees(
   options: PollHrEmployeesOptions,
 ): Promise<PollHrEmployeesResult> {
+  if (options.hrPollingDriver === undefined) {
+    throw new Error('HR polling requires hrPollingDriver');
+  }
   const syncRunId = options.syncRunId ?? randomUUID();
   const hrPollingDriver = options.hrPollingDriver;
-  const hrEmployeeSource: HrEmployeeSource =
-    hrPollingDriver === undefined
-      ? requireLegacySource(options)
-      : { listEmployees: async () => [] };
   const snapshot = await pollEmployeeSnapshot({
     appDatabase: options.appDatabase,
-    source: hrEmployeeSource,
+    source: { listEmployees: async () => [] },
     systemId: HR_SYSTEM_ID,
     systemName: 'HR',
     connectionType: options.connectionType ?? 'sqlite',
@@ -105,22 +97,18 @@ export async function pollHrEmployees(
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: options.preserveMappings,
     mapRecords: mapHrEmployeeRows,
-    ...(hrPollingDriver === undefined
-      ? {}
-      : {
-          loadPage: async (checkpoint?: PollingCheckpoint) => {
-            const page = await hrPollingDriver.pollPage(checkpoint);
-            return {
-              records: mapHrEmployeeRows(page.records),
-              ...(page.nextCheckpoint === undefined
-                ? {}
-                : { nextCheckpoint: page.nextCheckpoint }),
-              ...(page.diagnostics === undefined
-                ? {}
-                : { diagnostics: page.diagnostics }),
-            };
-          },
-        }),
+    loadPage: async (checkpoint?: PollingCheckpoint) => {
+      const page = await hrPollingDriver.pollPage(checkpoint);
+      return {
+        records: mapHrEmployeeRows(page.records),
+        ...(page.nextCheckpoint === undefined
+          ? {}
+          : { nextCheckpoint: page.nextCheckpoint }),
+        ...(page.diagnostics === undefined
+          ? {}
+          : { diagnostics: page.diagnostics }),
+      };
+    },
   });
   return {
     syncRunId,
@@ -188,15 +176,4 @@ function mapHrEmployeeRows(
               } }),
         },
       }));
-}
-
-function requireLegacySource(
-  options: PollHrEmployeesOptions,
-): HrEmployeeSource {
-  if (options.hrEmployeeSource === undefined) {
-    throw new Error(
-      'HR polling requires hrEmployeeSource or hrPollingDriver',
-    );
-  }
-  return options.hrEmployeeSource;
 }

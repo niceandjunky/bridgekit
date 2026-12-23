@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { createHrEmployeePollingDriverFixture } from '../../../../test/fixtures/hr-employee-polling-driver.js';
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,9 +8,6 @@ import {
   initializeDatabase as initializeDatabaseWithContribution,
   type DatabaseConnection,
 } from '../../../../../../packages/engine/src/persistence/database.js';
-import {
-  SqliteHrEmployeeSource,
-} from '../../../drivers/sqlite/hr-employee-source.js';
 import {
   EmployeeSchema,
   pollHrEmployees,
@@ -62,6 +60,12 @@ describe('polling processes', () => {
     appDb.close();
   });
 
+  it('requires a Polling Driver', async () => {
+    await expect(pollHrEmployees({
+      appDatabase: appDb,
+    })).rejects.toThrow('HR polling requires hrPollingDriver');
+  });
+
   it.each(['sqlite', 'api'] as const)(
     'persists the configured snapshot connection type for %s',
     async (connectionType) => {
@@ -85,13 +89,13 @@ describe('polling processes', () => {
 
       await pollHrEmployees({
         appDatabase,
-        hrEmployeeSource: {
+        hrPollingDriver: createHrEmployeePollingDriverFixture({
           listEmployees: () => [{
             id: 1,
             employeeId: 'employee-1',
             email: 'employee@example.test',
           }],
-        },
+        }),
         connectionType,
       });
 
@@ -364,7 +368,7 @@ describe('polling processes', () => {
       const syncRunId = randomUUID();
       const result = await pollHrEmployees({
         appDatabase: appDb,
-        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+        hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDb),
         syncRunId,
       });
 
@@ -422,12 +426,12 @@ describe('polling processes', () => {
 
     const result = await pollHrEmployees({
       appDatabase: commandOnlyDatabase,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 1,
           email: 'jane@example.com',
         }],
-      },
+      }),
     });
 
     expect(appDb.prepare(
@@ -512,7 +516,7 @@ describe('polling processes', () => {
     const authoritativePollingRunId = 'polling-authoritative';
     const result = await pollHrEmployees({
       appDatabase: appDb,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => {
           appDb.prepare(`
             INSERT INTO polling_runs (
@@ -526,7 +530,7 @@ describe('polling processes', () => {
             email: 'jane@example.com',
           }];
         },
-      },
+      }),
       syncRunId,
       preserveMappings: false,
       allowEmptySnapshot: true,
@@ -574,7 +578,7 @@ describe('polling processes', () => {
 
       await pollHrEmployees({
         appDatabase: appDb,
-        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+        hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDb),
       });
 
       const row = appDb.prepare(`
@@ -662,12 +666,12 @@ describe('polling processes', () => {
       const syncRunId = randomUUID();
       await pollHrEmployees({
         appDatabase: appDb,
-        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+        hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDb),
         syncRunId,
       });
       await pollHrEmployees({
         appDatabase: appDb,
-        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+        hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDb),
         syncRunId,
       });
 
@@ -691,12 +695,12 @@ describe('polling processes', () => {
   it('fails the complete snapshot when a source record ID is duplicated', async () => {
     await expect(pollHrEmployees({
       appDatabase: appDb,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [
           { id: 9, employeeId: 'EMP-9', email: 'first@example.com' },
           { id: 9, employeeId: 'EMP-OTHER', email: 'second@example.com' },
         ],
-      },
+      }),
     })).rejects.toThrow('Duplicate HR Employee source record ID: 9');
 
     expect(appDb.prepare(
@@ -714,9 +718,9 @@ describe('polling processes', () => {
   it('fails an authoritative empty snapshot unless explicitly allowed', async () => {
     await expect(pollHrEmployees({
       appDatabase: appDb,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [],
-      },
+      }),
     })).rejects.toThrow(
       'HR employee polling failed: HR Employee snapshot is empty',
     );
@@ -735,11 +739,11 @@ describe('polling processes', () => {
   it('publishes nothing when a later source page fails', async () => {
     await expect(pollHrEmployees({
       appDatabase: appDb,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: async () => {
           throw new Error('pagination failed on page 2');
         },
-      },
+      }),
     })).rejects.toThrow(
       'HR employee polling failed: pagination failed on page 2',
     );
@@ -785,7 +789,7 @@ describe('polling processes', () => {
       );
       await pollHrEmployees({
         appDatabase: appDb,
-        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+        hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDb),
       });
       appDb.replaceMapping(
         'entity-employee',
@@ -814,7 +818,7 @@ describe('polling processes', () => {
       hrDb.prepare('DELETE FROM employees').run();
       await pollHrEmployees({
         appDatabase: appDb,
-        hrEmployeeSource: new SqliteHrEmployeeSource(hrDb),
+        hrPollingDriver: new SqliteHrEmployeePollingDriver(hrDb),
         allowEmptySnapshot: true,
       });
 
@@ -842,11 +846,11 @@ describe('polling processes', () => {
   it('fails and records FAILED when the HR database is unavailable', async () => {
     await expect(pollHrEmployees({
       appDatabase: appDb,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => {
           throw new Error('HR unavailable');
         },
-      },
+      }),
     })).rejects.toThrow('HR employee polling failed: HR unavailable');
 
     expect(appDb.prepare(
@@ -863,12 +867,12 @@ describe('polling processes', () => {
 
     await expect(pollHrEmployees({
       appDatabase: closedDatabase,
-      hrEmployeeSource: {
+      hrPollingDriver: createHrEmployeePollingDriverFixture({
         listEmployees: () => [{
           id: 1,
           email: 'jane@example.com',
         }],
-      },
+      }),
     })).rejects.toThrow('HR employee polling failed');
   });
 
