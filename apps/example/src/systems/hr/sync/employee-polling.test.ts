@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createSqliteAsyncAppPersistence,
   initializeDatabase as initializeDatabaseWithContribution,
@@ -26,6 +26,12 @@ import type {
 import {
   SqliteHrEmployeePollingDriver,
 } from '../../../drivers/sqlite/hr-employee-polling-driver.js';
+import {
+  coreHrEmployeePollingDriverContribution,
+} from '../../../drivers/core/hr-employee-polling-driver.js';
+import {
+  createPollingDriverRegistry,
+} from './polling-driver.js';
 
 async function initializeDatabase(
   dbPath?: string,
@@ -50,6 +56,8 @@ describe('polling processes', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     appDb.close();
   });
 
@@ -140,6 +148,61 @@ describe('polling processes', () => {
     } finally {
       hrDb.close();
     }
+  });
+
+  it('publishes only a complete Core Polling Driver scan', async () => {
+    vi.stubEnv('HR_API_URL', 'https://tenant.core-software.co.uk/api/v2');
+    vi.stubEnv('HR_API_TOKEN', 'fixture-secret');
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: [{
+          id: 31,
+          employee_id: 'EMP-31',
+          first_name: 'Core',
+          last_name: 'Employee',
+          email: 'core@example.test',
+        }],
+        pagination: {
+          page: 1,
+          pageSize: 100,
+          total: 1,
+          totalPages: 1,
+        },
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: [],
+        pagination: {
+          page: 1,
+          pageSize: 100,
+          total: 0,
+          totalPages: 0,
+        },
+      }), { status: 200 })));
+    const driver = createPollingDriverRegistry([
+      coreHrEmployeePollingDriverContribution,
+    ]).resolve({
+      system: 'hr',
+      connectionType: 'api',
+      driverId: 'core-v2',
+    });
+
+    const result = await pollHrEmployees({
+      appDatabase: appDb,
+      hrPollingDriver: driver,
+      connectionType: 'api',
+    });
+
+    expect(result.recordCount).toBe(1);
+    expect(appDb.sync.listLatestSyncLogs(
+      'system-hr',
+      'entity-employee',
+    ).map(({ external_id }) => external_id)).toEqual(['31']);
+    expect(appDb.prepare(
+      'SELECT status, record_count FROM polling_runs',
+    ).get()).toEqual({
+      status: 'SUCCESS',
+      record_count: 1,
+    });
   });
 
   it('resumes the same Poll Run after a retryable page diagnostic', async () => {

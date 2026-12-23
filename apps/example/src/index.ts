@@ -38,6 +38,9 @@ export {
 export {
   LearningApiDriver,
 } from './drivers/cornerstone/learning-client.js';
+export {
+  coreHrEmployeePollingDriverContribution,
+} from './drivers/core/hr-employee-polling-driver.js';
 
 const modulePath = fileURLToPath(import.meta.url);
 const moduleExtension = path.extname(modulePath);
