@@ -17,3 +17,21 @@ export type SqliteMaybePromise<Value> = Value | Promise<Value>;
 export type SqliteAsyncOperation<Result> = SqliteOperation<
   SqliteMaybePromise<Result>
 >;
+
+export function hasSqlitePersistenceOperations(value: object): boolean {
+  return (
+    'prepare' in value &&
+    typeof value.prepare === 'function' &&
+    'exec' in value &&
+    typeof value.exec === 'function'
+  );
+}
+
+export function sqliteSyncStorageResult<Result>(
+  value: SqliteMaybePromise<Result>,
+): Result {
+  if (value instanceof Promise) {
+    throw new Error('Synchronous schedule storage returned a Promise');
+  }
+  return value;
+}
