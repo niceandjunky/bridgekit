@@ -117,6 +117,10 @@ import {
   type SqliteTarStorage,
 } from './sqlite-tar-storage.js';
 import {
+  buildBootstrapEvidence,
+  buildBootstrapProposal,
+} from './sqlite-bootstrap-storage.js';
+import {
   createSqliteSyncStorageCapabilities,
   sqlitePollingEvidence,
   type SqliteSyncPersistenceStorage,
@@ -208,7 +212,6 @@ import {
   type SyncStorageSnapshot,
   type SyncOccurrenceStorageSnapshot,
   type SyncScheduleStorageSnapshot,
-  type SyncBootstrapEvidenceLogStorageSnapshot,
   type PersistSyncBootstrapRefreshOutcomeEffect,
   type PersistSyncBootstrapRefreshReviewCaseEffect,
   type SyncTarMaterializationStorageSnapshot,
@@ -300,114 +303,6 @@ export { TriggerLogError } from './app-persistence-contract.js';
 export type { SqliteDatabase } from './sqlite-shared.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-function buildBootstrapEvidence(
-  record: {
-    systemId: string;
-    externalId: string;
-    candidateIds: string[];
-  },
-  logsByRecord: ReadonlyMap<string, SyncBootstrapEvidenceLogStorageSnapshot>,
-): Record<string, unknown> {
-  const ownLog = logsByRecord.get(
-    `${record.systemId}:${record.externalId}`,
-  );
-  if (ownLog === undefined) {
-    throw new Error(
-      `Bootstrap Sync Log ${record.systemId}:${record.externalId} was not found`,
-    );
-  }
-  const candidates = [...logsByRecord.values()]
-    .filter((candidate) =>
-      candidate.systemId !== record.systemId &&
-      record.candidateIds.includes(candidate.externalId),
-    )
-    .map((candidate) => ({
-      systemId: candidate.systemId,
-      systemRecordId: candidate.externalId,
-      syncLogId: candidate.id,
-      pollingRunId: candidate.pollingRunId,
-      normalized: candidate.identityProjection,
-    }))
-    .sort((left, right) =>
-      left.systemRecordId.localeCompare(right.systemRecordId),
-    );
-  return {
-    systemId: ownLog.systemId,
-    systemRecordId: ownLog.externalId,
-    syncLogId: ownLog.id,
-    pollingRunId: ownLog.pollingRunId,
-    normalized: ownLog.identityProjection,
-    candidates,
-  };
-}
-function buildBootstrapProposal(
-  record: SyncBootstrapReport['records'][number],
-  evidence: Record<string, unknown>,
-  snapshotLogs: readonly SyncBootstrapEvidenceLogStorageSnapshot[],
-  sourceSystemId: string,
-  targetSystemId: string,
-): Record<string, unknown> {
-  if (record.outcome === 'UNMANAGED') {
-    return {
-      kind: 'CLASSIFY_TARGET',
-      classification: 'UNMANAGED',
-      systemRecordId: record.externalId,
-      stale: true,
-      staleLabel: 'LAST_OBSERVED_CANDIDATE_EVIDENCE',
-    };
-  }
-  if (record.outcome === 'PLANNED_CREATE') {
-    const sourceLog = snapshotLogs.find(
-      ({ systemId, externalId }) =>
-        systemId === sourceSystemId &&
-        externalId === record.externalId,
-    );
-    return {
-      kind: 'CREATE',
-      sourceSystemRecordId: record.externalId,
-      payload: sourceLog === undefined
-        ? {}
-        : sourceLog.transferProjection,
-    };
-  }
-  const candidates = evidence.candidates as Array<{
-    systemId: string;
-    systemRecordId: string;
-  }>;
-  const targetCandidates = candidates
-    .filter(({ systemId }) => systemId === targetSystemId)
-    .map(({ systemRecordId }) => systemRecordId);
-  const sourceCandidates = candidates
-    .filter(({ systemId }) => systemId === sourceSystemId)
-    .map(({ systemRecordId }) => systemRecordId);
-  const isSourceRecord = record.systemId === sourceSystemId;
-  const sourceSystemRecordId = isSourceRecord
-    ? record.externalId
-    : sourceCandidates[0];
-  const candidateSystemRecordIds = isSourceRecord
-    ? targetCandidates
-    : sourceCandidates;
-  const sourceLog = snapshotLogs.find(
-    ({ systemId, externalId }) =>
-      systemId === sourceSystemId &&
-      externalId === sourceSystemRecordId,
-  );
-  return {
-    kind: record.outcome === 'AUTO_MATCH'
-      ? 'APPROVE_MAPPING'
-      : 'REVIEW_MAPPING',
-    sourceSystemRecordId,
-    targetSystemRecordId: isSourceRecord
-      ? targetCandidates[0]
-      : record.externalId,
-    candidateSystemRecordIds,
-    mappingKey: 'System Record ID',
-    payload: sourceLog === undefined
-      ? {}
-      : sourceLog.transferProjection,
-  };
-}
 
 export interface DatabaseConnection
   extends AppPersistence, DatabaseConnectionPort {
