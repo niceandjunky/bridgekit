@@ -180,7 +180,7 @@ describe('polling processes', () => {
       }), { status: 200 })));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ]).resolve({
+    ], { mockOutbound: false }).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',

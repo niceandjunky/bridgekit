@@ -21,6 +21,10 @@ interface CorePollingDriverPage {
   };
 }
 
+interface CoreDriverFactoryContext {
+  readonly mockOutbound?: boolean;
+}
+
 const coreEmployeeSchema = z.object({
   id: z.number().int().positive(),
   employee_id: nullable(
@@ -226,7 +230,8 @@ export const coreHrEmployeePollingDriverContribution = {
   system: 'hr',
   connectionType: 'api',
   driverId: 'core-v2',
-  create: () => {
+  create: (context?: unknown) => {
+    const factoryContext = parseFactoryContext(context);
     const baseUrl = process.env.HR_API_URL?.trim();
     const token = process.env.HR_API_TOKEN?.trim();
     if (!baseUrl) {
@@ -235,10 +240,41 @@ export const coreHrEmployeePollingDriverContribution = {
     if (!token) {
       throw new Error('HR_API_TOKEN is required for Core HR polling');
     }
+    const mockOutbound = factoryContext.mockOutbound
+      ?? process.env.MOCK_OUTBOUND === 'true';
+    if (mockOutbound) {
+      throw new Error('Core HR polling is unavailable in mock outbound mode');
+    }
     return new CoreHrEmployeePollingDriver(new ApiDriver({
       baseUrl,
       authentication: staticBearerAuthentication(token),
-      mockOutbound: false,
+      mockOutbound,
     }));
   },
 } as const;
+
+function parseFactoryContext(
+  context?: unknown,
+): CoreDriverFactoryContext {
+  if (context === undefined) {
+    return {};
+  }
+  if (
+    typeof context !== 'object'
+    || context === null
+    || Array.isArray(context)
+  ) {
+    throw new Error('Core HR polling factory context is invalid');
+  }
+  const mockOutbound = 'mockOutbound' in context
+    ? context.mockOutbound
+    : undefined;
+  if (mockOutbound !== undefined && typeof mockOutbound !== 'boolean') {
+    throw new Error('Core HR polling factory context is invalid');
+  }
+  return {
+    ...(typeof mockOutbound === 'boolean'
+      ? { mockOutbound }
+      : {}),
+  };
+}

@@ -71,7 +71,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     vi.stubGlobal('fetch', fetchRequest);
     const registry = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ]);
+    ], { mockOutbound: false });
     const driver = registry.resolve({
       system: 'hr',
       connectionType: 'api',
@@ -178,7 +178,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
       ));
       const driver = createPollingDriverRegistry([
         coreHrEmployeePollingDriverContribution,
-      ]).resolve({
+      ], { mockOutbound: false }).resolve({
         system: 'hr',
         connectionType: 'api',
         driverId: 'core-v2',
@@ -209,7 +209,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     ));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ]).resolve({
+    ], { mockOutbound: false }).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',
@@ -233,6 +233,26 @@ describe('Core HR Employee Polling Driver contribution', () => {
     ]);
   });
 
+  it('rejects Core construction in mock outbound mode without a fixture context', () => {
+    vi.stubEnv('HR_API_URL', 'https://tenant.core-software.co.uk/api/v2');
+    vi.stubEnv('HR_API_TOKEN', 'fixture-secret');
+    vi.stubEnv('MOCK_OUTBOUND', 'true');
+    const fetchRequest = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchRequest);
+    const registry = createPollingDriverRegistry([
+      coreHrEmployeePollingDriverContribution,
+    ]);
+
+    expect(() => registry.resolve({
+      system: 'hr',
+      connectionType: 'api',
+      driverId: 'core-v2',
+    })).toThrow(
+      'Core HR polling is unavailable in mock outbound mode',
+    );
+    expect(fetchRequest).not.toHaveBeenCalled();
+  });
+
   it.each([400, 401, 404])(
     'returns terminal diagnostics for HTTP %s',
     async (httpStatus) => {
@@ -243,7 +263,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
       ));
       const driver = createPollingDriverRegistry([
         coreHrEmployeePollingDriverContribution,
-      ]).resolve({
+      ], { mockOutbound: false }).resolve({
         system: 'hr',
         connectionType: 'api',
         driverId: 'core-v2',
@@ -282,7 +302,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     ));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ]).resolve({
+    ], { mockOutbound: false }).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',
@@ -316,7 +336,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     ));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ]).resolve({
+    ], { mockOutbound: false }).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',
@@ -405,7 +425,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     ));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ]).resolve({
+    ], { mockOutbound: false }).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',
@@ -428,7 +448,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
     vi.stubGlobal('fetch', fetchRequest);
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ]).resolve({
+    ], { mockOutbound: false }).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',
@@ -480,7 +500,7 @@ describe('Core HR Employee Polling Driver contribution', () => {
       })));
     const driver = createPollingDriverRegistry([
       coreHrEmployeePollingDriverContribution,
-    ]).resolve({
+    ], { mockOutbound: false }).resolve({
       system: 'hr',
       connectionType: 'api',
       driverId: 'core-v2',

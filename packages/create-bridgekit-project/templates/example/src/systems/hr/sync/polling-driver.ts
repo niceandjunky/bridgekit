@@ -41,7 +41,7 @@ export interface PollingDriverSelection {
 
 export interface PollingDriverContribution
   extends PollingDriverSelection {
-  readonly create: () => PollingDriver;
+  readonly create: (context?: unknown) => PollingDriver;
 }
 
 export interface PollingDriverRegistry {
@@ -51,6 +51,7 @@ export interface PollingDriverRegistry {
 
 export function createPollingDriverRegistry(
   contributions: readonly PollingDriverContribution[],
+  factoryContext?: unknown,
 ): PollingDriverRegistry {
   const contributionsBySelection = new Map<
     string,
@@ -79,7 +80,7 @@ export function createPollingDriverRegistry(
       }
       let driver = driversBySelection.get(key);
       if (driver === undefined) {
-        driver = contribution.create();
+        driver = contribution.create(factoryContext);
         driversBySelection.set(key, driver);
       }
       return driver;
@@ -95,7 +96,7 @@ export function createPollingDriverRegistry(
         if (contribution === undefined) {
           return undefined;
         }
-        driver = contribution.create();
+        driver = contribution.create(factoryContext);
         driversBySelection.set(key, driver);
       }
       return driver;
