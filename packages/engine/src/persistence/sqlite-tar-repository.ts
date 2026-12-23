@@ -7,7 +7,6 @@
  */
 
 import { randomUUID } from 'crypto';
-import type Database from 'better-sqlite3';
 import type { ActionOperation } from '../contracts/action-operation.js';
 import type { MappingIntent } from '../contracts/process-reaction.js';
 import {
@@ -17,10 +16,14 @@ import {
   type DeliveryAttemptRecord,
   type PendingAction,
   type PendingTrigger,
+  type PersistenceStatement,
   type StoredResult,
+  type TarPersistence,
 } from './app-persistence-contract.js';
 
-type SqliteDatabase = Database.Database;
+export interface SqliteTarDatabase {
+  prepare(sql: string): PersistenceStatement;
+}
 
 export {
   TriggerLogError,
@@ -31,12 +34,13 @@ export {
   type StoredResult,
 };
 
-export class SqliteTarRepository {
+export class SqliteTarRepository implements TarPersistence {
+  public constructor(private readonly db: SqliteTarDatabase) {}
+
   public loadTriggerStatus(
-    db: SqliteDatabase,
     transactionId: string,
   ): 'pending' | 'processing' | 'processed' | 'failed' | undefined {
-    const row = db.prepare(`
+    const row = this.db.prepare(`
       SELECT status
       FROM triggers
       WHERE id = ?
@@ -50,12 +54,11 @@ export class SqliteTarRepository {
   }
 
   public listPendingTriggers(
-    db: SqliteDatabase,
     staleBefore: string,
     limit: number,
   ): PendingTrigger[] {
     try {
-      return db.prepare(`
+      return this.db.prepare(`
         SELECT id, source_system, event_type, raw_payload, processing_attempts
         FROM triggers
         WHERE status = 'pending'
@@ -71,12 +74,11 @@ export class SqliteTarRepository {
   }
 
   public loadResult(
-    db: SqliteDatabase,
     transactionId: string,
     actionIndex: number,
   ): StoredResult | undefined {
     try {
-      return db.prepare(`
+      return this.db.prepare(`
         SELECT status, http_status, response_payload
         FROM results
         WHERE transaction_id = ? AND action_index = ?
@@ -91,7 +93,6 @@ export class SqliteTarRepository {
   /**
    * Log a Trigger to SQLite.
    * 
-   * @param db - Database connection
    * @param transactionId - Unique transaction ID
    * @param sourceSystem - The source system (e.g., 'source-system')
    * @param eventType - The event type (e.g., 'record-created')
@@ -100,7 +101,6 @@ export class SqliteTarRepository {
    * @throws TriggerLogError on database errors
    */
   logTrigger(
-    db: SqliteDatabase,
     transactionId: string,
     sourceSystem: string,
     eventType: string,
@@ -108,7 +108,7 @@ export class SqliteTarRepository {
     rawPayload: unknown
   ): boolean {
     try {
-      const stmt = db.prepare(`
+      const stmt = this.db.prepare(`
         INSERT INTO triggers (
           id, source_system, event_type, source_id, raw_payload, status, idempotency_key
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -136,7 +136,6 @@ export class SqliteTarRepository {
    * Log an Action to SQLite. Idempotent: re-logging the same
    * (transactionId, actionIndex) returns the existing Action ID.
    * 
-   * @param db - Database connection
    * @param transactionId - The transaction ID (references Trigger)
    * @param actionIndex - Index of this action within the transaction
    * @param targetSystem - The target system for this action
@@ -145,7 +144,6 @@ export class SqliteTarRepository {
    * @throws TriggerLogError on database errors
    */
   logAction(
-    db: SqliteDatabase,
     transactionId: string,
     actionIndex: number,
     targetSystem: string,
@@ -157,7 +155,7 @@ export class SqliteTarRepository {
   ): string {
     try {
       const idempotencyKey = `${transactionId}#${actionIndex}#action`;
-      db.prepare(`
+      this.db.prepare(`
         INSERT INTO actions (
           id, transaction_id, action_index, target_system, transformed_payload,
           status, idempotency_key, operation, target_id, mapping_intent,
@@ -187,7 +185,7 @@ export class SqliteTarRepository {
         mappingIntent ? JSON.stringify(mappingIntent) : null,
         dependencyActionIndexes ? JSON.stringify(dependencyActionIndexes) : null,
       );
-      const row = db
+      const row = this.db
         .prepare('SELECT id FROM actions WHERE idempotency_key = ?')
         .get(idempotencyKey) as { id: string };
       return row.id;
@@ -199,12 +197,11 @@ export class SqliteTarRepository {
   }
 
   public listPendingActions(
-      db: SqliteDatabase,
       staleBefore: string,
       limit: number,
     ): PendingAction[] {
       try {
-        return db.prepare(`
+        return this.db.prepare(`
           SELECT
             id, transaction_id, action_index, target_system, transformed_payload,
             status, idempotency_key, operation, target_id, mapping_intent,
@@ -228,10 +225,9 @@ export class SqliteTarRepository {
   }
 
   public listActionStatuses(
-      db: SqliteDatabase,
       transactionId: string,
     ): ActionLifecycleStatus[] {
-    return db.prepare(`
+    return this.db.prepare(`
       SELECT action_index, status
       FROM actions
       WHERE transaction_id = ?
@@ -240,11 +236,10 @@ export class SqliteTarRepository {
   }
 
   public claimAction(
-      db: SqliteDatabase,
       actionId: string,
     ): boolean {
       try {
-        const result = db.prepare(`
+        const result = this.db.prepare(`
           UPDATE actions
           SET status = 'PROCESSING',
             delivery_started_at = CURRENT_TIMESTAMP,
@@ -262,10 +257,9 @@ export class SqliteTarRepository {
   }
 
   public loadAction(
-      db: SqliteDatabase,
       actionId: string,
     ): PendingAction | undefined {
-      return db.prepare(`
+      return this.db.prepare(`
         SELECT
           id, transaction_id, action_index, target_system, transformed_payload,
           status, idempotency_key, operation, target_id, mapping_intent,
@@ -278,7 +272,6 @@ export class SqliteTarRepository {
   }
 
   public recordDeliveryAttempt(
-      db: SqliteDatabase,
       record: DeliveryAttemptRecord,
     ): void {
       const message = record.message ?? null;
@@ -286,7 +279,7 @@ export class SqliteTarRepository {
         || record.responsePayload === undefined
         ? null
         : JSON.stringify(record.responsePayload);
-      db.prepare(`
+      this.db.prepare(`
         INSERT INTO action_delivery_attempts (
           id, action_id, attempt_number, phase, status, ambiguous,
           http_status, response_payload, message, idempotency_key,
@@ -310,11 +303,10 @@ export class SqliteTarRepository {
   }
 
   public updateActionFromOutcome(
-      db: SqliteDatabase,
       record: DeliveryAttemptRecord,
     ): void {
     const completed = record.deliveryCompleted;
-    db.prepare(`
+    this.db.prepare(`
       UPDATE actions
       SET
         status = ?,
@@ -348,7 +340,6 @@ export class SqliteTarRepository {
   /**
    * Record the current-state Result for (transactionId, actionIndex). Repeated calls overwrite the previous state.
    * 
-   * @param db - Database connection
    * @param transactionId - The transaction ID
    * @param actionIndex - The action index
    * @param httpStatus - The HTTP status code from the target system, or null if no response
@@ -358,7 +349,6 @@ export class SqliteTarRepository {
    * @throws TriggerLogError on database errors
    */
   logResult(
-    db: SqliteDatabase,
     transactionId: string,
     actionIndex: number,
     httpStatus: number | null,
@@ -368,7 +358,7 @@ export class SqliteTarRepository {
   ): void {
     try {
       const idempotencyKey = `${transactionId}#${actionIndex}#result`;
-      db.prepare(`
+      this.db.prepare(`
         INSERT INTO results (
           id, transaction_id, action_index, http_status, response_payload, status, message, idempotency_key
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -403,14 +393,13 @@ export class SqliteTarRepository {
    * @throws TriggerLogError on database errors
    */
   updateActionStatus(
-    db: SqliteDatabase,
     transactionId: string,
     actionIndex: number,
     status: 'PENDING' | 'FAILED' | 'PROCESSING' | 'SUCCESS',
     error?: string,
   ): void {
     try {
-      db.prepare(
+      this.db.prepare(
         `UPDATE actions
          SET status = ?, delivery_error = COALESCE(?, delivery_error)
          WHERE transaction_id = ? AND action_index = ?`
@@ -429,9 +418,9 @@ export class SqliteTarRepository {
    * @returns true if this caller won the claim
    * @throws TriggerLogError on database errors
    */
-  claimTrigger(db: SqliteDatabase, transactionId: string, staleBefore?: string): boolean {
+  claimTrigger(transactionId: string, staleBefore?: string): boolean {
     try {
-      const result = db
+      const result = this.db
         .prepare(`
           UPDATE triggers
           SET status = 'processing',
@@ -453,19 +442,17 @@ export class SqliteTarRepository {
   /**
    * Update the status of a Trigger.
    * 
-   * @param db - Database connection
    * @param transactionId - The transaction ID
    * @param status - The new status ('pending', 'processing', 'processed')
    * @throws TriggerLogError on database errors
    */
   updateTriggerStatus(
-    db: SqliteDatabase,
     transactionId: string,
     status: 'pending' | 'processing' | 'processed' | 'failed',
     error?: string,
   ): void {
     try {
-      const stmt = db.prepare(`
+      const stmt = this.db.prepare(`
         UPDATE triggers SET status = ?, processing_error = ? WHERE id = ?
       `);
       stmt.run(status, error ?? null, transactionId);

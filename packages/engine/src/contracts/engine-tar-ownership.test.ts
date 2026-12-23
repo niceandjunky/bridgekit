@@ -64,6 +64,23 @@ function recordingEngineTarStorage(calls: string[]): EngineTarStorage {
 }
 
 describe('Engine TAR ownership', () => {
+  it('delegates SQLite TAR mechanics to focused storage', () => {
+    const storagePath = path.join(
+      packageRoot,
+      'src/persistence/sqlite-tar-storage.ts',
+    );
+    expect(existsSync(storagePath)).toBe(true);
+
+    const persistence = readFileSync(path.join(
+      packageRoot,
+      'src/persistence/sqlite-app-persistence.ts',
+    ), 'utf8');
+    expect(persistence).toContain('createSqliteTarStorage');
+    expect(persistence).toContain('this.tarStorage.tar');
+
+    assertNoComposedTarLifecycle(storagePath);
+  });
+
   it('removes the legacy TAR forwarding boundary', () => {
     expect(existsSync(path.join(
       packageRoot,
@@ -130,6 +147,7 @@ describe('Engine TAR ownership', () => {
       'src/persistence/remote-app-persistence-execution-contract.ts',
       'src/persistence/mysql-app-persistence-execution.ts',
       'src/persistence/postgres-app-persistence-execution.ts',
+      'src/persistence/sqlite-tar-storage.ts',
     ]) {
       assertNoComposedTarLifecycle(
         path.join(packageRoot, relativePath),
@@ -168,6 +186,7 @@ describe('Engine TAR ownership', () => {
       'src/persistence/remote-app-persistence.ts',
       'src/persistence/sqlite-app-persistence.ts',
       'src/persistence/sqlite-tar-repository.ts',
+      'src/persistence/sqlite-tar-storage.ts',
     ];
     const sharedLifecyclePolicy = [
       /logActionSet\(/u,

@@ -114,7 +114,10 @@ import type {
   AsyncEntityPersistenceDatabase,
   AsyncEntityPersistenceSession,
 } from './contracts/entity-persistence.js';
-import { SqliteTarRepository } from './sqlite-tar-repository.js';
+import {
+  createSqliteTarStorage,
+  type SqliteTarStorage,
+} from './sqlite-tar-storage.js';
 import type {
   SyncRunClaim,
   SyncScheduleDefinition,
@@ -7665,253 +7668,7 @@ function createSqliteSyncStorageCapabilities(
         }),
       }),
     },
-    syncTarMaterialization: {
-      isActionEligibleForDelivery: ({ actionId }) =>
-        runSyncStorageOperation({
-          operation: {
-            dialect: 'sqlite',
-            capability: 'syncTarMaterialization',
-            name: 'isActionEligibleForDelivery',
-          },
-          execute: () => persistence.isActionEligibleForDelivery(actionId),
-        }),
-      loadDelivery: ({ transactionId }) =>
-        runSyncStorageOperation({
-          operation: {
-            dialect: 'sqlite',
-            capability: 'syncTarMaterialization',
-            name: 'loadDelivery',
-          },
-          execute: () => {
-            const actions = persistence.prepare(`
-              SELECT COUNT(*) AS total,
-                     SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END)
-                       AS success,
-                     SUM(CASE WHEN status = 'FAILED'
-                              THEN 1 ELSE 0 END) AS failed,
-                     MAX(CASE WHEN status = 'FAILED'
-                              THEN delivery_error END) AS delivery_error
-              FROM actions
-              WHERE transaction_id = ?
-            `).get(transactionId) as {
-              total: number;
-              success: number | null;
-              failed: number | null;
-              delivery_error: string | null;
-            };
-            const trigger = persistence.prepare(`
-              SELECT triggers.status AS trigger_status,
-                     SUM(CASE WHEN actions.status IN ('PENDING', 'PROCESSING')
-                              THEN 1 ELSE 0 END) AS pending
-              FROM triggers
-              LEFT JOIN actions ON actions.transaction_id = triggers.id
-              WHERE triggers.id = ?
-              GROUP BY triggers.id
-            `).get(transactionId) as {
-              trigger_status: string;
-              pending: number | null;
-            } | undefined;
-            return {
-              actionCount: actions.total,
-              successCount: actions.success ?? 0,
-              failedCount: actions.failed ?? 0,
-              triggerStatus: trigger?.trigger_status,
-              pendingCount: trigger?.pending ?? 0,
-              deliveryError: actions.delivery_error,
-            };
-          },
-        }),
-      updateTriggerDeliveryStatus: ({ transactionId, status }) =>
-        runSyncStorageOperation({
-          operation: {
-            dialect: 'sqlite',
-            capability: 'syncTarMaterialization',
-            name: 'updateTriggerDeliveryStatus',
-          },
-          execute: (operation) => syncStorageMutationOutcome({
-            operation,
-            affectedRows: persistence.prepare(`
-              UPDATE triggers SET status = ? WHERE id = ?
-            `).run(status, transactionId).changes,
-            expectedRows: 1,
-          }),
-        }),
-      load: ({ transactionId }) => runSyncStorageOperation({
-        operation: {
-          dialect: 'sqlite',
-          capability: 'syncTarMaterialization',
-          name: 'load',
-        },
-        execute: () => {
-          const row = persistence.prepare(`
-            SELECT id, status, raw_payload
-            FROM triggers
-            WHERE id = ?
-          `).get<{
-            id: string;
-            status: string;
-            raw_payload: string;
-          }>(transactionId);
-          return syncStorageSnapshot(row === undefined ? undefined : {
-            transactionId: row.id,
-            status: row.status,
-            rawPayload: parseSyncStorageJsonObject(
-              row.raw_payload,
-              'Sync TAR raw payload',
-            ),
-          });
-        },
-      }),
-      complete: ({ transactionId }) => runSyncStorageOperation({
-        operation: {
-          dialect: 'sqlite',
-          capability: 'syncTarMaterialization',
-          name: 'complete',
-        },
-        conflictOnKnownDuplicate: true,
-        execute: (storageOperation) => syncStorageMutationOutcome({
-          operation: storageOperation,
-          affectedRows: persistence.prepare(`
-            UPDATE triggers
-            SET status = 'processed'
-            WHERE id = ?
-          `).run(transactionId).changes,
-          expectedRows: 1,
-        }),
-      }),
-      materializeTrigger: (effect) => runSyncStorageOperation({
-        operation: {
-          dialect: 'sqlite',
-          capability: 'syncTarMaterialization',
-          name: 'materializeTrigger',
-        },
-        execute: (storageOperation) => {
-          const serializedPayload = JSON.stringify(effect.rawPayload);
-          const result = effect.status === 'pending'
-            ? persistence.prepare(`
-                INSERT INTO triggers (
-                  id, source_system, event_type, source_id, raw_payload,
-                  status
-                ) VALUES (?, ?, ?, ?, ?, 'pending')
-                ON CONFLICT(id) DO UPDATE SET
-                  raw_payload = excluded.raw_payload
-              `).run(
-                effect.transactionId,
-                effect.sourceSystem,
-                effect.eventType,
-                effect.sourceId,
-                serializedPayload,
-              )
-            : persistence.prepare(`
-                INSERT INTO triggers (
-                  id, source_system, event_type, source_id, raw_payload,
-                  status
-                ) VALUES (?, ?, ?, ?, ?, 'processed')
-                ON CONFLICT(id) DO UPDATE SET
-                  source_system = excluded.source_system,
-                  event_type = excluded.event_type,
-                  source_id = excluded.source_id,
-                  raw_payload = excluded.raw_payload,
-                  status = 'processed'
-              `).run(
-                effect.transactionId,
-                effect.sourceSystem,
-                effect.eventType,
-                effect.sourceId,
-                serializedPayload,
-              );
-          return syncStorageMutationOutcome({
-            operation: storageOperation,
-            affectedRows: result.changes,
-            expectedRows: 1,
-          });
-        },
-      }),
-      updateTriggerPayload: (effect) => runSyncStorageOperation({
-        operation: {
-          dialect: 'sqlite',
-          capability: 'syncTarMaterialization',
-          name: 'updateTriggerPayload',
-        },
-        execute: (storageOperation) => syncStorageMutationOutcome({
-          operation: storageOperation,
-          affectedRows: persistence.prepare(`
-            UPDATE triggers
-            SET raw_payload = ?
-            WHERE id = ? AND status = 'pending'
-          `).run(JSON.stringify(effect.rawPayload), effect.transactionId).changes,
-          expectedRows: 1,
-          zero: 'CONFLICT',
-        }),
-      }),
-      materializeAction: ({ transactionId, actionIndex, action }) =>
-        runSyncStorageOperation({
-          operation: {
-            dialect: 'sqlite',
-            capability: 'syncTarMaterialization',
-            name: 'materializeAction',
-          },
-          execute: () => persistence.tar.logAction(
-            transactionId,
-            actionIndex,
-            action.targetSystem,
-            action.transformedPayload,
-            action.operation,
-            action.targetId,
-            action.mappingIntent,
-            action.dependencyActionIndexes,
-          ),
-        }),
-      linkActionToDesire: (identity) => runSyncStorageOperation({
-        operation: {
-          dialect: 'sqlite',
-          capability: 'syncTarMaterialization',
-          name: 'linkActionToDesire',
-        },
-        execute: () => {
-          persistence.linkActionToDesire(identity);
-          return { kind: 'APPLIED', affectedRows: 1 } as const;
-        },
-      }),
-      linkActionToCurrentDesire: (effect) => runSyncStorageOperation({
-        operation: {
-          dialect: 'sqlite',
-          capability: 'syncTarMaterialization',
-          name: 'linkActionToCurrentDesire',
-        },
-        execute: () => {
-          const linked = persistence.linkActionToCurrentDesire(
-            effect.transactionId,
-            effect.actionIndex,
-            effect.entityId,
-            effect.internalId,
-            effect.targetSystemId,
-          );
-          return linked
-            ? { kind: 'APPLIED', affectedRows: 1 } as const
-            : { kind: 'NO_CHANGE', affectedRows: 0 } as const;
-        },
-      }),
-      resetDeliveryError: (effect) => runSyncStorageOperation({
-        operation: {
-          dialect: 'sqlite',
-          capability: 'syncTarMaterialization',
-          name: 'resetDeliveryError',
-        },
-        execute: (storageOperation) => syncStorageMutationOutcome({
-          operation: storageOperation,
-          affectedRows: persistence.prepare(`
-            UPDATE sync_bootstrap_runs
-            SET delivery_status = ?, delivery_error = NULL
-            WHERE id = ?
-          `).run(
-            effect.deliveryStatus,
-            effect.transactionId,
-          ).changes,
-          expectedRows: 1,
-        }),
-      }),
-    },
+    syncTarMaterialization: persistence.tarStorage.syncTarMaterialization,
   };
 }
 
@@ -8195,6 +7952,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public readonly tar: TarPersistence;
   public readonly sync: SyncPersistenceModule;
   public readonly syncContext: SyncPersistenceContributionContext;
+  public readonly tarStorage: SqliteTarStorage;
 
   public constructor(
     private readonly database: SqliteDatabase,
@@ -8202,93 +7960,8 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
       emptyAsyncEntityPersistenceContribution,
     syncContributions: SyncPersistenceContributionsProvider = {},
   ) {
-    const repository = new SqliteTarRepository();
-    this.tar = {
-      loadTriggerStatus: (transactionId) =>
-        repository.loadTriggerStatus(database, transactionId),
-      listPendingTriggers: (staleBefore, limit) =>
-        repository.listPendingTriggers(database, staleBefore, limit),
-      loadResult: (transactionId, actionIndex) =>
-        repository.loadResult(database, transactionId, actionIndex),
-      logTrigger: (
-        transactionId,
-        sourceSystem,
-        eventType,
-        sourceId,
-        rawPayload,
-      ) => repository.logTrigger(
-        database,
-        transactionId,
-        sourceSystem,
-        eventType,
-        sourceId,
-        rawPayload,
-      ),
-      logAction: (
-        transactionId,
-        actionIndex,
-        targetSystem,
-        transformedPayload,
-        operation,
-        targetId,
-        mappingIntent,
-        dependencyActionIndexes,
-      ) => repository.logAction(
-        database,
-        transactionId,
-        actionIndex,
-        targetSystem,
-        transformedPayload,
-        operation,
-        targetId,
-        mappingIntent,
-        dependencyActionIndexes,
-      ),
-      listPendingActions: (staleBefore, limit) =>
-        repository.listPendingActions(database, staleBefore, limit),
-      listActionStatuses: (transactionId) =>
-        repository.listActionStatuses(database, transactionId),
-      claimAction: (actionId) =>
-        repository.claimAction(database, actionId),
-      loadAction: (actionId) => repository.loadAction(database, actionId),
-      recordDeliveryAttempt: (record) =>
-        repository.recordDeliveryAttempt(database, record),
-      logResult: (
-        transactionId,
-        actionIndex,
-        httpStatus,
-        responsePayload,
-        status,
-        message,
-      ) => repository.logResult(
-        database,
-        transactionId,
-        actionIndex,
-        httpStatus,
-        responsePayload,
-        status,
-        message,
-      ),
-      updateActionFromOutcome: (record) =>
-        repository.updateActionFromOutcome(database, record),
-      updateActionStatus: (transactionId, actionIndex, status, error) =>
-        repository.updateActionStatus(
-          database,
-          transactionId,
-          actionIndex,
-          status,
-          error,
-        ),
-      claimTrigger: (transactionId, staleBefore) =>
-        repository.claimTrigger(database, transactionId, staleBefore),
-      updateTriggerStatus: (transactionId, status, error) =>
-        repository.updateTriggerStatus(
-          database,
-          transactionId,
-          status,
-          error,
-        ),
-    };
+    this.tarStorage = createSqliteTarStorage(database);
+    this.tar = this.tarStorage.tar;
     registerSyncEngineTar(this, {
       transaction: (operation) => this.database.transaction(() =>
         operation(createEngineTarPersistenceEffects(this.tar, {
@@ -8651,14 +8324,11 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     sourceId: string,
     expiresBefore: string,
   ): boolean {
-    const result = this.database.prepare(`
-      INSERT INTO dedup_cache (source_system, source_id, seen_at)
-      VALUES (?, ?, CURRENT_TIMESTAMP)
-      ON CONFLICT(source_system, source_id) DO UPDATE
-      SET seen_at = CURRENT_TIMESTAMP
-      WHERE julianday(dedup_cache.seen_at) <= julianday(?)
-    `).run(sourceSystem, sourceId, expiresBefore);
-    return result.changes === 1;
+    return this.tarStorage.claimWebhookDeduplication(
+      sourceSystem,
+      sourceId,
+      expiresBefore,
+    );
   }
 
   public deleteExpiredRecords(retentionDays: number): number {
@@ -10224,32 +9894,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   }
 
   public linkActionToDesire(identity: DesireActionIdentity): void {
-    const linked = this.database.prepare(`
-      UPDATE actions
-      SET
-        desire_entity_id = ?,
-        desire_internal_id = ?,
-        desire_source_system_id = ?,
-        desire_source_external_id = ?,
-        desire_target_system_id = ?,
-        desire_generation = ?
-      WHERE transaction_id = ?
-        AND action_index = ?
-    `).run(
-      identity.entityId,
-      identity.internalId,
-      identity.sourceSystemId,
-      identity.sourceExternalId,
-      identity.targetSystemId,
-      identity.generation,
-      identity.transactionId,
-      identity.actionIndex,
-    );
-    if (linked.changes !== 1) {
-      throw new Error(
-        `Action ${identity.transactionId}#${identity.actionIndex} was not found`,
-      );
-    }
+    this.tarStorage.linkActionToDesire(identity);
   }
 
   public linkActionToCurrentDesire(
@@ -10259,103 +9904,17 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
     internalId: string,
     targetSystemId: string,
   ): boolean {
-    const current = this.database.prepare(`
-      SELECT source_system_id, source_external_id, generation
-      FROM desire_observations
-      WHERE entity_id = ?
-        AND internal_id = ?
-        AND target_system_id = ?
-      ORDER BY generation DESC
-      LIMIT 1
-    `).get(entityId, internalId, targetSystemId) as {
-      source_system_id: string;
-      source_external_id: string;
-      generation: number;
-    } | undefined;
-    if (current === undefined) return false;
-    this.linkActionToDesire({
+    return this.tarStorage.linkActionToCurrentDesire(
       transactionId,
       actionIndex,
       entityId,
       internalId,
-      sourceSystemId: current.source_system_id,
-      sourceExternalId: current.source_external_id,
       targetSystemId,
-      generation: current.generation,
-    });
-    return true;
+    );
   }
 
   public isActionEligibleForDelivery(actionId: string): boolean {
-    const     action = this.database.prepare(`
-      SELECT
-        desire_entity_id, desire_source_system_id,
-        desire_source_external_id, desire_target_system_id,
-        desire_generation, status, delivery_phase
-      FROM actions
-      WHERE id = ?
-    `).get(actionId) as {
-      desire_entity_id: string | null;
-      desire_source_system_id: string | null;
-      desire_source_external_id: string | null;
-      desire_target_system_id: string | null;
-      desire_generation: number | null;
-      status: string;
-      delivery_phase: 'DELIVERY' | 'MAPPING_PERSISTENCE';
-    } | undefined;
-    if (
-      action === undefined ||
-      action.desire_entity_id === null ||
-      action.desire_source_system_id === null ||
-      action.desire_source_external_id === null ||
-      action.desire_target_system_id === null ||
-      action.desire_generation === null
-    ) {
-      return action !== undefined;
-    }
-    const current = this.database.prepare(`
-      SELECT generation
-      FROM desire_observations
-      WHERE entity_id = ?
-        AND source_system_id = ?
-        AND source_external_id = ?
-        AND target_system_id = ?
-    `).get(
-      action.desire_entity_id,
-      action.desire_source_system_id,
-      action.desire_source_external_id,
-      action.desire_target_system_id,
-    ) as { generation: number } | undefined;
-    if (current !== undefined && current.generation !== action.desire_generation) {
-      if (action.status === 'PROCESSING') return true;
-      if (action.delivery_phase === 'MAPPING_PERSISTENCE') return true;
-      const latest = this.database.prepare(`
-        SELECT ambiguous
-        FROM action_delivery_attempts
-        WHERE action_id = ?
-        ORDER BY attempt_number DESC, rowid DESC
-        LIMIT 1
-      `).get(actionId) as { ambiguous: number } | undefined;
-      return latest?.ambiguous === 1;
-    }
-    const blocking = this.database.prepare(`
-      SELECT 1
-      FROM actions
-      WHERE desire_entity_id = ?
-        AND desire_source_system_id = ?
-        AND desire_source_external_id = ?
-        AND desire_target_system_id = ?
-        AND desire_generation < ?
-        AND status IN ('PENDING', 'PROCESSING')
-      LIMIT 1
-    `).get(
-      action.desire_entity_id,
-      action.desire_source_system_id,
-      action.desire_source_external_id,
-      action.desire_target_system_id,
-      action.desire_generation,
-    );
-    return blocking === undefined;
+    return this.tarStorage.isActionEligibleForDelivery(actionId);
   }
 
   private supersedeObsoleteActions(
