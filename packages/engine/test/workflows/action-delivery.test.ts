@@ -791,6 +791,21 @@ describe('ActionDelivery', () => {
     `).get(transactionId)).toEqual({
       delivery_next_attempt_at: '2026-12-23T12:00:05.000Z',
     });
+    expect(db.prepare(`
+      SELECT response_payload
+      FROM results
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      response_payload: null,
+    });
+    expect(db.prepare(`
+      SELECT retry_hint_ms, delay_source, next_attempt_at
+      FROM action_delivery_attempts
+    `).get()).toEqual({
+      retry_hint_ms: 5000,
+      delay_source: 'server',
+      next_attempt_at: '2026-12-23T12:00:05.000Z',
+    });
 
     current = new Date('2026-12-23T12:00:04.999Z');
     await delivery.processPending();

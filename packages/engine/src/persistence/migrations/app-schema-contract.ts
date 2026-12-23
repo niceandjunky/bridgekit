@@ -32,7 +32,7 @@ export const APP_SCHEMA_COLUMNS: Readonly<
   action_delivery_attempts: [
     'id', 'action_id', 'attempt_number', 'phase', 'status', 'ambiguous',
     'http_status', 'response_payload', 'message', 'idempotency_key',
-    'created_at',
+    'created_at', 'retry_hint_ms', 'delay_source', 'next_attempt_at',
   ],
   dedup_cache: ['source_system', 'source_id', 'seen_at'],
   systems: ['id', 'name', 'type', 'enabled', 'created_at'],
@@ -45,6 +45,10 @@ export const APP_SCHEMA_COLUMNS: Readonly<
     'id', 'system_id', 'entity_id', 'started_at', 'completed_at',
     'checkpoint', 'attempt_count', 'next_attempt_at', 'diagnostics',
     'record_count', 'error_message', 'status', 'sync_run_id',
+  ],
+  polling_pages: [
+    'polling_run_id', 'page_index', 'checkpoint_before',
+    'checkpoint_after', 'records', 'committed_at',
   ],
   reconciliation_runs: [
     'id', 'source_system_id', 'target_system_id', 'entity_id', 'started_at',
@@ -118,6 +122,7 @@ export const APP_SCHEMA_INDEXES = [
   'idx_mappings_lookup',
   'idx_polling_runs_system',
   'idx_polling_runs_snapshot_identity',
+  'idx_polling_pages_run',
   'idx_reconciliation_runs_entity',
   'idx_sync_logs_run',
   'idx_sync_logs_polling_run',
@@ -138,6 +143,7 @@ export const APP_SCHEMA_FOREIGN_KEYS = [
   ['mappings', 'system_id', 'systems'],
   ['polling_runs', 'system_id', 'systems'],
   ['polling_runs', 'entity_id', 'entities'],
+  ['polling_pages', 'polling_run_id', 'polling_runs'],
   ['reconciliation_runs', 'source_system_id', 'systems'],
   ['reconciliation_runs', 'target_system_id', 'systems'],
   ['reconciliation_runs', 'entity_id', 'entities'],

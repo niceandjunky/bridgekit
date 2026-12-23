@@ -3,9 +3,6 @@ import type {
   DatabaseAdapterSession,
 } from '@niceandjunky/bridgekit-engine';
 
-interface PollingDriverFactoryContext {
-  readonly databaseSession?: DatabaseAdapterSession;
-}
 interface HrPollingDriverPage {
   readonly records: readonly Record<string, unknown>[];
   readonly nextCheckpoint?: unknown;
@@ -29,9 +26,7 @@ interface HrPollingDriverContribution {
   readonly system: 'hr';
   readonly connectionType: 'sqlite';
   readonly driverId: 'sqlite';
-  readonly create: (
-    context?: PollingDriverFactoryContext,
-  ) => HrPollingDriver;
+  readonly create: () => HrPollingDriver;
 }
 
 interface LegacySqliteDatabase {
@@ -124,14 +119,13 @@ export function createSqliteHrEmployeePollingDriverContribution(
     system: 'hr',
     connectionType: 'sqlite',
     driverId: 'sqlite',
-    create: (context?: PollingDriverFactoryContext) => {
-      const selectedDatabase = database ?? context?.databaseSession;
-      if (selectedDatabase === undefined) {
+    create: () => {
+      if (database === undefined) {
         throw new Error(
           'SQLite HR polling requires an HR database session',
         );
       }
-      return new SqliteHrEmployeePollingDriver(selectedDatabase);
+      return new SqliteHrEmployeePollingDriver(database);
     },
   };
 }

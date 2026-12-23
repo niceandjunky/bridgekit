@@ -33,15 +33,15 @@ export async function processSyncBootstrap(
 ): Promise<void> {
   if (processName !== PROCESS_NAME) return;
   const mockOutbound = process.env.MOCK_OUTBOUND === 'true';
-  if (
+  const admittedDriver = (
     connections.hr !== undefined
     && connections.hr.type !== 'sqlite'
-  ) {
-    resolveHrEmployeePollingDriver({
+  )
+    ? resolveHrEmployeePollingDriver({
       connections,
       mockOutbound,
-    });
-  }
+    })
+    : undefined;
   await withSystemDatabaseSessions(
     connections,
     runtimeContext?.databaseSessions,
@@ -57,11 +57,12 @@ export async function processSyncBootstrap(
         sourceConnectionType:
           hr.type === 'sqlite' ? 'sqlite' : 'api',
         targetConnectionType: learning.type,
-        hrPollingDriver: resolveHrEmployeePollingDriver({
-          connections,
-          databaseSessions: sessions,
-          mockOutbound,
-        }),
+        hrPollingDriver: admittedDriver
+          ?? resolveHrEmployeePollingDriver({
+            connections,
+            databaseSessions: sessions,
+            mockOutbound,
+          }),
         learningEmployeeSource:
           learning.type === 'api'
             ? new HttpLearningEmployeeSource({
@@ -98,16 +99,16 @@ export function createSyncBootstrapRefreshProcess(
     refresh: async (input) => {
       const mockOutbound = options.mockOutbound
         ?? process.env.MOCK_OUTBOUND === 'true';
-      if (
+      const admittedDriver = (
         input.snapshot === 'source'
         && connections.hr !== undefined
         && connections.hr.type !== 'sqlite'
-      ) {
-        resolveHrEmployeePollingDriver({
+      )
+        ? resolveHrEmployeePollingDriver({
           connections,
           mockOutbound,
-        });
-      }
+        })
+        : undefined;
       if (mockOutbound) {
         throw new Error(
           'External bootstrap refresh is disabled in Mock Outbound Mode',
@@ -120,11 +121,12 @@ export function createSyncBootstrapRefreshProcess(
           const snapshotSources = input.snapshot === 'source'
             ? {
                 refreshSnapshot: 'source' as const,
-                hrPollingDriver: createHrEmployeeSource(
-                  connections,
-                  sessions,
-                  mockOutbound,
-                ),
+                hrPollingDriver: admittedDriver
+                  ?? resolveHrEmployeePollingDriver({
+                    connections,
+                    databaseSessions: sessions,
+                    mockOutbound,
+                  }),
               }
             : {
                 refreshSnapshot: 'target' as const,
@@ -165,18 +167,6 @@ export function createSyncBootstrapRefreshProcess(
       );
     },
   };
-}
-
-function createHrEmployeeSource(
-  connections: SystemConnections,
-  sessions: Readonly<Record<string, DatabaseAdapterSession>>,
-  mockOutbound: boolean,
-) {
-  return resolveHrEmployeePollingDriver({
-    connections,
-    databaseSessions: sessions,
-    mockOutbound,
-  });
 }
 
 function createLearningEmployeeSource(

@@ -242,6 +242,14 @@ export const coreHrEmployeePollingDriverContribution = {
     ) {
       throw new Error('Core HR polling requires an API System Connection');
     }
+    if (
+      context === undefined
+      && process.env.HR_CONNECTION_TYPE?.trim().toLowerCase() !== 'api'
+    ) {
+      throw new Error(
+        'HR_CONNECTION_TYPE must select api for Core HR polling',
+      );
+    }
     const baseUrl = connection?.apiUrl
       ?? process.env.HR_API_URL?.trim();
     const token = connection?.apiToken

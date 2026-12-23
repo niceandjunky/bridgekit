@@ -222,7 +222,7 @@ export class ActionDelivery {
         outcome.status === 'retryable_failure',
         `DELIVERY: ${outcome.message}`,
         transport.httpStatus,
-        transport.responsePayload,
+        null,
         'DELIVERY',
         outcome.ambiguous ?? false,
         idempotencyKey,

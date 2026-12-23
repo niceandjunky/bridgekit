@@ -289,8 +289,9 @@ export class SqliteTarRepository {
       db.prepare(`
         INSERT INTO action_delivery_attempts (
           id, action_id, attempt_number, phase, status, ambiguous,
-          http_status, response_payload, message, idempotency_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          http_status, response_payload, message, idempotency_key,
+          retry_hint_ms, delay_source, next_attempt_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         randomUUID(),
         record.actionId,
@@ -302,6 +303,9 @@ export class SqliteTarRepository {
         responsePayload,
         message,
         record.idempotencyKey ?? null,
+        record.retryHintMs ?? null,
+        record.delaySource ?? null,
+        record.nextAttemptAt ?? null,
       );
   }
 

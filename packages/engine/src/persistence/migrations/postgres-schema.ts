@@ -88,6 +88,9 @@ const POSTGRES_APP_SCHEMA = `
     response_payload TEXT,
     message TEXT,
     idempotency_key TEXT,
+    retry_hint_ms INTEGER,
+    delay_source TEXT,
+    next_attempt_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(action_id, attempt_number),
     FOREIGN KEY (action_id) REFERENCES actions(id) ON DELETE CASCADE
@@ -148,6 +151,21 @@ const POSTGRES_APP_SCHEMA = `
     sync_run_id TEXT,
     CHECK (status IN ('RUNNING', 'SUCCESS', 'PARTIAL', 'FAILED'))
   );
+
+  CREATE TABLE IF NOT EXISTS polling_pages (
+    polling_run_id TEXT NOT NULL,
+    page_index INTEGER NOT NULL,
+    checkpoint_before JSONB,
+    checkpoint_after JSONB,
+    records JSONB NOT NULL,
+    committed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (polling_run_id, page_index),
+    FOREIGN KEY (polling_run_id) REFERENCES polling_runs(id)
+      ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_polling_pages_run
+    ON polling_pages(polling_run_id);
 
   CREATE TABLE IF NOT EXISTS reconciliation_runs (
     id TEXT PRIMARY KEY,
@@ -418,6 +436,12 @@ export async function migratePostgresAppSchemaInTransaction(
     ALTER TABLE actions
       ADD COLUMN IF NOT EXISTS delivery_next_attempt_at TIMESTAMPTZ
   `);
+  await transaction.execute(`
+    ALTER TABLE action_delivery_attempts
+      ADD COLUMN IF NOT EXISTS retry_hint_ms INTEGER,
+      ADD COLUMN IF NOT EXISTS delay_source TEXT,
+      ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ
+  `);
   await transaction.execute(
     `ALTER TABLE triggers
        DROP CONSTRAINT IF EXISTS triggers_source_system_source_id_key`,
@@ -482,7 +506,8 @@ async function validatePostgresAppSchema(
       AND indexname IN (
         ?, ?, ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        ?
       )
   `, [...APP_SCHEMA_INDEXES]);
   const actualIndexes = new Set(

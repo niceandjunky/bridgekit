@@ -58,6 +58,32 @@ const postgresSyncStorageQueries = {
       ) VALUES (?, ?, ?, 0, 'RUNNING')
       ON CONFLICT(id) DO NOTHING
     `,
+  selectPollingProgress: `
+    SELECT checkpoint, diagnostics, next_attempt_at, attempt_count
+    FROM polling_runs
+    WHERE id = ?
+  `,
+  selectPollingPages: `
+    SELECT page_index, checkpoint_after, records
+    FROM polling_pages
+    WHERE polling_run_id = ?
+    ORDER BY page_index ASC
+  `,
+  stagePollingPage: `
+    INSERT INTO polling_pages (
+      polling_run_id, page_index, checkpoint_before, checkpoint_after,
+      records
+    ) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(polling_run_id, page_index) DO UPDATE SET
+      checkpoint_before = excluded.checkpoint_before,
+      checkpoint_after = excluded.checkpoint_after,
+      records = excluded.records
+  `,
+  updatePollingCheckpoint: `
+    UPDATE polling_runs
+    SET checkpoint = ?
+    WHERE id = ?
+  `,
   updatePollingRunsSetRetryById: `
     UPDATE polling_runs
     SET attempt_count = attempt_count + 1,

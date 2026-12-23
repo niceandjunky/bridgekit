@@ -881,8 +881,9 @@ async function insertDeliveryAttempt(
   await database.execute(`
     INSERT INTO action_delivery_attempts (
       id, action_id, attempt_number, phase, status, ambiguous,
-      http_status, response_payload, message, idempotency_key
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      http_status, response_payload, message, idempotency_key,
+      retry_hint_ms, delay_source, next_attempt_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
   `, [
     randomUUID(),
     record.actionId,
@@ -894,6 +895,9 @@ async function insertDeliveryAttempt(
     stringifyRemoteJson(record.responsePayload),
     record.message ?? null,
     record.idempotencyKey ?? null,
+    record.retryHintMs ?? null,
+    record.delaySource ?? null,
+    record.nextAttemptAt ?? null,
   ]);
 }
 

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type {
-  DatabaseAdapterSession,
   SystemConnection,
 } from '@niceandjunky/bridgekit-engine';
 
@@ -47,7 +46,6 @@ export interface PollingDriverSelection {
 export interface PollingDriverFactoryContext {
   readonly connection: SystemConnection;
   readonly mockOutbound: boolean;
-  readonly databaseSession?: DatabaseAdapterSession;
 }
 
 export interface PollingDriverContribution

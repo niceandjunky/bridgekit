@@ -87,13 +87,14 @@ describe('HR source selection', () => {
       APP_CONNECTION_TYPE: 'sqlite',
       APP_CONNECTION_STRING: ':memory:',
       HR_CONNECTION_TYPE: ' API ',
-      HR_API_URL: ' https://core.example.test/api/v2/// ',
+      HR_API_URL:
+        ' https://core.example.test/api/v2///?mode=staff ',
       HR_API_TOKEN: ' fixture-secret ',
     }, bridgekitSystemRegistry);
 
     expect(systems.hr).toEqual({
       type: 'api',
-      apiUrl: 'https://core.example.test/api/v2',
+      apiUrl: 'https://core.example.test/api/v2?mode=staff',
       apiToken: 'fixture-secret',
     });
     expect(JSON.stringify(systems.hr)).toContain('fixture-secret');

@@ -18,6 +18,7 @@ import * as coreModule from './hr-employee-polling-driver.js';
 describe('Core HR Employee Polling Driver contribution', () => {
   beforeEach(() => {
     vi.stubEnv('MOCK_OUTBOUND', 'false');
+    vi.stubEnv('HR_CONNECTION_TYPE', 'api');
   });
 
   afterEach(() => {
@@ -262,6 +263,23 @@ describe('Core HR Employee Polling Driver contribution', () => {
       'Core HR polling is unavailable in mock outbound mode',
     );
     expect(fetchRequest).not.toHaveBeenCalled();
+  });
+
+  it('does not infer Core from populated API variables without selection', () => {
+    vi.stubEnv('HR_CONNECTION_TYPE', '');
+    vi.stubEnv('HR_API_URL', 'https://tenant.core-software.co.uk/api/v2');
+    vi.stubEnv('HR_API_TOKEN', 'fixture-secret');
+    const registry = createPollingDriverRegistry([
+      coreHrEmployeePollingDriverContribution,
+    ]);
+
+    expect(() => registry.resolve({
+      system: 'hr',
+      connectionType: 'api',
+      driverId: 'core-v2',
+    })).toThrow(
+      'HR_CONNECTION_TYPE must select api for Core HR polling',
+    );
   });
 
   it.each([400, 401, 404])(

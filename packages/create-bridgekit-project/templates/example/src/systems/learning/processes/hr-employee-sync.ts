@@ -184,12 +184,12 @@ export async function processSyncClaim(
     throw new Error('hr-employees-learning requires an HR connection');
   }
   const mockOutbound = process.env.MOCK_OUTBOUND === 'true';
-  if (connection.type !== 'sqlite') {
-    resolveHrEmployeePollingDriver({
-      connections,
-      mockOutbound,
-    });
-  }
+  const admittedDriver = connection.type !== 'sqlite'
+    ? resolveHrEmployeePollingDriver({
+        connections,
+        mockOutbound,
+      })
+    : undefined;
   signal.throwIfAborted();
   return withSystemDatabaseSessions(
     connections,
@@ -199,11 +199,12 @@ export async function processSyncClaim(
         appDatabase: database,
         connectionType:
           connection.type === 'sqlite' ? 'sqlite' : 'api',
-        hrPollingDriver: resolveHrEmployeePollingDriver({
-          connections,
-          databaseSessions: sessions,
-          mockOutbound,
-        }),
+        hrPollingDriver: admittedDriver
+          ?? resolveHrEmployeePollingDriver({
+            connections,
+            databaseSessions: sessions,
+            mockOutbound,
+          }),
         syncRunId: claim.id,
         triggerId: claim.triggerId,
         processName: claim.processName,

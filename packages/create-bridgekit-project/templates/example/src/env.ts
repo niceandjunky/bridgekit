@@ -266,9 +266,14 @@ export function validateSystemConfigs(
               ||
               !['http:', 'https:'].includes(parsed.protocol)
               || parsed.hostname.length === 0
+              || parsed.username.length > 0
+              || parsed.password.length > 0
             ) {
               throw new Error('invalid API URL');
             }
+            return `${parsed.origin}` +
+              `${parsed.pathname.replace(/\/+$/, '')}` +
+              `${parsed.search}${parsed.hash}`;
           } catch {
             context.issues.push({
               code: z.ZodIssueCode.custom,
@@ -277,7 +282,6 @@ export function validateSystemConfigs(
             });
             return z.NEVER;
           }
-          return normalized;
         }),
       apiToken: z.string()
         .trim()
