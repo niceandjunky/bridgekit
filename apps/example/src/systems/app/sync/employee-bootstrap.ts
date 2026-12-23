@@ -16,7 +16,6 @@ import type {
 } from '@niceandjunky/bridgekit-engine';
 import type { ContractRegistry } from '@niceandjunky/bridgekit-engine';
 import {
-  pollHrEmployees,
   type HrEmployeeSource,
 } from '../../hr/sync/employee-polling.js';
 import {
@@ -55,6 +54,9 @@ import type {
 } from '../../hr/sync/polling-driver.js';
 import type {
   HrEmployeePollingSource,
+} from '../../hr/sync/hr-employee-polling-source.js';
+import {
+  pollHrEmployeeLifecycle,
 } from '../../hr/sync/hr-employee-polling-source.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
@@ -388,16 +390,15 @@ export async function runEmployeeBootstrap(
         allowEmptySnapshot: options.allowEmptySnapshot,
         preserveMappings: options.preserveMappings ?? true,
       };
-      const polling = hrEmployeePollingSource === undefined
-        ? await pollHrEmployees({
-            appDatabase: database,
-            ...(hrPollingDriver === undefined
-              ? { hrEmployeeSource: hrEmployeeSource! }
-              : { hrPollingDriver }),
-            connectionType: options.sourceConnectionType,
-            ...pollingContext,
-          })
-        : await hrEmployeePollingSource.poll(pollingContext);
+      const polling = await pollHrEmployeeLifecycle({
+        appDatabase: database,
+        hrEmployeePollingSource,
+        ...(hrPollingDriver === undefined
+          ? { hrEmployeeSource: hrEmployeeSource! }
+          : { hrPollingDriver }),
+        connectionType: options.sourceConnectionType,
+        ...pollingContext,
+      });
       sourcePollingRunId = polling.pollingRunId;
     }
     let targetPollingRunId: string;

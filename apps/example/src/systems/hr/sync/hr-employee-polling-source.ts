@@ -19,6 +19,7 @@ import {
 } from './polling-driver.js';
 import {
   pollHrEmployees,
+  type PollHrEmployeesOptions,
   type PollHrEmployeesResult,
 } from './employee-polling.js';
 import type {
@@ -48,6 +49,24 @@ export interface HrEmployeePollingSource {
 export interface CreateHrEmployeePollingSourceOptions
   extends ResolveHrEmployeePollingDriverOptions {
   readonly appDatabase: EmployeeSnapshotPersistence;
+}
+
+export interface PollHrEmployeeLifecycleOptions
+  extends PollHrEmployeesOptions {
+  readonly hrEmployeePollingSource?: HrEmployeePollingSource;
+}
+
+export async function pollHrEmployeeLifecycle(
+  options: PollHrEmployeeLifecycleOptions,
+): Promise<PollHrEmployeesResult> {
+  if (options.hrEmployeePollingSource !== undefined) {
+    return options.hrEmployeePollingSource.poll({
+      syncRunId: options.syncRunId,
+      allowEmptySnapshot: options.allowEmptySnapshot,
+      preserveMappings: options.preserveMappings,
+    });
+  }
+  return pollHrEmployees(options);
 }
 
 export function createHrEmployeePollingSource(

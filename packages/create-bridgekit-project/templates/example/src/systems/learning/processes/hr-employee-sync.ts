@@ -35,7 +35,6 @@ import {
   markSyncLogsStateEffect,
 } from '../../app/sync/effects.js';
 import {
-  pollHrEmployees,
   type HrEmployeeSource,
 } from '../../hr/sync/employee-polling.js';
 import type {
@@ -82,6 +81,7 @@ import type {
 import {
   admitHrEmployeePollingSource,
   createHrEmployeePollingSource,
+  pollHrEmployeeLifecycle,
   type HrEmployeePollingSource,
 } from '../../hr/sync/hr-employee-polling-source.js';
 const materializationSchema = z.object({
@@ -242,16 +242,15 @@ export async function runHrEmployeeSync(
     allowEmptySnapshot: options.allowEmptySnapshot,
     preserveMappings: options.preserveMappings ?? true,
   };
-  const polling = options.hrEmployeePollingSource === undefined
-    ? await pollHrEmployees({
-        appDatabase: database,
-        ...(options.hrPollingDriver === undefined
-          ? { hrEmployeeSource: options.hrEmployeeSource! }
-          : { hrPollingDriver: options.hrPollingDriver }),
-        connectionType: options.connectionType,
-        ...pollingContext,
-      })
-    : await options.hrEmployeePollingSource.poll(pollingContext);
+  const polling = await pollHrEmployeeLifecycle({
+    appDatabase: database,
+    hrEmployeePollingSource: options.hrEmployeePollingSource,
+    ...(options.hrPollingDriver === undefined
+      ? { hrEmployeeSource: options.hrEmployeeSource! }
+      : { hrPollingDriver: options.hrPollingDriver }),
+    connectionType: options.connectionType,
+    ...pollingContext,
+  });
   const aggregate = await database.sync.applyProcessContribution<
     z.infer<typeof hrEmployeeSyncContributionInputSchema>,
     HrEmployeeSyncContributionInvariant

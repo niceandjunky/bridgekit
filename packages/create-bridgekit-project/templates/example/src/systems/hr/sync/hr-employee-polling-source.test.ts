@@ -143,22 +143,31 @@ describe('HR Employee polling source composition', () => {
       path.join(tmpdir(), 'bridgekit-template-polling-source-'),
     );
     const appDatabasePath = path.join(directory, 'app.db');
-    const appPersistence = await openSyncPersistence({
-      driver: 'sqlite',
-      connection: appDatabasePath,
-      entityPersistence: personEmployeeEntityPersistence,
-    },
-      getPersonEmployeeRegistry(),
-    );
-    const appSession = await createBaselineDatabaseAdapter({
-      type: 'sqlite',
-      connectionString: appDatabasePath,
-    });
-    const hrSession = await createBaselineDatabaseAdapter({
-      type: 'sqlite',
-      connectionString: ':memory:',
-    });
+    let appPersistence:
+      | Awaited<ReturnType<typeof openSyncPersistence>>
+      | undefined;
+    let appSession:
+      | Awaited<ReturnType<typeof createBaselineDatabaseAdapter>>
+      | undefined;
+    let hrSession:
+      | Awaited<ReturnType<typeof createBaselineDatabaseAdapter>>
+      | undefined;
     try {
+      appPersistence = await openSyncPersistence({
+        driver: 'sqlite',
+        connection: appDatabasePath,
+        entityPersistence: personEmployeeEntityPersistence,
+      },
+        getPersonEmployeeRegistry(),
+      );
+      appSession = await createBaselineDatabaseAdapter({
+        type: 'sqlite',
+        connectionString: appDatabasePath,
+      });
+      hrSession = await createBaselineDatabaseAdapter({
+        type: 'sqlite',
+        connectionString: ':memory:',
+      });
       await hrSession.execute(`
         CREATE TABLE employees (
           id INTEGER PRIMARY KEY,
@@ -221,10 +230,19 @@ describe('HR Employee polling source composition', () => {
         reconciliation_state: 'UNMAPPED',
       });
     } finally {
-      await hrSession.close();
-      await appSession.close();
-      await appPersistence.close();
-      rmSync(directory, { recursive: true, force: true });
+      try {
+        await hrSession?.close();
+      } finally {
+        try {
+          await appSession?.close();
+        } finally {
+          try {
+            await appPersistence?.close();
+          } finally {
+            rmSync(directory, { recursive: true, force: true });
+          }
+        }
+      }
     }
   });
 
