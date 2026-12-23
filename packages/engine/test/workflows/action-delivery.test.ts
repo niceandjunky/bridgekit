@@ -59,6 +59,18 @@ import {
   createOwnedResourceTracker,
 } from '../support/owned-resource-tracker.js';
 
+function createControlledClock(
+  initial = '2026-12-23T12:00:00.000Z',
+) {
+  let time = new Date(initial);
+  return {
+    now: () => time,
+    set(value: string) {
+      time = new Date(value);
+    },
+  };
+}
+
 describe('ActionDelivery', () => {
   let db: DatabaseConnection;
   let operationRegistry: ActionOperationRegistry;
@@ -244,11 +256,11 @@ describe('ActionDelivery', () => {
       releaseOldDelivery = resolve;
     });
     const delivered: DeliveryRequest[] = [];
-    let current = new Date('2026-12-23T12:00:00.000Z');
+    const clock = createControlledClock();
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      now: () => current,
+      now: clock.now,
       deliver: async (request) => {
         delivered.push(request);
         if (delivered.length === 1) {
@@ -301,7 +313,7 @@ describe('ActionDelivery', () => {
       { transaction_id: correctedTransactionId, status: 'PENDING' },
     ]);
 
-    current = new Date('2026-12-24T12:00:00.000Z');
+    clock.set('2026-12-24T12:00:00.000Z');
     await delivery.processPending();
     await delivery.processPending();
 
@@ -392,11 +404,11 @@ describe('ActionDelivery', () => {
       generation: 2,
     });
     let deliveries = 0;
-    let current = new Date('2026-12-23T12:00:00.000Z');
+    const clock = createControlledClock();
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      now: () => current,
+      now: clock.now,
       deliver: async () => {
         deliveries += 1;
         return { status: 'success' };
@@ -404,7 +416,7 @@ describe('ActionDelivery', () => {
     });
 
     await delivery.processPending();
-    current = new Date('2026-12-24T12:00:00.000Z');
+    clock.set('2026-12-24T12:00:00.000Z');
     await delivery.processPending();
     await delivery.processPending();
 
@@ -705,12 +717,12 @@ describe('ActionDelivery', () => {
     const terminalId = addAction();
     const retryId = addAction();
     let retryCalls = 0;
-    let current = new Date('2026-12-23T12:00:00.000Z');
+    const clock = createControlledClock();
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
       operationRegistry,
       maxAttempts: 2,
-      now: () => current,
+      now: clock.now,
       deliver: async (request) => {
         if (request.targetSystem === 'invalid') {
           return {
@@ -738,8 +750,7 @@ describe('ActionDelivery', () => {
 
     await delivery.processPending();
     await delivery.processPending();
-    current = new Date('2026-12-25T12:00:00.000Z');
-    current = new Date('2026-12-24T12:00:00.000Z');
+    clock.set('2026-12-24T12:00:00.000Z');
     await delivery.processPending();
 
     expect(db.prepare('SELECT status, delivery_attempts FROM actions WHERE transaction_id = ?')
@@ -760,13 +771,13 @@ describe('ActionDelivery', () => {
 
   it('persists an authoritative retry deadline and prevents early claims', async () => {
     const transactionId = addAction();
-    let current = new Date('2026-12-23T12:00:00.000Z');
+    const clock = createControlledClock();
     let calls = 0;
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
       operationRegistry,
       maxAttempts: 2,
-      now: () => current,
+      now: clock.now,
       deliver: async () => {
         calls += 1;
         return calls === 1
@@ -807,11 +818,11 @@ describe('ActionDelivery', () => {
       next_attempt_at: '2026-12-23T12:00:05.000Z',
     });
 
-    current = new Date('2026-12-23T12:00:04.999Z');
+    clock.set('2026-12-23T12:00:04.999Z');
     await delivery.processPending();
     expect(calls).toBe(1);
 
-    current = new Date('2026-12-23T12:00:05.000Z');
+    clock.set('2026-12-23T12:00:05.000Z');
     await delivery.processPending();
     expect(calls).toBe(2);
   });
@@ -820,12 +831,12 @@ describe('ActionDelivery', () => {
     const transactionId = addAction();
     const keys: string[] = [];
     let attempt = 0;
-    let current = new Date('2026-12-23T12:00:00.000Z');
+    const clock = createControlledClock();
 
     const delivery = new ActionDelivery(db, {
       appClient: new MockAppClient(),
       operationRegistry,
-      now: () => current,
+      now: clock.now,
       deliver: async (request) => {
         keys.push(request.idempotencyKey);
         attempt += 1;
@@ -840,7 +851,7 @@ describe('ActionDelivery', () => {
     });
 
     await delivery.processPending();
-    current = new Date('2026-12-24T12:00:00.000Z');
+    clock.set('2026-12-24T12:00:00.000Z');
     await delivery.processPending();
 
     expect(keys).toEqual([
@@ -1113,14 +1124,14 @@ describe('ActionDelivery', () => {
     });
 
     let attempt = 0;
-    let current = new Date('2026-12-23T12:00:00.000Z');
+    const clock = createControlledClock();
     const delivery = new ActionDelivery(db, {
       appClient: new AppDatabaseClient(
         db,
         fixtureEntityPersistence,
       ),
       operationRegistry,
-      now: () => current,
+      now: clock.now,
       deliver: async () => {
         if (attempt++ === 0) {
           return {
@@ -1149,7 +1160,7 @@ describe('ActionDelivery', () => {
       SELECT deleted_at FROM profiles WHERE id = ?
     `).get(internal.internal_id)).toEqual({ deleted_at: null });
 
-    current = new Date('2026-12-24T12:00:00.000Z');
+    clock.set('2026-12-24T12:00:00.000Z');
     await delivery.processPending();
 
     expect(db.prepare(`
@@ -1189,7 +1200,7 @@ describe('ActionDelivery', () => {
     });
     let mappingAttempts = 0;
     let deliveries = 0;
-    let current = new Date('2026-12-23T12:00:00.000Z');
+    const clock = createControlledClock();
     const appClient: AppClient = {
       async resolveMapping() {
         return null;
@@ -1213,7 +1224,7 @@ describe('ActionDelivery', () => {
     const delivery = new ActionDelivery(db, {
       appClient,
       operationRegistry,
-      now: () => current,
+      now: clock.now,
       deliver: async () => {
         deliveries += 1;
         return {
@@ -1233,8 +1244,15 @@ describe('ActionDelivery', () => {
         status: 'PENDING',
         delivery_phase: 'MAPPING_PERSISTENCE',
       });
+    expect(db.prepare(`
+      SELECT response_payload
+      FROM results
+      WHERE transaction_id = ?
+    `).get(transactionId)).toEqual({
+      response_payload: null,
+    });
 
-    current = new Date('2026-12-24T12:00:00.000Z');
+    clock.set('2026-12-24T12:00:00.000Z');
     await delivery.processPending();
 
     expect(deliveries).toBe(1);
@@ -1538,11 +1556,11 @@ describe('ActionDelivery', () => {
       ]);
       const requests: DeliveryRequest[] = [];
       let prerequisiteAttempts = 0;
-      let current = new Date('2026-12-23T12:00:00.000Z');
+      const clock = createControlledClock();
       const delivery = new ActionDelivery(db, {
         appClient: new MockAppClient(),
         operationRegistry,
-        now: () => current,
+        now: clock.now,
         deliver: async (request) => {
           requests.push(request);
           if (
@@ -1577,7 +1595,7 @@ describe('ActionDelivery', () => {
         { action_index: 1, status: 'PENDING', delivery_attempts: 0 },
       ]);
 
-      current = new Date('2026-12-24T12:00:00.000Z');
+      clock.set('2026-12-24T12:00:00.000Z');
       await delivery.processPending();
 
       expect(requests.map(({ payload }) =>

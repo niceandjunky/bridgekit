@@ -735,14 +735,14 @@ describe('pluggable architecture integration', () => {
       entityPersistence: personEmployeeEntityPersistence,
       processReactionRegistry: createBridgekitProcessReactionRegistry(),
     });
-    let current = new Date('2026-12-23T12:00:00.000Z');
+    let clockTime = new Date('2026-12-23T12:00:00.000Z');
     const delivery = new ActionDelivery(asyncPersistence, {
       appClient,
       operationRegistry: createPersonEmployeeActionOperationRegistry(),
       connectionTypes: { learning: 'api' },
       driverRegistry: new ActionDeliveryDriverRegistry()
         .register('learning', 'api', learningClient),
-      now: () => current,
+      now: () => clockTime,
     });
 
     expect(await processor.processPending()).toBe(1);
@@ -786,7 +786,7 @@ describe('pluggable architecture integration', () => {
       LEARNING_SYSTEM_ID,
     )).toEqual({ count: 0 });
 
-    current = new Date('2026-12-24T12:00:00.000Z');
+    clockTime = new Date('2026-12-24T12:00:00.000Z');
     expect(await delivery.processPending()).toBe(1);
     const resolvedCanonicalEmployeeId = await appClient.resolveCanonicalIdentity(
       EMPLOYEE_ENTITY_ID,

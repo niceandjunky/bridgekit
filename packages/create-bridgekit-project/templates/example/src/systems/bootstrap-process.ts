@@ -9,6 +9,7 @@ import type {
 } from '@niceandjunky/bridgekit-engine';
 import { HttpLearningEmployeeSource } from '../drivers/cornerstone/learning-employee-source.js';
 import {
+  admitHrEmployeePollingDriver,
   resolveHrEmployeePollingDriver,
 } from './hr/sync/hr-employee-polling-source.js';
 import {
@@ -33,15 +34,10 @@ export async function processSyncBootstrap(
 ): Promise<void> {
   if (processName !== PROCESS_NAME) return;
   const mockOutbound = process.env.MOCK_OUTBOUND === 'true';
-  const admittedDriver = (
-    connections.hr !== undefined
-    && connections.hr.type !== 'sqlite'
-  )
-    ? resolveHrEmployeePollingDriver({
+  const admittedDriver = admitHrEmployeePollingDriver({
       connections,
       mockOutbound,
-    })
-    : undefined;
+    });
   await withSystemDatabaseSessions(
     connections,
     runtimeContext?.databaseSessions,
@@ -99,12 +95,8 @@ export function createSyncBootstrapRefreshProcess(
     refresh: async (input) => {
       const mockOutbound = options.mockOutbound
         ?? process.env.MOCK_OUTBOUND === 'true';
-      const admittedDriver = (
-        input.snapshot === 'source'
-        && connections.hr !== undefined
-        && connections.hr.type !== 'sqlite'
-      )
-        ? resolveHrEmployeePollingDriver({
+      const admittedDriver = input.snapshot === 'source'
+        ? admitHrEmployeePollingDriver({
           connections,
           mockOutbound,
         })

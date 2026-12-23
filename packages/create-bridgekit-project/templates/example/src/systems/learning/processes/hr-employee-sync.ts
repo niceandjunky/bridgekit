@@ -80,6 +80,7 @@ import type {
   PollingDriver,
 } from '../../hr/sync/polling-driver.js';
 import {
+  admitHrEmployeePollingDriver,
   resolveHrEmployeePollingDriver,
 } from '../../hr/sync/hr-employee-polling-source.js';
 const materializationSchema = z.object({
@@ -184,12 +185,10 @@ export async function processSyncClaim(
     throw new Error('hr-employees-learning requires an HR connection');
   }
   const mockOutbound = process.env.MOCK_OUTBOUND === 'true';
-  const admittedDriver = connection.type !== 'sqlite'
-    ? resolveHrEmployeePollingDriver({
-        connections,
-        mockOutbound,
-      })
-    : undefined;
+  const admittedDriver = admitHrEmployeePollingDriver({
+    connections,
+    mockOutbound,
+  });
   signal.throwIfAborted();
   return withSystemDatabaseSessions(
     connections,

@@ -26,6 +26,18 @@ export interface ResolveHrEmployeePollingDriverOptions {
   readonly mockOutbound?: boolean;
 }
 
+export function admitHrEmployeePollingDriver(
+  options: Omit<
+    ResolveHrEmployeePollingDriverOptions,
+    'databaseSessions'
+  >,
+): PollingDriver | undefined {
+  const connection = options.connections.hr;
+  return connection === undefined || connection.type === 'sqlite'
+    ? undefined
+    : resolveHrEmployeePollingDriver(options);
+}
+
 export function resolveHrEmployeePollingDriver(
   options: ResolveHrEmployeePollingDriverOptions,
 ): PollingDriver {

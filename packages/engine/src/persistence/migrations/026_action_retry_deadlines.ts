@@ -15,28 +15,6 @@ export function addActionRetryDeadlines(
     'delivery_next_attempt_at',
     'TIMESTAMP',
   );
-  addColumn(
-    db,
-    'action_delivery_attempts',
-    'retry_hint_ms',
-    'INTEGER',
-  );
-  addColumn(
-    db,
-    'action_delivery_attempts',
-    'delay_source',
-    'TEXT',
-  );
-  addColumn(
-    db,
-    'action_delivery_attempts',
-    'next_attempt_at',
-    'TIMESTAMP',
-  );
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_polling_pages_run
-      ON polling_pages(polling_run_id)
-  `);
 }
 
 function addColumn(

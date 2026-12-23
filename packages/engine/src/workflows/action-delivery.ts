@@ -254,8 +254,11 @@ export class ActionDelivery {
         action,
         'DELIVERY: target response did not provide an external identifier',
         transport.httpStatus,
-        transport.responsePayload,
-        completed,
+        null,
+        {
+          ...completed,
+          responsePayload: null,
+        },
       );
     }
 
@@ -269,11 +272,14 @@ export class ActionDelivery {
         retryable,
         `MAPPING_PERSISTENCE: ${errorMessage(error)}`,
         transport.httpStatus,
-        transport.responsePayload,
+        null,
         'MAPPING_PERSISTENCE',
         false,
         idempotencyKey,
-        completed,
+        {
+          ...completed,
+          responsePayload: null,
+        },
         retryable
           ? {
               phase: 'MAPPING_PERSISTENCE',
@@ -307,7 +313,7 @@ export class ActionDelivery {
         action,
         `CONTRACT: durable mapping intent is invalid: ${errorMessage(error)}`,
         action.deliveryHttpStatus,
-        action.deliveryResponsePayload,
+        null,
       );
     }
     if (!intent || !action.deliveryExternalId) {
@@ -315,7 +321,7 @@ export class ActionDelivery {
         action,
         'MAPPING_PERSISTENCE: durable mapping state is incomplete',
         action.deliveryHttpStatus,
-        action.deliveryResponsePayload,
+        null,
       );
     }
 
@@ -339,7 +345,7 @@ export class ActionDelivery {
         retryable,
         `MAPPING_PERSISTENCE: ${errorMessage(error)}`,
         action.deliveryHttpStatus,
-        action.deliveryResponsePayload,
+        null,
         'MAPPING_PERSISTENCE',
       );
     }

@@ -48,6 +48,9 @@ import {
   addActionRetryDeadlines,
 } from './migrations/026_action_retry_deadlines.js';
 import {
+  completeRetryMetadataPersistence,
+} from './migrations/027_retry_metadata_and_poll_pages.js';
+import {
   compareSourceVersions,
   parseObservationMetadata,
   sourceVersionFromObservation,
@@ -10720,6 +10723,11 @@ function runMigrations(
       version: 26,
       name: 'Persist Action retry deadlines',
       fn: addActionRetryDeadlines,
+    },
+    {
+      version: 27,
+      name: 'Complete retry metadata and Polling page persistence',
+      fn: completeRetryMetadataPersistence,
     },
   ];
 
