@@ -210,13 +210,18 @@ describe('Engine TAR ownership', () => {
 describe('Engine remaining persistence ownership', () => {
   it('routes public APP Identity mutations through Engine Identity State', () => {
     assertAllFunctionsCall(
-      'src/persistence/sqlite-app-persistence.ts',
+      'src/persistence/sqlite-session.ts',
       [
         ['replaceMapping', 'getAsyncEngineIdentityState'],
-        ['replaceMapping', 'getSyncEngineIdentityState'],
         ['archiveMapping', 'getAsyncEngineIdentityState'],
-        ['archiveMapping', 'getSyncEngineIdentityState'],
         ['archiveMappingByExternalId', 'getAsyncEngineIdentityState'],
+      ],
+    );
+    assertAllFunctionsCall(
+      'src/persistence/sqlite-app-persistence.ts',
+      [
+        ['replaceMapping', 'getSyncEngineIdentityState'],
+        ['archiveMapping', 'getSyncEngineIdentityState'],
         ['archiveMappingByExternalId', 'getSyncEngineIdentityState'],
       ],
     );
