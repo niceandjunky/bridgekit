@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Database initialization and migrations for the authoritative APP Database.
+ * SQLite persistence adapter for the authoritative APP Database.
  * 
- * This module manages SQLite schema creation and upgrades,
- * following ADR-0002 requirements:
+ * Schema creation and upgrades are owned by the internal SQLite schema module.
+ * This adapter follows ADR-0002 requirements:
  * - triggers table: stores authoritative Trigger objects
  * - dedup_cache table: stores recently seen event IDs for deduplication
  * 
@@ -17,39 +17,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { z } from 'zod';
-import { migrateActionsStatus } from './migrations/006_add_actions_status.js';
-import { migrateActionsUpdatedAt } from './migrations/007_add_actions_updated_at.js';
-import { migratePluggableArchitectureTables } from './migrations/008_add_pluggable_architecture_tables.js';
-import { enforceMappedIdentityUniqueness } from './migrations/009_enforce_mapped_identity_uniqueness.js';
-import { migrateCanonicalTarTables } from './migrations/010_canonical_tar_action_results.js';
-import { addTriggerProcessingClaim } from './migrations/011_trigger_processing_claim.js';
-import { removeShippingMetadata } from './migrations/012_remove_shipping_metadata.js';
-import { separateProcessingAndDelivery } from './migrations/013_separate_processing_and_delivery.js';
-import { migratePollAndSync } from './migrations/014_poll_and_sync.js';
-import { migrateSyncSchedules } from './migrations/015_sync_schedules.js';
-import { migrateSyncBootstrap } from './migrations/016_sync_bootstrap.js';
-import { migrateSyncBootstrapReview } from './migrations/017_sync_bootstrap_review.js';
-import { migrateSyncBootstrapDelivery } from './migrations/019_sync_bootstrap_delivery.js';
-import { addActionDependencies } from './migrations/020_action_dependencies.js';
-import { migrateSyncGenerations } from './migrations/021_sync_generations.js';
-import {
-  migrateSyncScheduleBootstrapPolicy,
-} from './migrations/022_sync_schedule_bootstrap_policy.js';
-import {
-  migrateSyncScheduleRevision,
-} from './migrations/023_sync_schedule_revision.js';
-import {
-  migrateSyncBootstrapAwaitingStart,
-} from './migrations/024_sync_bootstrap_awaiting_start.js';
-import {
-  migrateTriggerTtlDeduplication,
-} from './migrations/025_ttl_trigger_deduplication.js';
-import {
-  addActionRetryDeadlines,
-} from './migrations/026_action_retry_deadlines.js';
-import {
-  completeRetryMetadataPersistence,
-} from './migrations/027_retry_metadata_and_poll_pages.js';
 import {
   compareSourceVersions,
   parseObservationMetadata,
@@ -303,6 +270,16 @@ import {
   normalizeSyncRunRetentionCandidate,
   normalizeSyncSnapshotRetentionCandidate,
 } from './sync-retention-candidates.js';
+import { initializeSqliteSchema } from './sqlite-schema.js';
+import type {
+  SqliteAsyncOperation,
+  SqliteDatabase,
+  SqliteMaybePromise,
+  SqliteNormalizer,
+  SqliteOperation,
+  SqliteRow,
+  SqliteStatement,
+} from './sqlite-shared.js';
 
 export type {
   ActionDefinition,
@@ -329,7 +306,7 @@ export type {
 } from './app-persistence-contract.js';
 export { TriggerLogError } from './app-persistence-contract.js';
 
-export type SqliteDatabase = Database.Database;
+export type { SqliteDatabase } from './sqlite-shared.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -373,7 +350,6 @@ function buildBootstrapEvidence(
     candidates,
   };
 }
-
 function buildBootstrapProposal(
   record: SyncBootstrapReport['records'][number],
   evidence: Record<string, unknown>,
@@ -580,7 +556,7 @@ export function initializeDatabase(
   db.pragma('foreign_keys = ON');
   
   try {
-    runMigrations(
+    initializeSqliteSchema(
       db,
     );
   } catch (error) {
@@ -682,7 +658,7 @@ function syncStorageFailureMessage(error: unknown): string {
 export function openReadOnlySqliteSyncPersistence(
   connection: string,
 ): OpenedSyncPersistence {
-  let database: Database.Database;
+  let database: SqliteDatabase;
   try {
     database = new Database(connection, {
       readonly: true,
@@ -876,7 +852,7 @@ function commandForSyncPersistenceContributionEffect(
 }
 
 function sqliteSyncStorageResult<Result>(
-  value: Result | Promise<Result>,
+  value: SqliteMaybePromise<Result>,
 ): Result {
   if (value instanceof Promise) {
     throw new Error('Synchronous schedule storage returned a Promise');
@@ -885,7 +861,7 @@ function sqliteSyncStorageResult<Result>(
 }
 
 class SqliteSyncPersistenceModule implements SyncPersistenceModule {
-  readonly #database: Database.Database;
+  readonly #database: SqliteDatabase;
   readonly #persistence: DatabaseConnection & SyncPersistenceStorage;
   private readonly contributions: SyncPersistenceContributions;
   private readonly entitySession: SqliteAsyncAppPersistenceSession;
@@ -895,7 +871,7 @@ class SqliteSyncPersistenceModule implements SyncPersistenceModule {
   >();
 
   public constructor(
-    database: Database.Database,
+    database: SqliteDatabase,
     persistence: DatabaseConnection & SyncPersistenceStorage,
     entityPersistence: AsyncEntityPersistenceContribution,
     contributionsProvider: SyncPersistenceContributionsProvider,
@@ -7939,7 +7915,7 @@ function createSqliteSyncStorageCapabilities(
   };
 }
 
-interface SqliteOccurrenceStorageRow extends Record<string, unknown> {
+interface SqliteOccurrenceStorageRow extends SqliteRow {
   readonly id: string;
   readonly process_name: string;
   readonly scheduled_occurrence_at: string;
@@ -7952,7 +7928,7 @@ interface SqliteOccurrenceStorageRow extends Record<string, unknown> {
   readonly error_message: string | null;
 }
 
-interface SqlitePollingStorageRow extends Record<string, unknown> {
+interface SqlitePollingStorageRow extends SqliteRow {
   readonly id: string;
   readonly status: string;
   readonly record_count: number;
@@ -7963,7 +7939,7 @@ interface SqlitePollingStorageRow extends Record<string, unknown> {
   readonly entity_id: string;
 }
 
-interface SqliteReconciliationStorageRow extends Record<string, unknown> {
+interface SqliteReconciliationStorageRow extends SqliteRow {
   readonly status: string;
   readonly completed_at: string | null;
   readonly matched_count: number;
@@ -7973,9 +7949,10 @@ interface SqliteReconciliationStorageRow extends Record<string, unknown> {
   readonly status_message: string | null;
 }
 
-function sqlitePollingStorage(
-  row: SqlitePollingStorageRow,
-): SyncPollingStorageSnapshot {
+const sqlitePollingStorage: SqliteNormalizer<
+  SqlitePollingStorageRow,
+  SyncPollingStorageSnapshot
+> = (row) => {
   return {
     pollingRunId: row.id,
     status: row.status,
@@ -7986,7 +7963,7 @@ function sqlitePollingStorage(
     systemId: row.system_id,
     entityId: row.entity_id,
   };
-}
+};
 
 function sqlitePollingEvidence(
   persistence: Pick<SqliteAppPersistence, 'prepare'>,
@@ -8017,28 +7994,26 @@ function sqlitePollingEvidence(
   });
 }
 
-function sqliteReconciliationStorage(
+const sqliteReconciliationStorage: (
   reconciliationRunId: string,
   row: SqliteReconciliationStorageRow,
-): SyncReconciliationStorageSnapshot {
-  return {
-    reconciliationRunId,
-    status: row.status,
-    completedAt: normalizeSyncStorageTimestamp(row.completed_at),
-    matchedCount: normalizeSyncStorageNumber(row.matched_count),
-    unmappedCount: normalizeSyncStorageNumber(row.unmapped_count),
-    pendingManualReviewCount: normalizeSyncStorageNumber(
-      row.pending_manual_review_count,
-    ),
-    policySatisfied: normalizeSyncStorageBoolean(row.policy_satisfied),
-    statusMessage: row.status_message,
-  };
-}
+) => SyncReconciliationStorageSnapshot = (reconciliationRunId, row) => ({
+  reconciliationRunId,
+  status: row.status,
+  completedAt: normalizeSyncStorageTimestamp(row.completed_at),
+  matchedCount: normalizeSyncStorageNumber(row.matched_count),
+  unmappedCount: normalizeSyncStorageNumber(row.unmapped_count),
+  pendingManualReviewCount: normalizeSyncStorageNumber(
+    row.pending_manual_review_count,
+  ),
+  policySatisfied: normalizeSyncStorageBoolean(row.policy_satisfied),
+  statusMessage: row.status_message,
+});
 
 function runSyncPersistenceOperation<Result>(
   operation:
     import('../contracts/sync-persistence.js').SyncPersistenceOperation,
-  execute: () => Result,
+  execute: SqliteOperation<Result>,
 ): Result {
   try {
     return execute();
@@ -8053,9 +8028,10 @@ function runSyncPersistenceOperation<Result>(
   }
 }
 
-function sqliteOccurrenceStorage(
-  row: SqliteOccurrenceStorageRow,
-): import('./sync-storage-capabilities.js').SyncOccurrenceStorageSnapshot {
+const sqliteOccurrenceStorage: SqliteNormalizer<
+  SqliteOccurrenceStorageRow,
+  SyncOccurrenceStorageSnapshot
+> = (row) => {
   return {
     syncRunId: row.id,
     processName: row.process_name,
@@ -8070,7 +8046,7 @@ function sqliteOccurrenceStorage(
     completedAt: normalizeSyncStorageTimestamp(row.completed_at),
     errorMessage: row.error_message,
   };
-}
+};
 
 function sqliteSyncRunInspection(
   row: import('./sync-storage-capabilities.js').SyncOccurrenceStorageSnapshot,
@@ -8178,7 +8154,7 @@ function asAsyncPersistenceModule<Module extends object>(
 }
 
 function asyncPersistenceOperation<Result>(
-  operation: () => Result | Promise<Result>,
+  operation: SqliteAsyncOperation<Result>,
 ): Promise<Awaited<Result>> {
   return Promise.resolve().then(operation);
 }
@@ -8221,7 +8197,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   public readonly syncContext: SyncPersistenceContributionContext;
 
   public constructor(
-    private readonly database: Database.Database,
+    private readonly database: SqliteDatabase,
     entityPersistence: AsyncEntityPersistenceContribution =
       emptyAsyncEntityPersistenceContribution,
     syncContributions: SyncPersistenceContributionsProvider = {},
@@ -8385,7 +8361,7 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
   }
 
   public prepare(sql: string): PersistenceStatement {
-    const statement = this.database.prepare(sql);
+    const statement: SqliteStatement = this.database.prepare(sql);
     return {
       run: (...parameters) => statement.run(...parameters),
       get: <Row>(...parameters: unknown[]) =>
@@ -10630,266 +10606,5 @@ class SqliteAppPersistence implements AppPersistence, SyncPersistenceStorage {
 
   public close(): void {
     this.database.close();
-  }
-
-}
-
-/**
- * Run all pending migrations.
- * This function is idempotent and safe to call multiple times.
- */
-function runMigrations(
-  db: Database.Database,
-): void {
-  // Create a schema version table if it doesn't exist
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS _schema_version (
-      version INTEGER PRIMARY KEY,
-      applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-
-  // Run all migrations in order
-  const migrations = [
-    { version: 1, name: 'Create triggers table', fn: createTriggersTable },
-    { version: 2, name: 'Create dedup_cache table', fn: createDedupCacheTable },
-    { version: 3, name: 'Create actions table', fn: createActionsTable },
-    { version: 4, name: 'Create results table', fn: createResultsTable },
-    { version: 5, name: 'Update triggers table with shipped_to_core_at', fn: updateTriggersTableMigration },
-    { version: 6, name: 'Add action processing status', fn: migrateActionsStatus },
-    { version: 7, name: 'Add action updated timestamp', fn: migrateActionsUpdatedAt },
-    { version: 8, name: 'Add pluggable architecture tables', fn: migratePluggableArchitectureTables },
-    { version: 9, name: 'Enforce mapped identity uniqueness', fn: enforceMappedIdentityUniqueness },
-    { version: 10, name: 'Canonical TAR action and result tables', fn: migrateCanonicalTarTables },
-    { version: 11, name: 'Trigger processing claim timestamp', fn: addTriggerProcessingClaim },
-    { version: 12, name: 'Remove Core shipping metadata', fn: removeShippingMetadata },
-    {
-      version: 13,
-      name: 'Separate Trigger Processing and Action Delivery state',
-      fn: separateProcessingAndDelivery,
-    },
-    {
-      version: 15,
-      name: 'Require published polling snapshots',
-      fn: migratePollAndSync,
-    },
-    {
-      version: 16,
-      name: 'Persist Sync Schedules and Runs',
-      fn: migrateSyncSchedules,
-    },
-    {
-      version: 17,
-      name: 'Persist Sync Bootstrap state and reports',
-      fn: migrateSyncBootstrap,
-    },
-    {
-      version: 18,
-      name: 'Persist Sync Bootstrap review evidence and decisions',
-      fn: migrateSyncBootstrapReview,
-    },
-    {
-      version: 19,
-      name: 'Persist Sync Bootstrap delivery state',
-      fn: migrateSyncBootstrapDelivery,
-    },
-    {
-      version: 20,
-      name: 'Persist Action delivery dependencies',
-      fn: addActionDependencies,
-    },
-    {
-      version: 21,
-      name: 'Persist Desired State generations',
-      fn: migrateSyncGenerations,
-    },
-    {
-      version: 22,
-      name: 'Persist Sync Schedule Bootstrap Policy',
-      fn: migrateSyncScheduleBootstrapPolicy,
-    },
-    {
-      version: 23,
-      name: 'Persist Sync Schedule revision',
-      fn: migrateSyncScheduleRevision,
-    },
-    {
-      version: 24,
-      name: 'Persist awaiting Sync Bootstrap starts',
-      fn: migrateSyncBootstrapAwaitingStart,
-    },
-    {
-      version: 25,
-      name: 'Use TTL cache for Trigger deduplication',
-      fn: migrateTriggerTtlDeduplication,
-    },
-    {
-      version: 26,
-      name: 'Persist Action retry deadlines',
-      fn: addActionRetryDeadlines,
-    },
-    {
-      version: 27,
-      name: 'Complete retry metadata and Polling page persistence',
-      fn: completeRetryMetadataPersistence,
-    },
-  ];
-
-  for (const migration of migrations) {
-    const applied = db
-      .prepare('SELECT version FROM _schema_version WHERE version = ?')
-      .get(migration.version);
-
-    if (!applied) {
-      migration.fn(db);
-      db.prepare('INSERT INTO _schema_version (version) VALUES (?)').run(migration.version);
-    }
-  }
-
-}
-
-/**
- * Migration 1: Create triggers table
- * 
- * Stores authoritative Trigger objects.
- * Schema matches ADR-0002 requirements.
- */
-function createTriggersTable(db: Database.Database): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS triggers (
-      id TEXT PRIMARY KEY,
-      source_system TEXT NOT NULL,
-      event_type TEXT NOT NULL,
-      source_id TEXT NOT NULL,
-      raw_payload JSON NOT NULL,
-      idempotency_key TEXT UNIQUE,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      logged_to_core_at TIMESTAMP,
-      status TEXT DEFAULT 'pending',
-      UNIQUE(source_system, source_id)
-    )
-  `);
-
-  // Create indexes for efficient querying
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_triggers_source_created 
-      ON triggers(source_system, created_at)
-  `);
-
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_triggers_status 
-      ON triggers(status)
-  `);
-}
-
-/**
- * Migration 2: Create dedup_cache table
- * 
- * Stores recently seen event IDs for deduplication.
- * 24-hour TTL is enforced by the application layer.
- * Schema matches ADR-0002 requirements.
- */
-function createDedupCacheTable(db: Database.Database): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS dedup_cache (
-      source_system TEXT NOT NULL,
-      source_id TEXT NOT NULL,
-      seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (source_system, source_id)
-    )
-  `);
-
-  // Create index for efficient TTL-based cleanup
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_dedup_cache_seen_at 
-      ON dedup_cache(seen_at)
-  `);
-}
-
-/**
- * Migration 3: Create actions table
- * 
- * Stores Action objects from the TAR logging chain.
- * TAR sequence: Trigger -> Action -> Result
- */
-function createActionsTable(db: Database.Database): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS actions (
-      id TEXT PRIMARY KEY,
-      transaction_id TEXT NOT NULL UNIQUE,
-      action_type TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'PENDING',
-      raw_payload JSON,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      logged_to_core_at TIMESTAMP,
-      FOREIGN KEY (transaction_id) REFERENCES triggers(id)
-    )
-  `);
-
-  // Create indexes for efficient querying
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_actions_transaction_id 
-      ON actions(transaction_id)
-  `);
-
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_actions_status 
-      ON actions(status)
-  `);
-}
-
-/**
- * Migration 4: Create results table
- * 
- * Stores Result objects from the TAR logging chain.
- * TAR sequence: Trigger -> Action -> Result
- */
-function createResultsTable(db: Database.Database): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS results (
-      id TEXT PRIMARY KEY,
-      transaction_id TEXT NOT NULL UNIQUE,
-      action_id TEXT NOT NULL,
-      status TEXT DEFAULT 'pending',
-      message TEXT,
-      raw_payload JSON,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      logged_to_core_at TIMESTAMP,
-      FOREIGN KEY (transaction_id) REFERENCES triggers(id),
-      FOREIGN KEY (action_id) REFERENCES actions(id)
-    )
-  `);
-
-  // Create indexes for efficient querying
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_results_transaction_id 
-      ON results(transaction_id)
-  `);
-
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_results_status 
-      ON results(status)
-  `);
-}
-
-/**
- * Migration 5: Update triggers table with shipped_to_core_at column
- * 
- * Adds the shipped_to_core_at column to the triggers table to track
- * when triggers are shipped to Core MCP. This replaces the previously
- * named logged_to_core_at column for consistency with the Core MCP API.
- * 
- * This migration is idempotent and safe to run on existing databases.
- */
-function updateTriggersTableMigration(db: Database.Database): void {
-  const columns = db.prepare('PRAGMA table_info(triggers)').all() as Array<{
-    name: string;
-  }>;
-
-  if (!columns.some((column) => column.name === 'shipped_to_core_at')) {
-    db.exec(`
-      ALTER TABLE triggers ADD COLUMN shipped_to_core_at TIMESTAMP
-    `);
   }
 }
