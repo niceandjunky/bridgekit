@@ -27,6 +27,7 @@ export type {
   PollingRecord,
   PollingCheckpoint,
   PollingPage,
+  PollingDriver,
   NormalizedPollingDiagnostic,
   ReconciliationState,
   RegisterSyncScheduleInput,

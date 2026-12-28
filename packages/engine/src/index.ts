@@ -128,6 +128,7 @@ export type {
   PollingRecord,
   PollingCheckpoint,
   PollingPage,
+  PollingDriver,
   NormalizedPollingDiagnostic,
   ReconciliationState,
   PersistedSyncLog,
