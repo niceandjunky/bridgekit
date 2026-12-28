@@ -563,8 +563,8 @@ describe('package exports', () => {
       'src/__tests__/package-boundaries.test.ts',
     );
     expect(workflow).toContain("node-version: ['22', '24', '26']");
-    expect(workflow).toContain('actions/checkout@v5');
-    expect(workflow).toContain('actions/setup-node@v5');
+    expect(workflow).toContain('actions/checkout@v7');
+    expect(workflow).toContain('actions/setup-node@v7');
     expect(workflow).toContain('npm run package:smoke');
     expect(workflow).toContain('npm run lint');
     expect(workflow).toContain('npm run type-check');
