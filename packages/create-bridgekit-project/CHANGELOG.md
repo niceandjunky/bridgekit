@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-28
+
+### Added
+- A vendor-specific Core Software v2 HR API Polling Driver in the generated
+  Example template, with bearer authentication, response validation, keyset
+  checkpoints, and retryable or terminal diagnostics.
+- Polling Driver selection for API and SQLite HR connections across Bootstrap,
+  scheduled Sync, and generated Example tests.
+
+### Changed
+- Coordinated generated Engine and Baseline dependencies with the 2.1.0
+  package set.
+
 ## [2.0.0] - 2026-12-14
 
 ### Added
