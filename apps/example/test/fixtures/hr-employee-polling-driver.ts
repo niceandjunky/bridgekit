@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   PollingDriver,
-  PollingDriverPage,
-} from '../../src/systems/hr/sync/polling-driver.js';
+  PollingPage,
+} from '@niceandjunky/bridgekit-engine';
 
 interface HrEmployeeSourceFixture {
   listEmployees():
@@ -12,9 +12,9 @@ interface HrEmployeeSourceFixture {
 
 export function createHrEmployeePollingDriverFixture(
   source: HrEmployeeSourceFixture,
-): PollingDriver {
+): PollingDriver<Record<string, unknown>> {
   return {
-    pollPage: async (): Promise<PollingDriverPage> => ({
+    pollPage: async (): Promise<PollingPage<Record<string, unknown>>> => ({
       records: await source.listEmployees(),
     }),
   };

@@ -7,6 +7,9 @@ import {
 } from '@niceandjunky/bridgekit-baseline';
 import { z } from 'zod';
 import type {
+  PollingCheckpoint,
+  PollingDriver,
+  PollingPage,
   SystemConnection,
 } from '@niceandjunky/bridgekit-engine';
 
@@ -18,29 +21,26 @@ interface PollingDriverFactoryContext {
   readonly mockOutbound: boolean;
 }
 
-interface CorePollingDriverPage {
-  readonly records: readonly Record<string, unknown>[];
-  readonly nextCheckpoint?: unknown;
-  readonly diagnostics?: {
-    readonly classification: 'retryable' | 'terminal';
-    readonly httpStatus?: number;
-    readonly reason?: string;
-    readonly retryHintMs?: number;
-    readonly delaySource?: 'server' | 'vendor' | 'fallback';
-  };
-}
-
 const coreEmployeeSchema = z.object({
   id: z.number().int().positive(),
-  employee_id: nullable(
-    z.union([
-      z.string().trim().min(1),
-      z.number().int(),
-    ]).transform(String),
+  employee_id: z.union([
+    z.string(),
+    z.number().int(),
+  ]).nullable().refine(
+    (value) => value === null
+      || typeof value === 'number'
+      || value.trim().length > 0,
   ),
-  first_name: nullable(z.string().trim().min(1)),
-  last_name: nullable(z.string().trim().min(1)),
-  email: nullable(z.string().trim().email()),
+  first_name: z.string().nullable().refine(
+    (value) => value === null || value.trim().length > 0,
+  ),
+  last_name: z.string().nullable().refine(
+    (value) => value === null || value.trim().length > 0,
+  ),
+  email: z.string().nullable().refine(
+    (value) => value === null
+      || z.email().safeParse(value.trim()).success,
+  ),
 }).passthrough();
 
 const corePageResponseSchema = z.object({
@@ -53,14 +53,16 @@ const corePageResponseSchema = z.object({
   }).passthrough(),
 }).passthrough();
 
-class CoreHrEmployeePollingDriver {
+class CoreHrEmployeePollingDriver
+  implements PollingDriver<Record<string, unknown>>
+{
   public constructor(
     private readonly api: ApiDriver,
   ) {}
 
   public async pollPage(
-    checkpoint?: unknown,
-  ): Promise<CorePollingDriverPage> {
+    checkpoint?: PollingCheckpoint,
+  ): Promise<PollingPage<Record<string, unknown>>> {
     let afterId;
     try {
       afterId = decodeCheckpoint(checkpoint);
@@ -156,21 +158,7 @@ class CoreHrEmployeePollingDriver {
       );
     }
     return {
-      records: records.map((record) => ({
-        id: record.id,
-        ...(record.employee_id === undefined
-          ? {}
-          : { employeeId: record.employee_id }),
-        ...(record.first_name === undefined
-          ? {}
-          : { firstName: record.first_name }),
-        ...(record.last_name === undefined
-          ? {}
-          : { lastName: record.last_name }),
-        ...(record.email === undefined
-          ? {}
-          : { email: record.email }),
-      })),
+      records,
       nextCheckpoint: encodeCheckpoint(lastId),
     };
   }
@@ -179,7 +167,7 @@ class CoreHrEmployeePollingDriver {
 function terminalPage(
   reason: string,
   httpStatus?: number,
-): CorePollingDriverPage {
+): PollingPage<Record<string, unknown>> {
   return {
     records: [],
     diagnostics: {
@@ -190,17 +178,14 @@ function terminalPage(
   };
 }
 
-function nullable<T extends z.ZodType>(schema: T) {
-  return schema.nullable().transform((value) =>
-    value === null ? undefined : value);
-}
-
 function encodeCheckpoint(afterId: number): string {
   return Buffer.from(JSON.stringify({ afterId }), 'utf8')
     .toString('base64url');
 }
 
-function decodeCheckpoint(checkpoint?: unknown): number | undefined {
+function decodeCheckpoint(
+  checkpoint?: PollingCheckpoint,
+): number | undefined {
   if (checkpoint === undefined) {
     return undefined;
   }

@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type {
+  PollingDriver,
   SyncBootstrapActivationAction,
   SyncBootstrapActivationRecord,
 } from '@niceandjunky/bridgekit-engine';
@@ -73,7 +74,6 @@ import {
 } from '../../hr/entities/employee.js';
 import type {
   PollingConnectionType,
-  PollingDriver,
 } from '../../hr/sync/polling-driver.js';
 import {
   admitHrEmployeePollingDriver,
@@ -139,7 +139,7 @@ export interface HrEmployeeSyncAction {
 
 export interface RunHrEmployeeSyncOptions {
   appDatabase: EmployeeSyncPersistence;
-  hrPollingDriver: PollingDriver;
+  hrPollingDriver: PollingDriver<Record<string, unknown>>;
   connectionType?: PollingConnectionType;
   processName?: string;
   syncRunId?: string;

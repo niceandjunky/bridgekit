@@ -10,11 +10,11 @@ import {
 } from '../../system-database-sessions.js';
 import type {
   DatabaseAdapterSession,
+  PollingDriver,
   SystemConnections,
 } from '@niceandjunky/bridgekit-engine';
 import {
   createPollingDriverRegistry,
-  type PollingDriver,
   type PollingDriverFactoryContext,
 } from './polling-driver.js';
 
@@ -31,7 +31,7 @@ export function admitHrEmployeePollingDriver(
     ResolveHrEmployeePollingDriverOptions,
     'databaseSessions'
   >,
-): PollingDriver | undefined {
+): PollingDriver<Record<string, unknown>> | undefined {
   const connection = options.connections.hr;
   return connection === undefined || connection.type === 'sqlite'
     ? undefined
@@ -40,7 +40,7 @@ export function admitHrEmployeePollingDriver(
 
 export function resolveHrEmployeePollingDriver(
   options: ResolveHrEmployeePollingDriverOptions,
-): PollingDriver {
+): PollingDriver<Record<string, unknown>> {
   const connection = options.connections.hr;
   if (connection === undefined) {
     throw new Error('HR_CONNECTION_TYPE must configure the HR source');

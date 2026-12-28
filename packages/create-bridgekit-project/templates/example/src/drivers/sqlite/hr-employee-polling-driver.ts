@@ -1,33 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import type {
   DatabaseAdapterSession,
+  PollingDriver,
+  PollingPage,
 } from '@niceandjunky/bridgekit-engine';
-
-interface HrPollingDriverPage {
-  readonly records: readonly Record<string, unknown>[];
-  readonly nextCheckpoint?: unknown;
-  readonly diagnostics?: {
-    readonly classification: 'retryable' | 'terminal';
-    readonly httpStatus?: number;
-    readonly reason?: string;
-    readonly retryHintMs?: number;
-    readonly delaySource?: 'server' | 'vendor' | 'fallback';
-    readonly nextAttemptAt?: string;
-  };
-}
-
-interface HrPollingDriver {
-  pollPage(checkpoint?: unknown):
-    | HrPollingDriverPage
-    | Promise<HrPollingDriverPage>;
-}
-
-interface HrPollingDriverContribution {
-  readonly system: 'hr';
-  readonly connectionType: 'sqlite';
-  readonly driverId: 'sqlite';
-  readonly create: () => HrPollingDriver;
-}
 
 interface LegacySqliteDatabase {
   prepare(sql: string): {
@@ -41,20 +17,59 @@ interface SqlitePollingCheckpoint {
   readonly afterId: number;
 }
 
-export class SqliteHrEmployeePollingDriver implements HrPollingDriver {
+export class SqliteHrEmployeePollingDriver
+  implements PollingDriver<Record<string, unknown>>
+{
   public constructor(private readonly database: HrEmployeeDatabase) {}
 
   public async pollPage(
     checkpoint?: unknown,
-  ): Promise<HrPollingDriverPage> {
-    const afterId = readAfterId(checkpoint);
-    const rows = await this.readPage(afterId);
+  ): Promise<PollingPage<Record<string, unknown>>> {
+    let afterId;
+    try {
+      afterId = readAfterId(checkpoint);
+    } catch {
+      return {
+        records: [],
+        diagnostics: {
+          classification: 'terminal',
+          reason: 'SQLite HR polling checkpoint is invalid',
+        },
+      };
+    }
+    let rows;
+    try {
+      rows = await this.readPage(afterId);
+    } catch (error) {
+      if (isUnexpectedSqliteReadError(error)) {
+        throw error;
+      }
+      return {
+        records: [],
+        diagnostics: {
+          classification: 'retryable',
+          reason: 'SQLite HR polling read failed',
+        },
+      };
+    }
     if (rows.length === 0) {
       return { records: [] };
     }
+    let lastId;
+    try {
+      lastId = getLastId(rows, afterId);
+    } catch {
+      return {
+        records: [],
+        diagnostics: {
+          classification: 'terminal',
+          reason: 'SQLite HR polling page integrity is invalid',
+        },
+      };
+    }
     return {
       records: rows,
-      nextCheckpoint: { afterId: getLastId(rows)} satisfies
+      nextCheckpoint: { afterId: lastId } satisfies
         SqlitePollingCheckpoint,
     };
   }
@@ -100,21 +115,42 @@ function readAfterId(checkpoint: unknown): number {
 
 function getLastId(
   rows: readonly Record<string, unknown>[],
+  afterId: number,
 ): number {
-  const last = rows.at(-1)?.id;
-  if (typeof last !== 'number' || !Number.isInteger(last) || last <= 0) {
-    throw new Error('SQLite HR polling row ID is invalid');
+  let previousId = afterId;
+  for (const row of rows) {
+    if (
+      typeof row.id !== 'number'
+      || !Number.isInteger(row.id)
+      || row.id <= previousId
+    ) {
+      throw new Error('SQLite HR polling row ID is invalid');
+    }
+    previousId = row.id;
   }
-  return last;
+  return previousId;
 }
 
-export {
-  SqliteHrEmployeePollingDriver as HrEmployeePollingDriver,
-};
+function isUnexpectedSqliteReadError(error: unknown): boolean {
+  if (error instanceof TypeError) {
+    return error.message !== 'The database connection is not open';
+  }
+  if (
+    error instanceof RangeError
+    || error instanceof ReferenceError
+    || error instanceof SyntaxError
+  ) {
+    return true;
+  }
+  const code = (
+    error as { readonly code?: unknown } | null
+  )?.code;
+  return code === 'SQLITE_ERROR' || code === 'SQLITE_SCHEMA';
+}
 
 export function createSqliteHrEmployeePollingDriverContribution(
   database?: HrEmployeeDatabase,
-): HrPollingDriverContribution {
+) {
   return {
     system: 'hr',
     connectionType: 'sqlite',
@@ -127,10 +163,5 @@ export function createSqliteHrEmployeePollingDriverContribution(
       }
       return new SqliteHrEmployeePollingDriver(database);
     },
-  };
+  } as const;
 }
-
-export const sqliteHrEmployeePollingDriverContribution =
-  createSqliteHrEmployeePollingDriverContribution;
-export const sqlitePollingDriverContribution =
-  createSqliteHrEmployeePollingDriverContribution;

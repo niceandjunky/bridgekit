@@ -1,41 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type {
+  PollingDriver,
   SystemConnection,
 } from '@niceandjunky/bridgekit-engine';
 
 export type PollingConnectionType = 'sqlite' | 'api';
-
-export type PollingCheckpoint = unknown;
-
-export interface PollingDriverPage {
-  readonly records: readonly Record<string, unknown>[];
-  readonly nextCheckpoint?: PollingCheckpoint;
-  readonly diagnostics?: NormalizedPollingDiagnostic;
-}
-
-export interface NormalizedPollingDiagnostic {
-  readonly classification: 'retryable' | 'terminal';
-  readonly httpStatus?: number;
-  readonly reason?: string;
-  readonly retryHintMs?: number;
-  readonly delaySource?: 'server' | 'vendor' | 'fallback';
-  readonly nextAttemptAt?: string;
-}
-
-export interface PollingFailure {
-  readonly classification: 'retryable' | 'terminal';
-  readonly diagnostic: NormalizedPollingDiagnostic;
-  readonly message: string;
-}
-
-export interface PollingDriver {
-  pollPage(
-    checkpoint?: PollingCheckpoint,
-  ):
-    | PollingDriverPage
-    | Promise<PollingDriverPage>;
-}
 
 export interface PollingDriverSelection {
   readonly system: string;
@@ -50,18 +20,20 @@ export interface PollingDriverFactoryContext {
 
 export interface PollingDriverContribution
   extends PollingDriverSelection {
-  readonly create: (context?: PollingDriverFactoryContext) => PollingDriver;
+  readonly create: (
+    context?: PollingDriverFactoryContext,
+  ) => PollingDriver<Record<string, unknown>>;
 }
 
 export interface PollingDriverRegistry {
   resolve(
     selection: PollingDriverSelection,
     context?: PollingDriverFactoryContext,
-  ): PollingDriver;
+  ): PollingDriver<Record<string, unknown>>;
   get(
     selection: PollingDriverSelection,
     context?: PollingDriverFactoryContext,
-  ): PollingDriver | undefined;
+  ): PollingDriver<Record<string, unknown>> | undefined;
 }
 
 export function createPollingDriverRegistry(
@@ -71,7 +43,10 @@ export function createPollingDriverRegistry(
     string,
     PollingDriverContribution
   >();
-  const driversBySelection = new Map<string, PollingDriver>();
+  const driversBySelection = new Map<
+    string,
+    PollingDriver<Record<string, unknown>>
+  >();
 
   for (const contribution of contributions) {
     const key = selectionKey(contribution);
@@ -117,13 +92,6 @@ export function createPollingDriverRegistry(
     },
   };
 }
-
-export type PollingDriverPageResult = PollingDriverPage;
-export type HrPollingDriver = PollingDriver;
-export type HrPollingDriverRegistry = PollingDriverRegistry;
-export type HrPollingDriverSelection = PollingDriverSelection;
-export type PollingDriverContributionRegistration =
-  PollingDriverContribution;
 
 export function selectionKey(selection: PollingDriverSelection): string {
   return `${selection.system}\u0000${selection.connectionType}\u0000${selection.driverId}`;
