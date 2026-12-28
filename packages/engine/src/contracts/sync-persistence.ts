@@ -52,10 +52,16 @@ export class PollingRetryError extends Error {
   }
 }
 
-export interface PollingPage {
-  readonly records: readonly PollingRecord[];
+export interface PollingPage<TRecord = PollingRecord> {
+  readonly records: readonly TRecord[];
   readonly nextCheckpoint?: PollingCheckpoint;
   readonly diagnostics?: NormalizedPollingDiagnostic;
+}
+
+export interface PollingDriver<TRecord = PollingRecord> {
+  pollPage(
+    checkpoint?: PollingCheckpoint,
+  ): PollingPage<TRecord> | Promise<PollingPage<TRecord>>;
 }
 
 function isAsyncSyncPersistenceContributionPlanIterator(
