@@ -1,6 +1,6 @@
 {
   "name": "@niceandjunky/create-bridgekit-project",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Create a standalone Bridgekit Client Project",
   "type": "module",
   "bin": {

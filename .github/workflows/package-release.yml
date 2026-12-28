@@ -173,31 +173,38 @@ jobs:
         run: |
           set -euo pipefail
 
-          wait-for-package() {
+          is_published() {
+            published_version=$(
+              npm view "$1@$RELEASE_VERSION" version --prefer-online 2>/dev/null || true
+            )
+            [[ "$published_version" == "$RELEASE_VERSION" ]]
+          }
+
+          publish_and_wait() {
             package_name=$1
-            for attempt in {1..30}; do
-              published_version=$(
-                npm view "$package_name@$RELEASE_VERSION" version 2>/dev/null || true
-              )
-              if [[ "$published_version" == "$RELEASE_VERSION" ]]; then
+            if is_published "$package_name"; then
+              echo "$package_name@$RELEASE_VERSION is already published, skipping publish"
+              return 0
+            fi
+
+            npm publish --workspace "$package_name" --provenance --access public
+
+            for attempt in {1..60}; do
+              if is_published "$package_name"; then
                 echo "$package_name@$RELEASE_VERSION is available"
                 return 0
               fi
-              echo "Waiting for $package_name@$RELEASE_VERSION ($attempt/30)"
-              sleep 10
+              echo "Waiting for $package_name@$RELEASE_VERSION ($attempt/60)"
+              sleep 15
             done
-            echo "$package_name@$RELEASE_VERSION did not become available" >&2
+
+            echo "$package_name@$RELEASE_VERSION did not become available after 15 minutes" >&2
             return 1
           }
 
-          npm publish --workspace @niceandjunky/bridgekit-engine --provenance --access public
-          wait-for-package @niceandjunky/bridgekit-engine
-
-          npm publish --workspace @niceandjunky/bridgekit-baseline --provenance --access public
-          wait-for-package @niceandjunky/bridgekit-baseline
-
-          npm publish --workspace @niceandjunky/create-bridgekit-project --provenance --access public
-          wait-for-package @niceandjunky/create-bridgekit-project
+          publish_and_wait @niceandjunky/bridgekit-engine
+          publish_and_wait @niceandjunky/bridgekit-baseline
+          publish_and_wait @niceandjunky/create-bridgekit-project
 
       - name: Verify published packages as clean consumers
         if: steps.release-metadata.outputs.publish == 'true'
