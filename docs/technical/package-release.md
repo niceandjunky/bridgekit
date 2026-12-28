@@ -91,8 +91,8 @@ default.
 Client Projects install the scoped packages:
 
 ```bash
-npm install @niceandjunky/bridgekit-engine@2.1.0 \
-  @niceandjunky/bridgekit-baseline@2.1.0
+npm install @niceandjunky/bridgekit-engine@2.1.1 \
+  @niceandjunky/bridgekit-baseline@2.1.1
 ```
 
 Import each supported package root:

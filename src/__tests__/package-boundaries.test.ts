@@ -328,42 +328,36 @@ describe('package release policy', () => {
     expect(workflow).not.toMatch(/^\s+pull_request:/m);
     expect(workflow).toMatch(/npm run package:smoke/);
     expect(workflow).toMatch(
-      /npm publish --workspace @niceandjunky\/bridgekit-engine --provenance --access public/,
-    );
-    expect(workflow).toMatch(
-      /npm publish --workspace @niceandjunky\/bridgekit-baseline --provenance --access public/,
-    );
-    expect(workflow).toMatch(
-      /npm publish --workspace @niceandjunky\/create-bridgekit-project --provenance --access public/,
+      /npm publish --workspace "\$package_name" --provenance --access public/,
     );
     expect(workflow).not.toContain('--tag compatibility');
     expect(workflow).not.toMatch(/npm publish\s+--provenance\s+--access public(?!\s+--workspace)/);
 
-    const enginePublish = workflow.indexOf(
-      'npm publish --workspace @niceandjunky/bridgekit-engine --provenance --access public',
+    const publishCommand = workflow.indexOf(
+      'npm publish --workspace "$package_name" --provenance --access public',
     );
-    const engineAvailability = workflow.indexOf(
-      'wait-for-package @niceandjunky/bridgekit-engine',
+    const postPublishAvailability = workflow.indexOf(
+      'if is_published "$package_name"; then',
+      publishCommand,
+    );
+    const enginePublish = workflow.indexOf(
+      'publish_and_wait @niceandjunky/bridgekit-engine',
     );
     const baselinePublish = workflow.indexOf(
-      'npm publish --workspace @niceandjunky/bridgekit-baseline --provenance --access public',
-    );
-    const baselineAvailability = workflow.indexOf(
-      'wait-for-package @niceandjunky/bridgekit-baseline',
+      'publish_and_wait @niceandjunky/bridgekit-baseline',
     );
     const initializerPublish = workflow.indexOf(
-      'npm publish --workspace @niceandjunky/create-bridgekit-project --provenance --access public',
-    );
-    const initializerAvailability = workflow.indexOf(
-      'wait-for-package @niceandjunky/create-bridgekit-project',
+      'publish_and_wait @niceandjunky/create-bridgekit-project',
     );
 
+    expect(workflow).toContain(
+      'if is_published "$package_name"; then',
+    );
+    expect(publishCommand).toBeGreaterThan(-1);
+    expect(postPublishAvailability).toBeGreaterThan(publishCommand);
     expect(enginePublish).toBeGreaterThan(-1);
-    expect(engineAvailability).toBeGreaterThan(enginePublish);
-    expect(baselinePublish).toBeGreaterThan(engineAvailability);
-    expect(baselineAvailability).toBeGreaterThan(baselinePublish);
-    expect(initializerPublish).toBeGreaterThan(baselineAvailability);
-    expect(initializerAvailability).toBeGreaterThan(initializerPublish);
+    expect(baselinePublish).toBeGreaterThan(enginePublish);
+    expect(initializerPublish).toBeGreaterThan(baselinePublish);
   });
 
   it('repeats the consumer smoke test against published registry packages', () => {
@@ -371,8 +365,8 @@ describe('package release policy', () => {
       path.join(repositoryRoot, '.github/workflows/package-release.yml'),
       'utf8',
     );
-    const initializerAvailability = workflow.indexOf(
-      'wait-for-package @niceandjunky/create-bridgekit-project',
+    const initializerPublish = workflow.indexOf(
+      'publish_and_wait @niceandjunky/create-bridgekit-project',
     );
     const registrySmoke = workflow.lastIndexOf('npm run package:smoke');
 
@@ -380,7 +374,7 @@ describe('package release policy', () => {
     expect(workflow).toContain(
       'BRIDGEKIT_PACKAGE_VERSION: ${{ steps.release-metadata.outputs.version }}',
     );
-    expect(registrySmoke).toBeGreaterThan(initializerAvailability);
+    expect(registrySmoke).toBeGreaterThan(initializerPublish);
   });
 
   it('validates each packed artifact scope and coordinated version', () => {
