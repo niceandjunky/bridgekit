@@ -18,6 +18,10 @@ const baselinePackageRoot = path.join(repositoryRoot, 'packages/baseline');
 const baselinePackageSourceRoot = path.join(baselinePackageRoot, 'src');
 const clientPackageRoot = path.join(repositoryRoot, 'apps/example');
 const clientPackageSourceRoot = path.join(clientPackageRoot, 'src');
+const templateExampleSourceRoot = path.join(
+  repositoryRoot,
+  'packages/create-bridgekit-project/templates/example/src',
+);
 const syncPersistenceContractPath = path.join(
   enginePackageSourceRoot,
   'contracts/sync-persistence.ts',
@@ -422,6 +426,10 @@ const baselinePackageModules = collectSourceModules(
 const clientPackageModules = collectSourceModules(
   clientPackageSourceRoot,
   clientPackageSourceRoot,
+);
+const templateExampleModules = collectSourceModules(
+  templateExampleSourceRoot,
+  templateExampleSourceRoot,
 );
 const moduleByPath = new Map(modules.map((module) => [
   module.relativePath,
@@ -1731,6 +1739,87 @@ describe('architecture boundaries', () => {
       .map(({ relativePath }) => relativePath);
 
     expect(legacyApiModules).toEqual([]);
+  });
+
+  it('exposes one Engine-owned polling contract across public documentation and Client composition', () => {
+    const engineIndex = readFileSync(
+      path.join(enginePackageSourceRoot, 'index.ts'),
+      'utf8',
+    );
+    const canonicalPollingExports = [
+      'PollingRecord',
+      'PollingCheckpoint',
+      'PollingPage',
+      'PollingDriver',
+      'NormalizedPollingDiagnostic',
+    ];
+    for (const exportName of canonicalPollingExports) {
+      expect(engineIndex).toContain(exportName);
+    }
+
+    const obsoletePollingAliasNames = [
+      'PollingDriverPage',
+      'PollingDriverPageResult',
+      'PollingFailure',
+      'HrPollingDriver',
+      'HrPollingDriverRegistry',
+      'HrPollingDriverSelection',
+      'PollingDriverContributionRegistration',
+    ];
+    const clientOwnedPollingContractNames = [
+      ...canonicalPollingExports,
+      ...obsoletePollingAliasNames,
+    ];
+    const pollingContractDeclarations =
+      /\b(?:class|interface|type)\s+(\w+)\b/g;
+    const obsoleteDeclarations = [
+      ...clientPackageModules,
+      ...templateExampleModules,
+    ].flatMap(({ relativePath, contents }) => {
+      const declarations = [...contents.matchAll(pollingContractDeclarations)]
+        .map((match) => match[1])
+        .filter((name) => clientOwnedPollingContractNames.includes(name));
+      return declarations.map((name) => `${relativePath}: ${name}`);
+    });
+
+    expect(obsoleteDeclarations).toEqual([]);
+    expect(obsoletePollingAliasNames.filter((name) =>
+      new RegExp(`\\b${name}\\b`).test(engineIndex)
+    )).toEqual([]);
+
+    const glossary = readFileSync(
+      path.join(repositoryRoot, 'GLOSSARY.md'),
+      'utf8',
+    );
+    const pollingGuide = readFileSync(
+      path.join(repositoryRoot, 'docs/technical/polling-and-sync.md'),
+      'utf8',
+    );
+    const architectureGuide = readFileSync(
+      path.join(repositoryRoot, 'docs/technical/architecture.md'),
+      'utf8',
+    );
+    const compactPollingGuide = pollingGuide.replaceAll(/\s+/g, ' ');
+    const compactArchitectureGuide = architectureGuide.replaceAll(/\s+/g, ' ');
+
+    expect(glossary).toContain(
+      '### Polling Page\n\nA checkpointed Polling Driver result',
+    );
+    expect(glossary).toContain(
+      '### Normalized Polling Diagnostic\n\nA transport-neutral retryable or terminal signal consumed by the Engine',
+    );
+    expect(compactPollingGuide).toContain(
+      'Polling Drivers acquire raw records; Poll Mappers normalize those records into Engine Polling Records.',
+    );
+    expect(compactPollingGuide).toContain(
+      'Drivers provide retry hints, but the Engine exclusively schedules durable retries and stages checkpoints.',
+    );
+    expect(compactArchitectureGuide).toContain(
+      'A Client Project Polling Driver acquires raw Source System records; a Poll Mapper normalizes them into Engine Polling Records before the Engine publishes a complete snapshot.',
+    );
+    expect(compactArchitectureGuide).toContain(
+      'The Driver may provide retry hints, but the Engine exclusively schedules durable retries and stages checkpoints.',
+    );
   });
 
   it('removes client-owned contract shims after migration', () => {

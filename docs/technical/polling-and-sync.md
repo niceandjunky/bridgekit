@@ -14,6 +14,11 @@ Bootstrap gates, TAR ordering, and failure reporting.
 The process name, Systems, Canonical Entity Definition, transfer policy, and
 schedule are contribution values. They are not Engine domain concepts.
 
+Polling Drivers acquire raw records; Poll Mappers normalize those records into
+Engine Polling Records. A Driver result is a Polling Page: its records may
+remain Source-System-specific, and its optional checkpoint and Normalized
+Polling Diagnostic cross the seam without transferring lifecycle ownership.
+
 The Client Project steps for defining snapshots, identity, reconciliation,
 Bootstrap, and delivery are in the generated
 [Sync Job extension guide](../client-project/common/docs/technical/sync-jobs.md).
@@ -322,6 +327,10 @@ Normalized server or vendor hints are authoritative up to the 24-hour cap;
 otherwise exponential fallback starts at one second with at most 20% jitter.
 An early worker claim observes the persisted deadline and does not call the
 selected Driver or transport.
+Drivers provide retry hints, but the Engine exclusively schedules durable
+retries and stages checkpoints. A Client Project therefore supplies acquisition
+and normalization behavior without composing Poll Run persistence or a second
+retry loop.
 
 ## Concrete example: Employees from HR to Learning
 

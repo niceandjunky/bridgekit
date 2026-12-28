@@ -216,8 +216,10 @@ occurrence, evidence, and reconciliation controls.
 
 1. The Engine cohesively advances one registered Sync recurrence and creates
    or resumes a durable Sync Run under a fenced owner lease.
-2. A Client Project Polling Driver acquires and validates a complete Source
-   System snapshot; the Engine does not publish a partial snapshot.
+2. A Client Project Polling Driver acquires raw Source System records; a Poll
+   Mapper normalizes them into Engine Polling Records before the Engine
+   publishes a complete snapshot. The Engine does not publish a partial
+   snapshot.
 3. Registered Client Project reconciliation contributions compare source
    evidence with persisted identity and delivered state.
 4. The Engine persists the resulting Trigger and complete Action plan, then
@@ -233,6 +235,10 @@ freshness, Bootstrap gates, transaction boundaries, TAR persistence, and the
 `ACTIONS_READY` handoff. The Client Project owns which Systems and entity are
 involved, how records are polled and matched, which state is desired, which
 review cases are possible, and what approved activation effects mean.
+The Driver may provide retry hints, but the Engine exclusively schedules
+durable retries and stages checkpoints. These boundaries keep the Polling Page
+and Normalized Polling Diagnostic transport-neutral while retaining one
+Engine-owned durable lifecycle.
 
 Bootstrap is a gated first-use form of this process. It compares Client
 Project-provided snapshots and creates reviewable, revisioned evidence. The
