@@ -293,13 +293,37 @@ architecture](./docs/technical/architecture.md).
 
 ### Polling Driver
 
-A system-specific reader that acquires an external-system snapshot for a Sync
-Run. A Polling Driver is separate from an Action Delivery Driver.
+A Client-owned system-specific reader that acquires raw external-system records
+for a Sync Run. A Polling Driver returns checkpointed Polling Pages and may
+provide retry hints, but it does not schedule durable retries, stage
+checkpoints, or publish a complete snapshot. It is separate from an Action
+Delivery Driver.
+
+### Polling Page
+
+A checkpointed Polling Driver result whose records may remain specific to the
+Source System. A page can carry an optional next checkpoint and a Normalized
+Polling Diagnostic. The Engine stages accepted pages and continues until the
+Driver signals the complete snapshot.
 
 ### Poll Mapper
 
-A mapper that converts one polled external record into the canonical
-representation used by reconciliation.
+A Client-owned conversion that normalizes one raw record acquired by a
+Polling Driver into the Engine Polling Record contract used for persistence and
+reconciliation.
+
+### Polling Record
+
+The generic Engine-owned record produced by a Poll Mapper. It contains the
+Source System identity evidence, canonical matching and transfer projections,
+source representation, and observation metadata needed by a Poll Run.
+
+### Normalized Polling Diagnostic
+
+A transport-neutral retryable or terminal signal consumed by the Engine for one
+Polling Page or Driver attempt. A diagnostic can include a retry hint and
+normalized HTTP or vendor context. The Engine owns conversion of that hint
+into the durable retry deadline.
 
 ### Sync Log
 
