@@ -2,6 +2,7 @@
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type {
+  PollingDriver,
   SyncBootstrapRecordOutcome,
   SyncBootstrapReport,
 } from '@niceandjunky/bridgekit-engine';
@@ -50,7 +51,6 @@ import {
 } from '../../learning/processes/hr-employee-sync.js';
 import type {
   PollingConnectionType,
-  PollingDriver,
 } from '../../hr/sync/polling-driver.js';
 
 const PROCESS_NAME = 'hr-employees-learning';
@@ -104,12 +104,12 @@ export type RunEmployeeBootstrapOptions =
   RunEmployeeBootstrapBaseOptions & (
     | {
         refreshSnapshot?: undefined;
-        hrPollingDriver: PollingDriver;
+        hrPollingDriver: PollingDriver<Record<string, unknown>>;
         learningEmployeeSource: EmployeeSnapshotSource;
       }
     | {
         refreshSnapshot: 'source';
-        hrPollingDriver: PollingDriver;
+        hrPollingDriver: PollingDriver<Record<string, unknown>>;
         learningEmployeeSource?: EmployeeSnapshotSource;
       }
     | {
