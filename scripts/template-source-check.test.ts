@@ -108,7 +108,13 @@ function createFixture(): string {
   writeFixtureFile(
     repositoryRoot,
     'packages/create-bridgekit-project/templates/example/vitest.config.ts',
-    'export default {};\n',
+    `import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  root: fileURLToPath(new URL('.', import.meta.url)),
+});
+`,
   );
   writeFixtureFile(
     repositoryRoot,
@@ -243,6 +249,30 @@ describe('template source CLI', () => {
     expect(result.status).toBe(1);
     expect(`${result.stdout}${result.stderr}`).toContain(
       'unreviewed template file: templates/example/src/new.ts',
+    );
+  });
+
+  it('rejects an Example Vitest config without an anchored template root', () => {
+    const repositoryRoot = createFixture();
+    writeFixtureFile(
+      repositoryRoot,
+      'packages/create-bridgekit-project/templates/example/vitest.config.ts',
+      `import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  test: {
+    include: ['src/**/*.test.ts'],
+  },
+});
+`,
+    );
+
+    const result = runTemplateSourceCheck(repositoryRoot);
+    const output = `${result.stdout}${result.stderr}`;
+
+    expect(result.status).toBe(1);
+    expect(output).toContain(
+      'Example Vitest config must anchor root to the template directory',
     );
   });
 

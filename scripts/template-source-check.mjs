@@ -27,6 +27,8 @@ const MONOREPO_IMPORT_PATTERN =
   /(?:^|['"])(?:\.\.\/)+(?:packages|apps)\/|@niceandjunky\/bridgekit-(?:engine|baseline)\/|@niceandjunky\/bridgekit-example(?:\/|['"])/;
 const GENERATED_ARTIFACT_PATTERN =
   /(^|\/)(?:dist|coverage|node_modules|\.cache|\.turbo)(?:\/|$)|(?:\.db(?:-[a-z]+)?|\.log)$/u;
+const ANCHORED_VITEST_ROOT_PATTERN =
+  /root\s*:\s*fileURLToPath\(\s*new URL\(\s*['"]\.['"]\s*,\s*import\.meta\.url\s*\)\s*\)/u;
 
 function relative(root, filePath) {
   return path.relative(root, filePath).split(path.sep).join('/');
@@ -290,6 +292,17 @@ function auditPackageManifest(repositoryRoot) {
   return [];
 }
 
+function auditVitestRoot(repositoryRoot) {
+  const relativePath = 'vitest.config.ts';
+  const configPath = path.join(repositoryRoot, TEMPLATE_ROOT, relativePath);
+  if (!existsSync(configPath)) {
+    return [];
+  }
+  return ANCHORED_VITEST_ROOT_PATTERN.test(readFileSync(configPath, 'utf8'))
+    ? []
+    : ['Example Vitest config must anchor root to the template directory'];
+}
+
 function auditSanitation(repositoryRoot) {
   const failures = [];
   const templateRoot = path.join(repositoryRoot, TEMPLATE_ROOT);
@@ -338,6 +351,7 @@ function auditTemplate() {
     ...auditRequiredFiles(repositoryRoot),
     ...auditReviewedTemplatePaths(repositoryRoot),
     ...auditPackageManifest(repositoryRoot),
+    ...auditVitestRoot(repositoryRoot),
     ...auditSanitation(repositoryRoot),
   ];
 }
