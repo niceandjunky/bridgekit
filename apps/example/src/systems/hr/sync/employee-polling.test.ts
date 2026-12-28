@@ -204,6 +204,18 @@ describe('polling processes', () => {
       'system-hr',
       'entity-employee',
     ).map(({ external_id }) => external_id)).toEqual(['31']);
+    const published = appDb.prepare(`
+      SELECT source_representation
+      FROM sync_logs
+    `).get() as { source_representation: string };
+    expect(JSON.parse(published.source_representation)).toEqual({
+      id: 31,
+      employeeId: 'emp-31',
+      legacyEmployeeId: 'EMP-31',
+      firstName: 'Core',
+      lastName: 'Employee',
+      email: 'core@example.test',
+    });
     expect(appDb.prepare(
       'SELECT status, record_count FROM polling_runs',
     ).get()).toEqual({

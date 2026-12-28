@@ -23,15 +23,24 @@ interface PollingDriverFactoryContext {
 
 const coreEmployeeSchema = z.object({
   id: z.number().int().positive(),
-  employee_id: nullable(
-    z.union([
-      z.string().trim().min(1),
-      z.number().int(),
-    ]).transform(String),
+  employee_id: z.union([
+    z.string(),
+    z.number().int(),
+  ]).nullable().refine(
+    (value) => value === null
+      || typeof value === 'number'
+      || value.trim().length > 0,
   ),
-  first_name: nullable(z.string().trim().min(1)),
-  last_name: nullable(z.string().trim().min(1)),
-  email: nullable(z.string().trim().email()),
+  first_name: z.string().nullable().refine(
+    (value) => value === null || value.trim().length > 0,
+  ),
+  last_name: z.string().nullable().refine(
+    (value) => value === null || value.trim().length > 0,
+  ),
+  email: z.string().nullable().refine(
+    (value) => value === null
+      || z.email().safeParse(value.trim()).success,
+  ),
 }).passthrough();
 
 const corePageResponseSchema = z.object({
@@ -149,21 +158,7 @@ class CoreHrEmployeePollingDriver
       );
     }
     return {
-      records: records.map((record) => ({
-        id: record.id,
-        ...(record.employee_id === undefined
-          ? {}
-          : { employeeId: record.employee_id }),
-        ...(record.first_name === undefined
-          ? {}
-          : { firstName: record.first_name }),
-        ...(record.last_name === undefined
-          ? {}
-          : { lastName: record.last_name }),
-        ...(record.email === undefined
-          ? {}
-          : { email: record.email }),
-      })),
+      records,
       nextCheckpoint: encodeCheckpoint(lastId),
     };
   }
@@ -181,11 +176,6 @@ function terminalPage(
       reason,
     },
   };
-}
-
-function nullable<T extends z.ZodType>(schema: T) {
-  return schema.nullable().transform((value) =>
-    value === null ? undefined : value);
 }
 
 function encodeCheckpoint(afterId: number): string {

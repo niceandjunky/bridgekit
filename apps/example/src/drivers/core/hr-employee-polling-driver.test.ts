@@ -96,18 +96,25 @@ describe('Core HR Employee Polling Driver contribution', () => {
     expect(first.records).toEqual([
       {
         id: 7,
-        employeeId: '42',
-        firstName: 'Jane',
-        lastName: 'Doe',
-        email: 'jane@example.test',
+        employee_id: 42,
+        first_name: ' Jane ',
+        last_name: ' Doe ',
+        email: ' jane@example.test ',
+        ignored: 'forward-compatible',
       },
-      { id: 8 },
+      {
+        id: 8,
+        employee_id: null,
+        first_name: null,
+        last_name: null,
+        email: null,
+      },
     ]);
     expect(second.records).toEqual([{
       id: 9,
-      employeeId: 'EMP-9',
-      firstName: 'John',
-      lastName: 'Smith',
+      employee_id: 'EMP-9',
+      first_name: 'John',
+      last_name: 'Smith',
       email: 'john@example.test',
     }]);
     expect(terminal).toEqual({ records: [] });
