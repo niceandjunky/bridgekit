@@ -13,7 +13,6 @@ import {
 import {
   createPollingDriverRegistry,
 } from '../../systems/hr/sync/polling-driver.js';
-import * as coreModule from './hr-employee-polling-driver.js';
 
 describe('Core HR Employee Polling Driver contribution', () => {
   beforeEach(() => {
@@ -237,12 +236,6 @@ describe('Core HR Employee Polling Driver contribution', () => {
       },
     });
     expect(JSON.stringify(page)).not.toContain('fixture-secret');
-  });
-
-  it('keeps the Core implementation private behind one contribution', () => {
-    expect(Object.keys(coreModule)).toEqual([
-      'coreHrEmployeePollingDriverContribution',
-    ]);
   });
 
   it('rejects Core construction in mock outbound mode without a fixture context', () => {

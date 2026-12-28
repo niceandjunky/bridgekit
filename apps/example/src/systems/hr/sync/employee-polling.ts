@@ -17,8 +17,10 @@ import {
   type EmployeeSnapshotPersistence,
 } from '../../app/sync/employee-snapshot.js';
 import type {
-  PollingDriver,
   PollingCheckpoint,
+  PollingDriver,
+} from '@niceandjunky/bridgekit-engine';
+import type {
   PollingConnectionType,
 } from './polling-driver.js';
 
@@ -27,7 +29,7 @@ export type Employee = HrEmployeeRecord;
 
 export interface PollHrEmployeesOptions {
   appDatabase: EmployeeSnapshotPersistence;
-  hrPollingDriver: PollingDriver;
+  hrPollingDriver: PollingDriver<Record<string, unknown>>;
   connectionType?: PollingConnectionType;
   syncRunId?: string;
   allowEmptySnapshot?: boolean;

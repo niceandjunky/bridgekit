@@ -7,6 +7,9 @@ import {
 } from '@niceandjunky/bridgekit-baseline';
 import { z } from 'zod';
 import type {
+  PollingCheckpoint,
+  PollingDriver,
+  PollingPage,
   SystemConnection,
 } from '@niceandjunky/bridgekit-engine';
 
@@ -16,18 +19,6 @@ const CORE_PAGE_SIZE = 100;
 interface PollingDriverFactoryContext {
   readonly connection: SystemConnection;
   readonly mockOutbound: boolean;
-}
-
-interface CorePollingDriverPage {
-  readonly records: readonly Record<string, unknown>[];
-  readonly nextCheckpoint?: unknown;
-  readonly diagnostics?: {
-    readonly classification: 'retryable' | 'terminal';
-    readonly httpStatus?: number;
-    readonly reason?: string;
-    readonly retryHintMs?: number;
-    readonly delaySource?: 'server' | 'vendor' | 'fallback';
-  };
 }
 
 const coreEmployeeSchema = z.object({
@@ -53,14 +44,16 @@ const corePageResponseSchema = z.object({
   }).passthrough(),
 }).passthrough();
 
-class CoreHrEmployeePollingDriver {
+class CoreHrEmployeePollingDriver
+  implements PollingDriver<Record<string, unknown>>
+{
   public constructor(
     private readonly api: ApiDriver,
   ) {}
 
   public async pollPage(
-    checkpoint?: unknown,
-  ): Promise<CorePollingDriverPage> {
+    checkpoint?: PollingCheckpoint,
+  ): Promise<PollingPage<Record<string, unknown>>> {
     let afterId;
     try {
       afterId = decodeCheckpoint(checkpoint);
@@ -179,7 +172,7 @@ class CoreHrEmployeePollingDriver {
 function terminalPage(
   reason: string,
   httpStatus?: number,
-): CorePollingDriverPage {
+): PollingPage<Record<string, unknown>> {
   return {
     records: [],
     diagnostics: {
@@ -200,7 +193,9 @@ function encodeCheckpoint(afterId: number): string {
     .toString('base64url');
 }
 
-function decodeCheckpoint(checkpoint?: unknown): number | undefined {
+function decodeCheckpoint(
+  checkpoint?: PollingCheckpoint,
+): number | undefined {
   if (checkpoint === undefined) {
     return undefined;
   }
