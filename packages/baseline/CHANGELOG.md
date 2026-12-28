@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-28
+
+### Changed
+- API Polling Drivers can classify HTTP 408 Request Timeout responses as
+  retryable alongside throttling and server failures.
+- Coordinated Baseline's exact Engine dependency with the 2.1.0 package set.
+
 ## [2.0.0] - 2026-12-14
 
 ### Added

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-28
+
+### Added
+- Public Polling Driver contracts for paged records, opaque checkpoints, and
+  normalized retryable or terminal diagnostics.
+- Resumable polling progress across scheduled Sync Runs and Bootstrap Runs.
+
+### Changed
+- Polling pages now preserve Source-System-specific records until the Client
+  Project mapper produces Engine Polling Records.
+
 ## [2.0.0] - 2026-12-14
 
 ### Added
